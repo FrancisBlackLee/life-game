@@ -1,0 +1,73 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  background: #101923;
+  color: #eef5f8;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 900px;
+  margin: auto;
+  padding: 1.5rem;
+}
+
+h1 {
+  margin-bottom: 0.3rem;
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 1.5rem;
+}
+
+button, input {
+  font: inherit;
+}
+
+.controls button {
+  border: 1px solid #6b8a99;
+  border-radius: 0.3rem;
+  background: #243d4a;
+  color: inherit;
+  padding: 0.5rem 0.8rem;
+  cursor: pointer;
+}
+
+button:focus-visible, input:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+}
+
+#board {
+  display: grid;
+  grid-template-columns: repeat(30, 1fr);
+  gap: 1px;
+  background: #38515e;
+  border: 1px solid #38515e;
+}
+
+.cell {
+  aspect-ratio: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: #192b35;
+  cursor: pointer;
+}
+
+.cell.alive {
+  background: #63d8b0;
+}
+
+.help {
+  color: #b7cbd4;
+  line-height: 1.5;
+}
