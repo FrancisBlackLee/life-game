@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Conway's Game of Life</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="game.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Conway's Game of Life</h1>
+    <p>Click cells to bring them to life, then watch the generations evolve.</p>
+    <div class="controls">
+      <button id="play" type="button">Start</button>
+      <button id="step" type="button">Step</button>
+      <button id="randomize" type="button">Randomize</button>
+      <button id="clear" type="button">Clear</button>
+      <label for="speed">Speed: <span id="speed-value">5</span> generations/sec</label>
+      <input id="speed" type="range" min="1" max="10" value="5">
+    </div>
+    <p>Generation: <span id="generation">0</span> · Living cells: <span id="population">0</span></p>
+    <div id="board" aria-label="Game board"></div>
+    <p class="help">A live cell survives with 2 or 3 neighbors. A dead cell is born with exactly 3. Cells beyond the edge are always dead.</p>
+  </main>
+</body>
+</html>
