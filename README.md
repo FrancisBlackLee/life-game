@@ -1,3 +1,5 @@
+中文 | [English](README.en.md)
+
 # 生命游戏 · Life（Godot 版）
 
 基于康威生命游戏（B3/S23）的 Godot 4 项目。当前版本聚焦基础玩法，并支持自由调整网格大小。
