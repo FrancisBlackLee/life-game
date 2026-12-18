@@ -1,10 +1,13 @@
 extends Control
-## Renders the Proto-Life dish and turns mouse input into seeding / erasing.
+## Renders the Proto-Life dish and turns mouse input into seeding, nutrient
+## painting and erasing.
 ##
 ## The logical world is 1280x800 and is scaled uniformly to fit this control,
-## centred with letterboxing. Left click / drag plants units of the selected
-## kind (throttled to a minimum spacing); right click / drag erases units
-## within the brush radius. A brush preview follows the pointer.
+## centred with letterboxing. Left click / drag depends on the selected tool:
+## SEED plants units of the selected kind, FERTILIZE / DEPLETE add / remove
+## nutrient within the nutrient brush radius (all throttled to a minimum
+## spacing). Right click / drag always erases units. A brush preview follows
+## the pointer.
 
 const ProtoConfig := preload("res://scripts/proto/proto_config.gd")
 const ProtoWorld := preload("res://scripts/proto/proto_world.gd")
@@ -14,6 +17,8 @@ signal limit_reached
 
 var world: ProtoWorld = null
 var brush_kind: int = ProtoConfig.Kind.MOTE
+var tool: int = ProtoConfig.Tool.SEED
+var show_nutrient: bool = true
 
 var _scale: float = 1.0
 var _origin := Vector2.ZERO
@@ -21,7 +26,7 @@ var _hover_world := Vector2.ZERO
 var _hover_valid: bool = false
 var _painting_left: bool = false
 var _painting_right: bool = false
-var _last_plant_pos := Vector2.ZERO
+var _last_paint_pos := Vector2.ZERO
 
 
 func _ready() -> void:
@@ -41,6 +46,16 @@ func set_world(new_world: ProtoWorld) -> void:
 
 func set_brush_kind(kind: int) -> void:
 	brush_kind = clampi(kind, 0, ProtoConfig.KIND_COUNT - 1)
+	queue_redraw()
+
+
+func set_tool(new_tool: int) -> void:
+	tool = clampi(new_tool, ProtoConfig.Tool.SEED, ProtoConfig.Tool.DEPLETE)
+	queue_redraw()
+
+
+func set_show_nutrient(enabled: bool) -> void:
+	show_nutrient = enabled
 	queue_redraw()
 
 
@@ -96,6 +111,10 @@ func _draw() -> void:
 	draw_rect(Rect2(rect.position - Vector2(3, 3), rect.size + Vector2(6, 6)), ProtoConfig.COLOR_WORLD_EDGE)
 	draw_rect(rect, ProtoConfig.COLOR_WORLD_BG)
 
+	# Nutrient field overlay: one rectangle per coarse environment cell.
+	if show_nutrient:
+		_draw_nutrient_field(rect)
+
 	# Faint reference grid every 160 logical pixels, so motion is readable.
 	var grid_step := 160.0
 	var gx := grid_step
@@ -134,12 +153,41 @@ func _draw() -> void:
 				ProtoConfig.Kind.PLATE:
 					draw_rect(Rect2(p - Vector2(4.5, 4.5) * _scale, Vector2(9.0, 9.0) * _scale), Color(core.r, core.g, core.b, 0.55))
 
-	# Brush preview at the pointer.
+	# Brush preview at the pointer, matching the active tool.
 	if _hover_valid and rect.has_point(world_to_screen(_hover_world)):
-		var hp := world_to_screen(_hover_world)
-		var ring := ProtoConfig.BRUSH_RADIUS * _scale
-		draw_arc(hp, ring, 0.0, TAU, 40, Color(0.90, 0.96, 1.0, 0.45), 1.5, true)
-		_draw_shape(hp, brush_kind, 0.0, Color(0.90, 0.96, 1.0, 0.50), 0.75)
+		_draw_brush_preview(world_to_screen(_hover_world))
+
+
+func _draw_nutrient_field(rect: Rect2) -> void:
+	if world.nutrient.is_empty():
+		return
+	var col_w: float = world.width / float(ProtoConfig.ENV_COLS)
+	var row_h: float = world.height / float(ProtoConfig.ENV_ROWS)
+	var cell_size := Vector2(col_w, row_h) * _scale
+	for row in ProtoConfig.ENV_ROWS:
+		for col in ProtoConfig.ENV_COLS:
+			var q: float = world.nutrient[row * ProtoConfig.ENV_COLS + col]
+			var color := ProtoConfig.COLOR_NUTRIENT_LOW.lerp(ProtoConfig.COLOR_NUTRIENT_HIGH, clampf(q, 0.0, 1.0))
+			var pos := rect.position + Vector2(col * col_w, row * row_h) * _scale
+			draw_rect(Rect2(pos, cell_size), color)
+
+
+func _draw_brush_preview(hp: Vector2) -> void:
+	match tool:
+		ProtoConfig.Tool.SEED:
+			var seed_ring := ProtoConfig.BRUSH_RADIUS * _scale
+			draw_arc(hp, seed_ring, 0.0, TAU, 40, Color(0.90, 0.96, 1.0, 0.45), 1.5, true)
+			_draw_shape(hp, brush_kind, 0.0, Color(0.90, 0.96, 1.0, 0.50), 0.75)
+		ProtoConfig.Tool.FERTILIZE:
+			var fertilize_ring := ProtoConfig.NUTRIENT_BRUSH_RADIUS * _scale
+			var fc: Color = ProtoConfig.COLOR_BRUSH_FERTILIZE
+			draw_circle(hp, fertilize_ring, Color(fc.r, fc.g, fc.b, 0.07))
+			draw_arc(hp, fertilize_ring, 0.0, TAU, 48, Color(fc.r, fc.g, fc.b, 0.85), 1.5, true)
+		ProtoConfig.Tool.DEPLETE:
+			var deplete_ring := ProtoConfig.NUTRIENT_BRUSH_RADIUS * _scale
+			var dc: Color = ProtoConfig.COLOR_BRUSH_DEPLETE
+			draw_circle(hp, deplete_ring, Color(dc.r, dc.g, dc.b, 0.07))
+			draw_arc(hp, deplete_ring, 0.0, TAU, 48, Color(dc.r, dc.g, dc.b, 0.85), 1.5, true)
 
 
 func _draw_shape(center: Vector2, kind: int, heading: float, color: Color, alpha: float) -> void:
@@ -163,7 +211,7 @@ func _gui_input(event: InputEvent) -> void:
 		var motion := event as InputEventMouseMotion
 		_update_hover(motion.position)
 		if _painting_left and (motion.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0:
-			_plant_at(motion.position, false)
+			_apply_left_at(motion.position, false)
 		elif _painting_right and (motion.button_mask & MOUSE_BUTTON_MASK_RIGHT) != 0:
 			_erase_at(motion.position)
 		queue_redraw()
@@ -178,7 +226,7 @@ func _gui_input(event: InputEvent) -> void:
 			if button.button_index == MOUSE_BUTTON_LEFT:
 				_painting_left = true
 				_painting_right = false
-				_plant_at(button.position, true)
+				_apply_left_at(button.position, true)
 			else:
 				_painting_right = true
 				_painting_left = false
@@ -201,13 +249,25 @@ func _update_hover(point: Vector2) -> void:
 		_hover_valid = false
 
 
+func _apply_left_at(point: Vector2, first: bool) -> void:
+	if not world_rect().has_point(point):
+		return
+	match tool:
+		ProtoConfig.Tool.FERTILIZE:
+			_paint_nutrient_at(point, ProtoConfig.NUTRIENT_BRUSH_AMOUNT, first)
+		ProtoConfig.Tool.DEPLETE:
+			_paint_nutrient_at(point, -ProtoConfig.NUTRIENT_BRUSH_AMOUNT, first)
+		_:
+			_plant_at(point, first)
+
+
 func _plant_at(point: Vector2, first: bool) -> void:
 	if not world_rect().has_point(point):
 		return
 	var wp := screen_to_world(point)
-	if not first and wp.distance_to(_last_plant_pos) < ProtoConfig.MIN_PLANT_SPACING:
+	if not first and wp.distance_to(_last_paint_pos) < ProtoConfig.MIN_PLANT_SPACING:
 		return
-	_last_plant_pos = wp
+	_last_paint_pos = wp
 	if world.is_full():
 		limit_reached.emit()
 		return
@@ -216,6 +276,18 @@ func _plant_at(point: Vector2, first: bool) -> void:
 		limit_reached.emit()
 		return
 	edited.emit()
+
+
+func _paint_nutrient_at(point: Vector2, delta: float, first: bool) -> void:
+	if not world_rect().has_point(point):
+		return
+	var wp := screen_to_world(point)
+	if not first and wp.distance_to(_last_paint_pos) < ProtoConfig.NUTRIENT_PAINT_SPACING:
+		return
+	_last_paint_pos = wp
+	if world.paint_nutrient(wp, ProtoConfig.NUTRIENT_BRUSH_RADIUS, delta) > 0:
+		edited.emit()
+		queue_redraw()
 
 
 func _erase_at(point: Vector2) -> void:

@@ -73,6 +73,9 @@ func _run() -> void:
 	_test_painting(main)
 	_test_limit_and_notice(main)
 	_test_goal_displays(main)
+	_test_v02_tools_and_environment(main)
+	await _test_v02_layout(main)
+	_test_v02_oasis(main)
 
 	main.queue_free()
 	await process_frame
@@ -92,6 +95,16 @@ func _test_initial_state(main) -> void:
 	_check(main._play_button.text == "开始", "play button starts as 开始")
 	_check(main._brush_kind == ProtoConfig.Kind.MOTE, "default brush is mote")
 	_check(main._view.brush_kind == ProtoConfig.Kind.MOTE, "view brush is mote")
+	_check(main._tool == ProtoConfig.Tool.SEED and main._view.tool == ProtoConfig.Tool.SEED, "default tool is SEED")
+	_check(main._tool_buttons.size() == 3, "three tool buttons")
+	_check(main._tool_buttons[0].button_pressed and not main._tool_buttons[1].button_pressed and not main._tool_buttons[2].button_pressed, "seed tool button is selected")
+	_check(main._show_nutrient_button.button_pressed == true and main._view.show_nutrient == true, "nutrient overlay is shown by default")
+	_check(_near(main._world.nutrient_regrow_rate, 0.04) and _near(main._world.nutrient_use_scale, 1.0), "world nutrient parameter defaults")
+	_check(_near(main._nutrient_regrow_slider.value, 0.04) and main._nutrient_regrow_value.text == "0.04/s", "nutrient regrow slider default")
+	_check(_near(main._nutrient_use_slider.value, 1.0) and main._nutrient_use_value.text == "1.00×", "nutrient use slider default")
+	_check(main._goal_mode_option.item_count == 2 and main._goal_mode_option.selected == ProtoConfig.GoalMode.PETRI_DISH, "goal mode option defaults to Petri Dish")
+	_check(main._world.goal_mode == ProtoConfig.GoalMode.PETRI_DISH, "world goal mode defaults to Petri Dish")
+	_check(main._nutrient_label.text == "养分  100%", "nutrient stat label starts at 100 percent")
 	_check(main._kind_buttons.size() == 3, "three kind buttons")
 	_check(main._kind_buttons[0].button_pressed and not main._kind_buttons[1].button_pressed and not main._kind_buttons[2].button_pressed, "mote kind button is selected")
 	_check(main._speed == 60 and _near(main._speed_slider.value, 60.0), "default speed is 60 steps/s")
@@ -489,6 +502,285 @@ func _test_goal_displays(main) -> void:
 	main._force_slider.value = 45.0
 	main._exchange_slider.value = 6.0
 	main._metabolism_slider.value = 1.0
+
+
+func _cell_world(cx: int, cy: int) -> Vector2:
+	return Vector2((float(cx) + 0.5) * 40.0, (float(cy) + 0.5) * 40.0)
+
+
+func _nutrient(main, cx: int, cy: int) -> float:
+	return main._world.nutrient_at(_cell_world(cx, cy))
+
+
+func _click_cell(main, cx: int, cy: int, button_index: int = MOUSE_BUTTON_LEFT) -> void:
+	var local: Vector2 = main._view.world_to_screen(_cell_world(cx, cy))
+	main._view._gui_input(_button(local, button_index, true))
+	main._view._gui_input(_button(local, button_index, false))
+
+
+func _quiet_eco(main) -> void:
+	main._light_slider.value = 0.0
+	main._force_slider.value = 0.0
+	main._exchange_slider.value = 0.0
+	main._metabolism_slider.value = 0.25
+	main._range_slider.value = 90.0
+
+
+func _test_v02_tools_and_environment(main) -> void:
+	var view = main._view
+	main._light_slider.value = 1.0
+	main._force_slider.value = 45.0
+	main._exchange_slider.value = 6.0
+	main._metabolism_slider.value = 1.0
+	main._clear()
+
+	# Tool buttons are mutually exclusive and update the view.
+	main._tool_buttons[1].pressed.emit()
+	_check(main._tool == ProtoConfig.Tool.FERTILIZE and view.tool == ProtoConfig.Tool.FERTILIZE, "fertilize tool button selects FERTILIZE")
+	_check(main._tool_buttons[1].button_pressed and not main._tool_buttons[0].button_pressed, "tool buttons are exclusive")
+	_check(main._brush_kind == ProtoConfig.Kind.MOTE, "switching tool keeps the brush kind")
+	main._tool_buttons[2].pressed.emit()
+	_check(main._tool == ProtoConfig.Tool.DEPLETE and view.tool == ProtoConfig.Tool.DEPLETE, "deplete tool button selects DEPLETE")
+	main._unhandled_key_input(_key(KEY_Q))
+	_check(main._tool == ProtoConfig.Tool.FERTILIZE and main._tool_buttons[1].button_pressed, "Q selects the fertilize tool")
+	main._unhandled_key_input(_key(KEY_E))
+	_check(main._tool == ProtoConfig.Tool.DEPLETE and main._tool_buttons[2].button_pressed, "E selects the deplete tool")
+	main._unhandled_key_input(_key(KEY_2))
+	_check(main._brush_kind == ProtoConfig.Kind.ROD and main._tool == ProtoConfig.Tool.SEED, "choosing a kind returns to the seed tool")
+	_check(main._tool_buttons[0].button_pressed, "seed tool button is pressed after choosing a kind")
+	main._unhandled_key_input(_key(KEY_1))
+	_check(main._brush_kind == ProtoConfig.Kind.MOTE and main._tool == ProtoConfig.Tool.SEED, "1 selects mote and seed")
+
+	# Overlay toggle.
+	main._show_nutrient_button.button_pressed = false
+	_check(view.show_nutrient == false, "nutrient toggle hides the overlay")
+	main._show_nutrient_button.button_pressed = true
+	_check(view.show_nutrient == true, "nutrient toggle shows the overlay again")
+
+	# Fertilize a zero-nutrient board: no units are planted, nutrients rise.
+	_quiet_eco(main)
+	main._clear()
+	_check(main._nutrient_label.text == "养分  100%", "clear resets the nutrient field to full")
+	_check(_near(_nutrient(main, 10, 10), 1.0), "clear refills the nutrient field")
+	main._world.paint_nutrient(Vector2(640, 400), 2000.0, -1.0)
+	main._refresh_view()
+	_check(main._nutrient_label.text == "养分  0%", "depleting the whole field empties the nutrient label")
+	_check(_near(_nutrient(main, 10, 10), 0.0), "depleted board has no nutrients")
+	main._select_tool(ProtoConfig.Tool.FERTILIZE)
+	_click_cell(main, 10, 10)
+	_check(main._world.unit_count() == 0, "fertilize click does not plant units")
+	_check(_near(_nutrient(main, 10, 10), ProtoConfig.NUTRIENT_BRUSH_AMOUNT), "fertilize click raises the target cell nutrient")
+	_check(_near(_nutrient(main, 9, 10), ProtoConfig.NUTRIENT_BRUSH_AMOUNT), "fertilize brush reaches adjacent cells")
+	_check(_near(_nutrient(main, 9, 9), 0.0), "fertilize brush respects its radius")
+	# Drag: motion paints, threshold filters tiny motion.
+	var start_local: Vector2 = view.world_to_screen(_cell_world(14, 10))
+	view._gui_input(_button(start_local, MOUSE_BUTTON_LEFT, true))
+	view._gui_input(_motion(start_local + Vector2(30.0, 0.0), MOUSE_BUTTON_MASK_LEFT))
+	_check(_nutrient(main, 14, 9) > 0.0, "fertilize drag paints along the path")
+	var first_count: float = _nutrient(main, 15, 10)
+	var small_local: Vector2 = start_local + Vector2(30.0 + 2.0, 0.0)
+	view._gui_input(_motion(small_local, MOUSE_BUTTON_MASK_LEFT))
+	_check(_near(_nutrient(main, 15, 10), first_count), "tiny drag motion is throttled")
+	view._gui_input(_button(small_local, MOUSE_BUTTON_LEFT, false))
+	_check(view._painting_left == false, "fertilize release stops painting")
+	# Label reflects the average nutrient after a refresh.
+	main._world.paint_nutrient(Vector2(640, 400), 2000.0, 0.5 - main._world.average_nutrient())
+	main._refresh_view()
+	_check(main._nutrient_label.text.begins_with("养分  ") and main._nutrient_label.text.ends_with("%"), "nutrient stat label has percent format")
+	var expected_pct: int = int(roundf(main._world.average_nutrient() * 100.0))
+	_check(main._nutrient_label.text == "养分  %d%%" % expected_pct, "nutrient stat label matches the world average")
+
+	# Deplete lowers nutrients, leaves units alone; right click still erases units.
+	main._wrap_button.button_pressed = false
+	main._select_tool(ProtoConfig.Tool.SEED)
+	_click_cell(main, 20, 15)
+	_check(main._world.unit_count() == 1, "seed click plants a unit")
+	var before_deplete: float = _nutrient(main, 20, 15)
+	main._select_tool(ProtoConfig.Tool.DEPLETE)
+	_click_cell(main, 20, 15)
+	_check(main._world.unit_count() == 1, "deplete click does not erase units")
+	_check(_nutrient(main, 20, 15) < before_deplete, "deplete click lowers the target cell nutrient")
+	_check(_near(_nutrient(main, 20, 15), before_deplete - ProtoConfig.NUTRIENT_BRUSH_AMOUNT), "deplete removes the brush amount")
+	_click_cell(main, 20, 15, MOUSE_BUTTON_RIGHT)
+	_check(main._world.unit_count() == 0, "right click erases units while deplete tool is active")
+	# Fertilize never bypasses or consumes the unit cap.
+	main._light_slider.value = 0.0
+	main._clear()
+	for i in ProtoConfig.MAX_UNITS:
+		main._world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(30.0 + float(i % 30) * 41.0, 30.0 + float(int(i / 30)) * 40.0), 0.2, ProtoConfig.State.REST)
+	main._refresh_view()
+	main._select_tool(ProtoConfig.Tool.FERTILIZE)
+	_click_cell(main, 5, 5)
+	_check(main._world.unit_count() == ProtoConfig.MAX_UNITS, "fertilize at the cap keeps the unit count at the cap")
+	_check(main._notice_label.text == "", "fertilize at the cap does not show the unit cap notice")
+	_check(_nutrient(main, 5, 5) > 0.0, "fertilize still works at the unit cap")
+
+	# New parameter sliders write through to the world and labels.
+	main._nutrient_regrow_slider.value = 0.12
+	_check(_near(main._world.nutrient_regrow_rate, 0.12) and main._nutrient_regrow_value.text == "0.12/s", "regrow slider updates the world and label")
+	main._nutrient_use_slider.value = 1.5
+	_check(_near(main._world.nutrient_use_scale, 1.5) and main._nutrient_use_value.text == "1.50×", "use slider updates the world and label")
+	main._nutrient_regrow_slider.value = ProtoConfig.NUTRIENT_REGROW_DEFAULT
+	main._nutrient_use_slider.value = ProtoConfig.NUTRIENT_USE_DEFAULT
+	_check(main._nutrient_regrow_slider.min_value == ProtoConfig.NUTRIENT_REGROW_MIN and main._nutrient_regrow_slider.max_value == ProtoConfig.NUTRIENT_REGROW_MAX, "regrow slider range matches config")
+	_check(main._nutrient_use_slider.min_value == ProtoConfig.NUTRIENT_USE_MIN and main._nutrient_use_slider.max_value == ProtoConfig.NUTRIENT_USE_MAX, "use slider range matches config")
+
+	# Random and clear keep the mode and reset nutrients to the light level.
+	main._light_slider.value = 0.6
+	main._force_slider.value = 45.0
+	main._exchange_slider.value = 6.0
+	main._metabolism_slider.value = 1.0
+	main._unhandled_key_input(_key(KEY_E))
+	_click_random(main)
+	_check(_near(main._world.average_nutrient(), 1.0), "random resets the nutrient field to full")
+	_check(main._nutrient_label.text == "养分  100%", "nutrient label updates after random")
+	_check(main._tool == ProtoConfig.Tool.DEPLETE, "random keeps the active tool")
+	main._clear()
+	_check(_near(main._world.average_nutrient(), 1.0), "clear resets the nutrient field to full")
+	_check(main._tool == ProtoConfig.Tool.DEPLETE, "clear keeps the active tool")
+	main._select_tool(ProtoConfig.Tool.FERTILIZE)
+	main._clear()
+	_check(main._tool == ProtoConfig.Tool.FERTILIZE, "clear keeps the fertilize tool")
+
+
+func _all_controls_fit(container: Control, area: Rect2, label: String) -> int:
+	var bad := 0
+	for child in container.get_children():
+		if child is Control and child.visible and not (child is PopupMenu):
+			var c := child as Control
+			if not area.grow(1.0).encloses(c.get_global_rect()):
+				bad += 1
+				print("  [layout] ", label, " child out of bounds: ", c.name, " ", c.get_global_rect(), " area ", area)
+		if child.get_child_count() > 0:
+			bad += _all_controls_fit(child, area, label)
+	return bad
+
+
+func _test_v02_layout(main) -> void:
+	var view = main._view
+	main._params_button.button_pressed = true
+	for i in 4:
+		await process_frame
+	for win_size in [Vector2i(1080, 700), Vector2i(1280, 800)]:
+		root.size = win_size
+		for i in 4:
+			await process_frame
+		var toolbar_rect: Rect2 = main._toolbar_panel.get_global_rect()
+		_check(toolbar_rect.position.x >= -0.5 and toolbar_rect.end.x <= main.size.x + 0.5, "toolbar fits the logical viewport width at %dx%d" % [win_size.x, win_size.y])
+		_check(_all_controls_fit(main._toolbar_panel, toolbar_rect, "toolbar@%dx%d" % [win_size.x, win_size.y]) == 0, "all toolbar controls stay inside the toolbar at %dx%d" % [win_size.x, win_size.y])
+		var panel_rect: Rect2 = main._params_panel.get_global_rect()
+		_check(_all_controls_fit(main._params_panel, panel_rect, "params@%dx%d" % [win_size.x, win_size.y]) == 0, "all parameter controls stay inside the panel at %dx%d" % [win_size.x, win_size.y])
+		_check(main._goal_mode_option.visible and main._goal_mode_option.get_global_rect().size.x > 20.0, "goal mode selector is visible at %dx%d" % [win_size.x, win_size.y])
+		var rect: Rect2 = view.world_rect()
+		_check(_inside(rect, Rect2(Vector2.ZERO, view.size)), "world rect fits with all controls open at %dx%d" % [win_size.x, win_size.y])
+		_check(view.size.y >= 260.0 - 0.5, "board keeps minimum height with all controls at %dx%d" % [win_size.x, win_size.y])
+	main._params_button.button_pressed = false
+	for i in 4:
+		await process_frame
+	_check(not main._params_panel.visible, "parameter panel hide still works")
+
+
+func _spawn_charged(main, cx: float, cy: float, count: int) -> void:
+	for i in count:
+		main._world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(cx + float(i % 5) * 30.0, cy + float(int(i / 5)) * 30.0), 0.95, ProtoConfig.State.CHARGED)
+
+
+func _test_v02_oasis(main) -> void:
+	main._wrap_button.button_pressed = false
+	_quiet_eco(main)
+	main._clear()
+	main._light_slider.value = 0.0
+
+	# Switch via the OptionButton.
+	main._goal_mode_option.select(ProtoConfig.GoalMode.OASIS)
+	main._goal_mode_option.item_selected.emit(ProtoConfig.GoalMode.OASIS)
+	_check(main._world.goal_mode == ProtoConfig.GoalMode.OASIS, "goal mode option switches the world to OASIS")
+	_check(main._goal_mode_option.selected == ProtoConfig.GoalMode.OASIS, "goal mode option shows OASIS selected")
+	_check(main._goal_status_label.text == "等待播种 · 活跃 0/20", "empty oasis shows the waiting prompt")
+	_check(main._goal_progress.tooltip_text.contains("绿洲"), "oasis progress tooltip mentions the oasis goal")
+
+	# Quadrant counting through the sub-sampled quadrant grid.
+	main._world.clear()
+	_spawn_charged(main, 100.0, 80.0, 5)
+	for i in 15:
+		main._world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(760.0 + float(i % 5) * 30.0, 100.0 + float(int(i / 5)) * 30.0), 0.2, ProtoConfig.State.REST)
+	main._refresh_view()
+	_check(main._world.quadrant_active == [5, 0, 0, 0], "oasis counts CHARGED units per quadrant")
+	_check(main._goal_status_label.text == "象限 5/5 · 0/5 · 0/5 · 0/5 · 连续维持 0.0/5.0 s", "oasis quadrant text shows progress")
+	_check(main._goal_progress.value == 0.0, "oasis progress starts empty")
+
+	# Dormancy countdown in oasis mode.
+	main._world.clear()
+	for i in 20:
+		main._world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100.0 + float(i % 5) * 100.0, 80.0 + float(int(i / 5)) * 120.0), 0.2, ProtoConfig.State.REST)
+	main._refresh_view()
+	_check(main._goal_status_label.text == "象限 0/5 · 0/5 · 0/5 · 0/5 · 连续维持 0.0/5.0 s", "oasis with only resting units shows the quadrant text")
+	for i in 60:
+		main._step_button.pressed.emit()
+	_check(main._goal_status_label.text == "休眠倒计时 1.0/10.0 s", "oasis dormant countdown advances")
+	_check(main._goal_progress.value == 0.0, "oasis dormant progress stays empty")
+
+	# All four quadrants active -> hold -> success.
+	main._world.clear()
+	_spawn_charged(main, 100.0, 80.0, 5)
+	_spawn_charged(main, 760.0, 80.0, 5)
+	_spawn_charged(main, 100.0, 480.0, 5)
+	_spawn_charged(main, 760.0, 480.0, 5)
+	main._refresh_view()
+	_check(main._world.active_count == 20, "oasis setup has 20 active units")
+	_check(main._world.quadrant_active == [5, 5, 5, 5], "each quadrant has five active units")
+	_check(main._goal_status_label.text == "象限 5/5 · 5/5 · 5/5 · 5/5 · 连续维持 0.0/5.0 s", "full oasis text before steps")
+	for i in 60:
+		main._step_button.pressed.emit()
+	_check(main._goal_status_label.text == "象限 5/5 · 5/5 · 5/5 · 5/5 · 连续维持 1.0/5.0 s", "oasis hold text after one second")
+	_check(_near(main._goal_progress.value, 1.0), "oasis progress tracks the hold timer")
+	for i in 240:
+		main._step_button.pressed.emit()
+	_check(main._world.goal_state == ProtoConfig.Goal.SUCCEEDED, "five seconds of full quadrants succeeds the oasis")
+	_check(main._goal_status_label.text == "绿洲达成 ✓ · 可继续自由观察", "oasis success text shown")
+	_check(_near(main._goal_progress.value, 5.0), "oasis success fills the progress bar")
+	_check(main._world.unit_count() == 20, "oasis units remain after success")
+	var nutrient_before: float = main._world.average_nutrient()
+
+	# Changing the mode resets timing but keeps units and nutrients.
+	main._goal_mode_option.select(ProtoConfig.GoalMode.PETRI_DISH)
+	main._goal_mode_option.item_selected.emit(ProtoConfig.GoalMode.PETRI_DISH)
+	_check(main._world.goal_mode == ProtoConfig.GoalMode.PETRI_DISH, "switching back selects Petri Dish")
+	_check(main._world.goal_state == ProtoConfig.Goal.IN_PROGRESS and main._world.goal_timer == 0.0, "switching mode resets goal progress")
+	_check(main._world.unit_count() == 20, "switching mode keeps units")
+	_check(_near(main._world.average_nutrient(), nutrient_before), "switching mode keeps nutrients")
+	_check(main._goal_status_label.text == "活跃 20/20 · 连续维持 0.0/5.0 s", "switching to Petri Dish updates the text immediately")
+	_check(main._goal_progress.tooltip_text.contains("群落稳定"), "Petri progress tooltip is restored")
+	main._goal_mode_option.select(ProtoConfig.GoalMode.OASIS)
+	main._goal_mode_option.item_selected.emit(ProtoConfig.GoalMode.OASIS)
+	_check(main._world.goal_mode == ProtoConfig.GoalMode.OASIS, "switch back to OASIS works")
+	_check(main._goal_status_label.text.begins_with("象限 5/5 · 5/5 · 5/5 · 5/5"), "switching back to OASIS updates the text immediately")
+	_check(main._goal_status_label.text.ends_with("连续维持 0.0/5.0 s"), "switching back resets the hold timer")
+
+	# Random and clear keep OASIS and reset nutrient and timing.
+	main._light_slider.value = 1.0
+	_click_random(main)
+	_check(main._world.goal_mode == ProtoConfig.GoalMode.OASIS, "random keeps OASIS mode")
+	_check(_near(main._world.average_nutrient(), 1.0), "random in OASIS resets nutrients to full")
+	_check(main._goal_status_label.text.begins_with("象限"), "random in OASIS shows the quadrant text")
+	_check(main._goal_progress.tooltip_text.contains("绿洲"), "random keeps the OASIS tooltip")
+	main._clear()
+	_check(main._world.goal_mode == ProtoConfig.GoalMode.OASIS, "clear keeps OASIS mode")
+	_check(main._goal_status_label.text == "等待播种 · 活跃 0/20", "clear in OASIS shows the waiting prompt")
+	_check(main._nutrient_label.text == "养分  100%", "clear keeps the nutrient label in sync")
+
+	# Extinction in OASIS uses the shared failure text.
+	main._step_button.pressed.emit()
+	_check(main._goal_status_label.text == "失败：单元灭绝 · 按「随机播种」重来", "oasis extinction shows the shared failure text")
+
+	# Restore defaults.
+	main._goal_mode_option.select(ProtoConfig.GoalMode.PETRI_DISH)
+	main._goal_mode_option.item_selected.emit(ProtoConfig.GoalMode.PETRI_DISH)
+	main._light_slider.value = 1.0
+	main._force_slider.value = 45.0
+	main._exchange_slider.value = 6.0
+	main._metabolism_slider.value = 1.0
+	_click_random(main)
 
 
 func _inside(inner: Rect2, outer: Rect2) -> bool:

@@ -96,11 +96,33 @@ const PLANT_ENERGY := 0.35
 const BRUSH_RADIUS := 18.0
 const MIN_PLANT_SPACING := 18.0
 
-# --- Goal: Petri dish challenge -------------------------------------------
+# --- Environment: nutrient field -------------------------------------------
+enum Tool { SEED, FERTILIZE, DEPLETE }
+const TOOL_NAMES := ["播种", "施肥", "除养"]
+const ENV_COLS := 32
+const ENV_ROWS := 20
+const NUTRIENT_INITIAL := 1.0
+## Energy granted by one full nutrient cell (used to convert absorbed light
+## energy into nutrient consumption).
+const NUTRIENT_ENERGY_PER_CELL := 40.0
+const NUTRIENT_REGROW_MIN := 0.0
+const NUTRIENT_REGROW_MAX := 0.2
+const NUTRIENT_REGROW_DEFAULT := 0.04
+const NUTRIENT_USE_MIN := 0.25
+const NUTRIENT_USE_MAX := 2.0
+const NUTRIENT_USE_DEFAULT := 1.0
+const NUTRIENT_BRUSH_RADIUS := 40.0
+const NUTRIENT_BRUSH_AMOUNT := 0.25
+const NUTRIENT_PAINT_SPACING := 18.0
+
+# --- Goals -----------------------------------------------------------------
+enum GoalMode { PETRI_DISH, OASIS }
+const GOAL_MODE_NAMES := ["培养皿挑战", "绿洲挑战"]
 enum Goal { IN_PROGRESS, SUCCEEDED, EXTINCT, DORMANT }
 const GOAL_ACTIVE_NEEDED := 20
 const GOAL_HOLD_TIME := 5.0
 const GOAL_DORMANT_TIME := 10.0
+const GOAL_OASIS_PER_QUADRANT := 5
 
 # --- Palette for UI --------------------------------------------------------
 const COLOR_BG := Color("0b141c")
@@ -116,3 +138,7 @@ const COLOR_GOOD := Color("9ff5d6")
 const COLOR_WORLD_BG := Color("0a161e")
 const COLOR_WORLD_EDGE := Color("2b4c5f")
 const COLOR_PLATE_GRID := Color(1.0, 1.0, 1.0, 0.025)
+const COLOR_NUTRIENT_LOW := Color("141d24")
+const COLOR_NUTRIENT_HIGH := Color("1b3b31")
+const COLOR_BRUSH_FERTILIZE := Color("9ff5d6")
+const COLOR_BRUSH_DEPLETE := Color("e8a35c")

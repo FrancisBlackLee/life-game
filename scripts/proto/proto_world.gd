@@ -38,6 +38,8 @@ var force_strength: float = ProtoConfig.DEFAULT_FORCE_STRENGTH
 var effect_range: float = ProtoConfig.DEFAULT_EFFECT_RANGE
 var exchange_rate: float = ProtoConfig.DEFAULT_EXCHANGE_RATE
 var metabolism_scale: float = ProtoConfig.DEFAULT_METABOLISM_SCALE
+var nutrient_regrow_rate: float = ProtoConfig.NUTRIENT_REGROW_DEFAULT
+var nutrient_use_scale: float = ProtoConfig.NUTRIENT_USE_DEFAULT
 
 # Statistics.
 var time: float = 0.0
@@ -45,12 +47,23 @@ var step_count: int = 0
 var state_counts: Array = [0, 0, 0, 0]
 var active_count: int = 0
 
-# Goal: Petri dish challenge.
+# Environment: nutrient field on a coarse grid (values in [0, 1]).
+var nutrient := PackedFloat32Array()
+var _consumption := PackedFloat32Array()
+
+# Goals: Petri dish challenge or Oasis challenge.
+var goal_mode: int = ProtoConfig.GoalMode.PETRI_DISH
 var goal_state: int = ProtoConfig.Goal.IN_PROGRESS
 var goal_timer: float = 0.0
 var dormant_timer: float = 0.0
+## Active (ACTIVE + CHARGED) unit counts per quadrant: TL, TR, BL, BR.
+var quadrant_active: Array = [0, 0, 0, 0]
 
 var _next_id: int = 1
+
+
+func _init() -> void:
+	reset_nutrient()
 
 
 # --- Units and seeding -----------------------------------------------------
@@ -100,6 +113,7 @@ func seed_random(seed_value: int, count: int = ProtoConfig.SEED_UNIT_COUNT) -> v
 	_next_id = 1
 	rng.seed = seed_value
 	reset_goal()
+	reset_nutrient()
 	count = clampi(count, 0, ProtoConfig.MAX_UNITS)
 	for _i in count:
 		var kind := rng.randi_range(0, ProtoConfig.KIND_COUNT - 1)
@@ -133,6 +147,7 @@ func clear() -> void:
 	units.clear()
 	_next_id = 1
 	reset_goal()
+	reset_nutrient()
 	_recount()
 
 
@@ -144,8 +159,85 @@ func reset_goal() -> void:
 	step_count = 0
 
 
+## Switches the active goal mode. Resets goal state and timers but keeps
+## units, time, step count and the nutrient field untouched.
+func set_goal_mode(mode: int) -> void:
+	goal_mode = clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.OASIS)
+	goal_state = ProtoConfig.Goal.IN_PROGRESS
+	goal_timer = 0.0
+	dormant_timer = 0.0
+
+
 func set_wrap(enabled: bool) -> void:
 	wrap = enabled
+
+
+# --- Nutrient field --------------------------------------------------------
+
+func reset_nutrient() -> void:
+	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	nutrient.resize(total)
+	nutrient.fill(ProtoConfig.NUTRIENT_INITIAL)
+	_consumption.resize(total)
+	_consumption.fill(0.0)
+
+
+## Returns the nutrient cell index containing [param pos].
+func cell_index_at(pos: Vector2) -> int:
+	var cell_w := width / float(ProtoConfig.ENV_COLS)
+	var cell_h := height / float(ProtoConfig.ENV_ROWS)
+	var col := clampi(int(floor(pos.x / cell_w)), 0, ProtoConfig.ENV_COLS - 1)
+	var row := clampi(int(floor(pos.y / cell_h)), 0, ProtoConfig.ENV_ROWS - 1)
+	return row * ProtoConfig.ENV_COLS + col
+
+
+func nutrient_at(pos: Vector2) -> float:
+	return nutrient[cell_index_at(pos)]
+
+
+func set_nutrient_at(pos: Vector2, value: float) -> void:
+	nutrient[cell_index_at(pos)] = clampf(value, 0.0, 1.0)
+
+
+## Adds [param delta] nutrient to every cell whose centre is within
+## [param radius] of [param center], clamped to [0, 1]. Returns how many cells
+## actually changed. Distance uses the world's wrap-aware delta.
+func paint_nutrient(center: Vector2, radius: float, delta: float) -> int:
+	var changed := 0
+	var cell_w := width / float(ProtoConfig.ENV_COLS)
+	var cell_h := height / float(ProtoConfig.ENV_ROWS)
+	for row in ProtoConfig.ENV_ROWS:
+		for col in ProtoConfig.ENV_COLS:
+			var cell_center := Vector2((col + 0.5) * cell_w, (row + 0.5) * cell_h)
+			if _delta(center, cell_center).length() <= radius:
+				var index := row * ProtoConfig.ENV_COLS + col
+				var old_value := nutrient[index]
+				var new_value := clampf(old_value + delta, 0.0, 1.0)
+				if new_value != old_value:
+					nutrient[index] = new_value
+					changed += 1
+	return changed
+
+
+func average_nutrient() -> float:
+	if nutrient.is_empty():
+		return 0.0
+	var total := 0.0
+	for value in nutrient:
+		total += value
+	return total / float(nutrient.size())
+
+
+func _regenerate_nutrient(dt: float) -> void:
+	if light <= 0.0 or nutrient.is_empty():
+		return
+	var gain := nutrient_regrow_rate * light * dt
+	if gain <= 0.0:
+		return
+	for i in nutrient.size():
+		var value := nutrient[i]
+		if value < 1.0:
+			nutrient[i] = clampf(value + gain * (1.0 - value), 0.0, 1.0)
 
 
 # --- Simulation step -------------------------------------------------------
@@ -155,6 +247,7 @@ func step() -> void:
 	var dt: float = ProtoConfig.FIXED_DT
 	var n := units.size()
 	if n == 0:
+		_regenerate_nutrient(dt)
 		time += dt
 		step_count += 1
 		_recount()
@@ -223,25 +316,40 @@ func step() -> void:
 		if unit.kind == ProtoConfig.Kind.ROD and unit.vel.length_squared() > ProtoConfig.HEADING_MIN_SPEED * ProtoConfig.HEADING_MIN_SPEED:
 			unit.heading = lerp_angle(unit.heading, unit.vel.angle(), heading_blend)
 
-	# 4. Energy uptake, metabolism and leakage.
+	# 4. Energy uptake, metabolism, leakage and nutrient consumption.
+	_consumption.fill(0.0)
 	for i in n:
 		var unit: Unit = units[i]
 		var cap := unit.capacity
 		var ratio := unit.energy / cap
 		var met := metabolism_scale
+		var cell := cell_index_at(unit.pos)
+		var q := nutrient[cell]
+		var light_gain := 0.0
 		match unit.state:
 			ProtoConfig.State.REST:
-				unit.energy += (ProtoConfig.ABSORB_REST * light - ProtoConfig.LEAK_REST) * met * cap * dt
+				var absorb_rest := ProtoConfig.ABSORB_REST * light * q
+				light_gain = absorb_rest * met * cap * dt
+				unit.energy += (absorb_rest - ProtoConfig.LEAK_REST) * met * cap * dt
 			ProtoConfig.State.ACTIVE:
 				var absorb := ProtoConfig.ABSORB_ACTIVE_LOW
 				if ratio >= ProtoConfig.REST_TO_ACTIVE:
 					absorb = ProtoConfig.ABSORB_ACTIVE_HIGH
-				unit.energy += (absorb * light - ProtoConfig.METABOLIC_ACTIVE) * met * cap * dt
+				var absorb_active := absorb * light * q
+				light_gain = absorb_active * met * cap * dt
+				unit.energy += (absorb_active - ProtoConfig.METABOLIC_ACTIVE) * met * cap * dt
 			ProtoConfig.State.CHARGED:
 				unit.energy -= ProtoConfig.LEAK_CHARGED * met * cap * dt
 			ProtoConfig.State.SPENT:
 				pass
+		if light_gain > 0.0:
+			_consumption[cell] += light_gain / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * nutrient_use_scale
 		unit.energy = clampf(unit.energy, 0.0, cap)
+
+	# Apply this step's nutrient consumption, then light-driven regrowth.
+	for i in nutrient.size():
+		nutrient[i] = clampf(nutrient[i] - _consumption[i], 0.0, 1.0)
+	_regenerate_nutrient(dt)
 
 	# 5. State machine and state timers.
 	for i in n:
@@ -366,9 +474,26 @@ func _cell_key(cell: Vector2i, cols: int) -> int:
 
 func _recount() -> void:
 	state_counts = [0, 0, 0, 0]
+	quadrant_active = [0, 0, 0, 0]
+	active_count = 0
+	var half_w := width * 0.5
+	var half_h := height * 0.5
 	for unit in units:
 		state_counts[unit.state] += 1
-	active_count = state_counts[ProtoConfig.State.ACTIVE] + state_counts[ProtoConfig.State.CHARGED]
+		if unit.state == ProtoConfig.State.ACTIVE or unit.state == ProtoConfig.State.CHARGED:
+			active_count += 1
+			var qx := 0 if unit.pos.x < half_w else 1
+			var qy := 0 if unit.pos.y < half_h else 1
+			quadrant_active[qy * 2 + qx] += 1
+
+
+func _goal_condition_met() -> bool:
+	if goal_mode == ProtoConfig.GoalMode.OASIS:
+		for count in quadrant_active:
+			if count < ProtoConfig.GOAL_OASIS_PER_QUADRANT:
+				return false
+		return true
+	return active_count >= ProtoConfig.GOAL_ACTIVE_NEEDED
 
 
 func _update_goal(dt: float) -> void:
@@ -379,7 +504,7 @@ func _update_goal(dt: float) -> void:
 		goal_timer = 0.0
 		dormant_timer = 0.0
 		return
-	if active_count >= ProtoConfig.GOAL_ACTIVE_NEEDED:
+	if _goal_condition_met():
 		goal_timer += dt
 		if goal_timer >= ProtoConfig.GOAL_HOLD_TIME - 0.000001:
 			goal_timer = ProtoConfig.GOAL_HOLD_TIME
@@ -406,4 +531,9 @@ func snapshot() -> Array:
 			unit.pos.x, unit.pos.y, unit.vel.x, unit.vel.y,
 			unit.heading, unit.state_timer,
 		])
+	# Final entry: environment and goal state.
+	out.append([
+		goal_mode, quadrant_active.duplicate(),
+		nutrient.duplicate(), nutrient_regrow_rate, nutrient_use_scale,
+	])
 	return out

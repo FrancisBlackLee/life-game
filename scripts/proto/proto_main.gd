@@ -14,9 +14,11 @@ var _running: bool = false
 var _speed: int = ProtoConfig.DEFAULT_SPEED
 var _step_accumulator: float = 0.0
 var _brush_kind: int = ProtoConfig.Kind.MOTE
+var _tool: int = ProtoConfig.Tool.SEED
 var _notice_timer: float = 0.0
 
 # Toolbar.
+var _toolbar_panel: PanelContainer
 var _play_button: Button
 var _step_button: Button
 var _random_button: Button
@@ -26,10 +28,14 @@ var _state_labels: Array = []
 var _time_label: Label
 var _kind_buttons: Array = []
 var _kind_group: ButtonGroup
+var _tool_buttons: Array = []
+var _tool_group: ButtonGroup
 var _speed_slider: HSlider
 var _speed_value: Label
+var _show_nutrient_button: CheckButton
 var _wrap_button: CheckButton
 var _params_button: Button
+var _nutrient_label: Label
 
 # Rule parameter panel (collapsed by default).
 var _params_panel: PanelContainer
@@ -43,8 +49,13 @@ var _exchange_slider: HSlider
 var _exchange_value: Label
 var _metabolism_slider: HSlider
 var _metabolism_value: Label
+var _nutrient_regrow_slider: HSlider
+var _nutrient_regrow_value: Label
+var _nutrient_use_slider: HSlider
+var _nutrient_use_value: Label
 
 # Goal bar.
+var _goal_mode_option: OptionButton
 var _goal_status_label: Label
 var _goal_progress: ProgressBar
 var _notice_label: Label
@@ -57,6 +68,7 @@ func _ready() -> void:
 	theme = _build_theme()
 	_build_ui()
 	_view.set_world(_world)
+	_view.set_show_nutrient(_show_nutrient_button.button_pressed)
 	_select_kind(ProtoConfig.Kind.MOTE)
 	_randomize()
 
@@ -99,7 +111,7 @@ func _build_ui() -> void:
 	column.add_child(_build_legend_row())
 
 	var hint := Label.new()
-	hint.text = "左键播种 · 右键擦除 · 空格 播放/暂停 · N 单步 · R 随机 · C 清空 · 1/2/3 选形态"
+	hint.text = "左键 播种/施肥/除养 · 右键擦除 · 空格 播放/暂停 · N 单步 · R 随机 · C 清空 · 1/2/3 选形态 · Q 施肥 · E 除养"
 	hint.add_theme_color_override("font_color", ProtoConfig.COLOR_DIM)
 	hint.add_theme_font_size_override("font_size", 13)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -108,6 +120,7 @@ func _build_ui() -> void:
 
 func _build_toolbar() -> PanelContainer:
 	var panel := PanelContainer.new()
+	_toolbar_panel = panel
 	var rows := VBoxContainer.new()
 	rows.add_theme_constant_override("separation", 10)
 	panel.add_child(rows)
@@ -153,9 +166,15 @@ func _build_toolbar() -> PanelContainer:
 	_time_label = _make_stat_label(112)
 	row1.add_child(_time_label)
 
-	# Row 2: kind selection, speed, wrap and the rule panel toggle.
-	var row2 := HBoxContainer.new()
-	row2.add_theme_constant_override("separation", 8)
+	_nutrient_label = _make_stat_label(92)
+	_nutrient_label.add_theme_color_override("font_color", ProtoConfig.COLOR_BRUSH_FERTILIZE)
+	row1.add_child(_nutrient_label)
+
+	# Row 2 (wrapping flow): kinds, tools, speed, nutrient overlay, wrap and
+	# the rule panel toggle. The flow container wraps gracefully at 1080 width.
+	var row2 := HFlowContainer.new()
+	row2.add_theme_constant_override("h_separation", 8)
+	row2.add_theme_constant_override("v_separation", 8)
 	rows.add_child(row2)
 
 	row2.add_child(_make_caption("形态"))
@@ -170,7 +189,26 @@ func _build_toolbar() -> PanelContainer:
 		row2.add_child(kind_button)
 		_kind_buttons.append(kind_button)
 
-	row2.add_child(_make_gap(14))
+	row2.add_child(_make_gap(6))
+
+	row2.add_child(_make_caption("工具"))
+	_tool_group = ButtonGroup.new()
+	var tool_tips: Array = [
+		"向光标位置播种当前形态（左键拖动连续播种）",
+		"左键拖动增加养分：半径 %.0f px 内每格 +%.2f" % [ProtoConfig.NUTRIENT_BRUSH_RADIUS, ProtoConfig.NUTRIENT_BRUSH_AMOUNT],
+		"左键拖动消耗养分：半径 %.0f px 内每格 -%.2f" % [ProtoConfig.NUTRIENT_BRUSH_RADIUS, ProtoConfig.NUTRIENT_BRUSH_AMOUNT],
+	]
+	for i in ProtoConfig.TOOL_NAMES.size():
+		var tool_button := _make_button(ProtoConfig.TOOL_NAMES[i])
+		tool_button.toggle_mode = true
+		tool_button.button_group = _tool_group
+		tool_button.custom_minimum_size = Vector2(58, 0)
+		tool_button.tooltip_text = tool_tips[i]
+		tool_button.pressed.connect(_select_tool.bind(i))
+		row2.add_child(tool_button)
+		_tool_buttons.append(tool_button)
+
+	row2.add_child(_make_gap(6))
 	row2.add_child(_make_caption("速度"))
 	_speed_slider = HSlider.new()
 	_speed_slider.min_value = ProtoConfig.SPEED_MIN
@@ -188,9 +226,14 @@ func _build_toolbar() -> PanelContainer:
 	_speed_value.custom_minimum_size = Vector2(78, 0)
 	row2.add_child(_speed_value)
 
-	var spacer2 := Control.new()
-	spacer2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row2.add_child(spacer2)
+	_show_nutrient_button = CheckButton.new()
+	_show_nutrient_button.text = "显示养分"
+	_show_nutrient_button.button_pressed = true
+	_show_nutrient_button.tooltip_text = "显示或隐藏棋盘背后的养分场叠层（越绿养分越充足）"
+	_show_nutrient_button.focus_mode = Control.FOCUS_NONE
+	_show_nutrient_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_show_nutrient_button.toggled.connect(_on_show_nutrient_toggled)
+	row2.add_child(_show_nutrient_button)
 
 	_wrap_button = CheckButton.new()
 	_wrap_button.text = "边界环绕"
@@ -212,9 +255,12 @@ func _build_toolbar() -> PanelContainer:
 func _build_params_panel() -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override("panel", _box(ProtoConfig.COLOR_PANEL, ProtoConfig.COLOR_PANEL_BORDER, 1, 10, 14, 10))
+	var rows := VBoxContainer.new()
+	rows.add_theme_constant_override("separation", 10)
+	panel.add_child(rows)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 18)
-	panel.add_child(row)
+	rows.add_child(row)
 
 	var light_col := _make_param_column(row, "光照", ProtoConfig.LIGHT_MIN, ProtoConfig.LIGHT_MAX, 0.01, ProtoConfig.DEFAULT_LIGHT, "%.2f")
 	_light_slider = light_col[0]
@@ -245,6 +291,22 @@ func _build_params_panel() -> PanelContainer:
 	_metabolism_value = metabolism_col[1]
 	_metabolism_slider.tooltip_text = "统一缩放吸光、代谢与泄漏速率"
 	_metabolism_slider.value_changed.connect(_on_metabolism_changed)
+
+	var row2 := HBoxContainer.new()
+	row2.add_theme_constant_override("separation", 18)
+	rows.add_child(row2)
+
+	var regrow_col := _make_param_column(row2, "养分再生", ProtoConfig.NUTRIENT_REGROW_MIN, ProtoConfig.NUTRIENT_REGROW_MAX, 0.01, ProtoConfig.NUTRIENT_REGROW_DEFAULT, "%.2f/s")
+	_nutrient_regrow_slider = regrow_col[0]
+	_nutrient_regrow_value = regrow_col[1]
+	_nutrient_regrow_slider.tooltip_text = "光照驱动下养分向满值的逻辑斯蒂再生速率"
+	_nutrient_regrow_slider.value_changed.connect(_on_nutrient_regrow_changed)
+
+	var use_col := _make_param_column(row2, "耗养倍率", ProtoConfig.NUTRIENT_USE_MIN, ProtoConfig.NUTRIENT_USE_MAX, 0.05, ProtoConfig.NUTRIENT_USE_DEFAULT, "%.2f×")
+	_nutrient_use_slider = use_col[0]
+	_nutrient_use_value = use_col[1]
+	_nutrient_use_slider.tooltip_text = "缩放吸光造成的养分消耗，不影响吸光本身"
+	_nutrient_use_slider.value_changed.connect(_on_nutrient_use_changed)
 
 	return panel
 
@@ -283,9 +345,15 @@ func _build_goal_bar() -> PanelContainer:
 	row.add_theme_constant_override("separation", 12)
 	panel.add_child(row)
 
-	var caption := _make_caption("培养皿挑战")
-	caption.add_theme_color_override("font_color", ProtoConfig.COLOR_TEXT)
-	row.add_child(caption)
+	_goal_mode_option = OptionButton.new()
+	for mode_name in ProtoConfig.GOAL_MODE_NAMES:
+		_goal_mode_option.add_item(mode_name)
+	_goal_mode_option.selected = ProtoConfig.GoalMode.PETRI_DISH
+	_goal_mode_option.focus_mode = Control.FOCUS_NONE
+	_goal_mode_option.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_goal_mode_option.tooltip_text = "切换挑战目标（切换会重置目标计时，但保留单元与养分）"
+	_goal_mode_option.item_selected.connect(_on_goal_mode_selected)
+	row.add_child(_goal_mode_option)
 
 	_goal_status_label = _make_caption("")
 	_goal_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -417,6 +485,20 @@ func _build_theme() -> Theme:
 	t.set_color("font_hover_pressed_color", "Button", ProtoConfig.COLOR_ACCENT)
 	t.set_color("font_disabled_color", "Button", ProtoConfig.COLOR_DIM)
 
+	t.set_stylebox("normal", "OptionButton", _box(Color("1b3040"), Color("2d4d62"), 1, 6, 12, 7))
+	t.set_stylebox("hover", "OptionButton", _box(Color("23405a"), Color("3f6a84"), 1, 6, 12, 7))
+	t.set_stylebox("pressed", "OptionButton", _box(Color("173b45"), Color("3fbf9f"), 1, 6, 12, 7))
+	t.set_stylebox("focus", "OptionButton", _box(Color(0, 0, 0, 0), ProtoConfig.COLOR_ACCENT, 2, 7, 0, 0))
+	t.set_color("font_color", "OptionButton", ProtoConfig.COLOR_TEXT)
+	t.set_color("font_hover_color", "OptionButton", Color.WHITE)
+	t.set_color("font_pressed_color", "OptionButton", ProtoConfig.COLOR_ACCENT)
+	t.set_color("font_focus_color", "OptionButton", ProtoConfig.COLOR_TEXT)
+	t.set_color("font_hover_pressed_color", "OptionButton", ProtoConfig.COLOR_ACCENT)
+	t.set_stylebox("panel", "PopupMenu", _box(Color("0f1c27"), Color("2d4d62"), 1, 6, 4, 4))
+	t.set_stylebox("hover", "PopupMenu", _box(Color("23405a"), Color("3f6a84"), 1, 4, 6, 4))
+	t.set_color("font_color", "PopupMenu", ProtoConfig.COLOR_TEXT)
+	t.set_color("font_hover_color", "PopupMenu", Color.WHITE)
+
 	t.set_stylebox("normal", "LineEdit", _box(Color("0d1a24"), Color("2a4558"), 1, 6, 8, 5))
 	t.set_stylebox("focus", "LineEdit", _box(Color("0d1a24"), ProtoConfig.COLOR_ACCENT, 1, 6, 8, 5))
 	t.set_stylebox("read_only", "LineEdit", _box(Color("14232e"), Color("223642"), 1, 6, 8, 5))
@@ -481,6 +563,22 @@ func _select_kind(kind: int) -> void:
 	for i in _kind_buttons.size():
 		var button: Button = _kind_buttons[i]
 		button.set_pressed_no_signal(i == _brush_kind)
+	_select_tool(ProtoConfig.Tool.SEED)
+
+
+func _select_tool(tool: int) -> void:
+	_tool = clampi(tool, ProtoConfig.Tool.SEED, ProtoConfig.Tool.DEPLETE)
+	_view.set_tool(_tool)
+	for i in _tool_buttons.size():
+		var button: Button = _tool_buttons[i]
+		button.set_pressed_no_signal(i == _tool)
+
+
+func _select_goal_mode(mode: int) -> void:
+	var selected_mode := clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.OASIS)
+	_world.set_goal_mode(selected_mode)
+	_goal_mode_option.select(selected_mode)
+	_update_goal_display()
 
 
 func _refresh_view() -> void:
@@ -494,6 +592,7 @@ func _update_stats() -> void:
 		var label: Label = _state_labels[i]
 		label.text = "%s  %d" % [ProtoConfig.STATE_NAMES[i], _world.state_counts[i]]
 	_time_label.text = "时间  %.1f s" % _world.time
+	_nutrient_label.text = "养分  %d%%" % int(roundf(_world.average_nutrient() * 100.0))
 	_update_goal_display()
 
 
@@ -501,9 +600,15 @@ func _update_goal_display() -> void:
 	var needed: int = ProtoConfig.GOAL_ACTIVE_NEEDED
 	var hold: float = ProtoConfig.GOAL_HOLD_TIME
 	var dormant: float = ProtoConfig.GOAL_DORMANT_TIME
+	var per_quadrant: int = ProtoConfig.GOAL_OASIS_PER_QUADRANT
 	var color := ProtoConfig.COLOR_MUTED
 	var text := ""
 	var progress := 0.0
+	var is_oasis: bool = _world.goal_mode == ProtoConfig.GoalMode.OASIS
+	if is_oasis:
+		_goal_progress.tooltip_text = "绿洲挑战进度（四个象限各需至少 %d 个活跃单元并保持 %.0f 秒）" % [per_quadrant, hold]
+	else:
+		_goal_progress.tooltip_text = "维持群落稳定的进度（需要 %d 个活跃单元并保持 %.0f 秒）" % [needed, hold]
 	match _world.goal_state:
 		ProtoConfig.Goal.IN_PROGRESS:
 			progress = _world.goal_timer
@@ -511,12 +616,24 @@ func _update_goal_display() -> void:
 				text = "等待播种 · 活跃 0/%d" % needed
 				color = ProtoConfig.COLOR_DIM
 			elif _world.active_count == 0 and _world.dormant_timer > 0.0:
-				text = "活跃 0/%d · 休眠倒计时 %.1f/%.1f s" % [needed, _world.dormant_timer, dormant]
+				if is_oasis:
+					text = "休眠倒计时 %.1f/%.1f s" % [_world.dormant_timer, dormant]
+				else:
+					text = "活跃 0/%d · 休眠倒计时 %.1f/%.1f s" % [needed, _world.dormant_timer, dormant]
 				color = ProtoConfig.COLOR_WARN
+			elif is_oasis:
+				var q: Array = _world.quadrant_active
+				text = "象限 %d/%d · %d/%d · %d/%d · %d/%d · 连续维持 %.1f/%.1f s" % [
+					q[0], per_quadrant, q[1], per_quadrant, q[2], per_quadrant, q[3], per_quadrant,
+					_world.goal_timer, hold
+				]
 			else:
 				text = "活跃 %d/%d · 连续维持 %.1f/%.1f s" % [_world.active_count, needed, _world.goal_timer, hold]
 		ProtoConfig.Goal.SUCCEEDED:
-			text = "群落稳定 ✓ · 可继续自由观察"
+			if is_oasis:
+				text = "绿洲达成 ✓ · 可继续自由观察"
+			else:
+				text = "群落稳定 ✓ · 可继续自由观察"
 			color = ProtoConfig.COLOR_GOOD
 			progress = hold
 		ProtoConfig.Goal.EXTINCT:
@@ -588,6 +705,24 @@ func _on_metabolism_changed(value: float) -> void:
 	_metabolism_value.text = "%.2f×" % value
 
 
+func _on_nutrient_regrow_changed(value: float) -> void:
+	_world.nutrient_regrow_rate = value
+	_nutrient_regrow_value.text = "%.2f/s" % value
+
+
+func _on_nutrient_use_changed(value: float) -> void:
+	_world.nutrient_use_scale = value
+	_nutrient_use_value.text = "%.2f×" % value
+
+
+func _on_show_nutrient_toggled(enabled: bool) -> void:
+	_view.set_show_nutrient(enabled)
+
+
+func _on_goal_mode_selected(index: int) -> void:
+	_select_goal_mode(index)
+
+
 # --- Frame loop and shortcuts ----------------------------------------------
 
 func _process(delta: float) -> void:
@@ -632,6 +767,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_select_kind(ProtoConfig.Kind.ROD)
 		KEY_3, KEY_KP_3:
 			_select_kind(ProtoConfig.Kind.PLATE)
+		KEY_Q:
+			_select_tool(ProtoConfig.Tool.FERTILIZE)
+		KEY_E:
+			_select_tool(ProtoConfig.Tool.DEPLETE)
 		_:
 			return
 	get_viewport().set_input_as_handled()

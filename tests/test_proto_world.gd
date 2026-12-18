@@ -32,6 +32,12 @@ func _run() -> void:
 	_test_energy_exchange()
 	_test_energy_rates_and_states()
 	_test_state_cycle()
+	_test_nutrient_field()
+	_test_nutrient_modulates_absorption()
+	_test_nutrient_consumption()
+	_test_nutrient_regeneration()
+	_test_goal_modes_and_oasis()
+	_test_snapshot_environment()
 	_test_goal_success_and_reset()
 	_test_goal_dormancy_and_extinction()
 	_test_dark_world_goes_dormant()
@@ -354,6 +360,7 @@ func _test_energy_rates_and_states() -> void:
 	w.exchange_rate = 0.0
 	w.metabolism_scale = 1.0
 	w.light = 1.0
+	w.nutrient_use_scale = 0.0
 
 	# REST: (+0.08 - 0.01) * cap per second.
 	var rest = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.1, ProtoConfig.State.REST)
@@ -391,6 +398,7 @@ func _test_energy_rates_and_states() -> void:
 	scaled.exchange_rate = 0.0
 	scaled.metabolism_scale = 2.0
 	scaled.light = 1.0
+	scaled.nutrient_use_scale = 0.0
 	var fast = scaled.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.1, ProtoConfig.State.REST)
 	scaled.step()
 	_check(_near(fast.energy, 6.14, 0.0001), "metabolism scale doubles net REST change")
@@ -409,6 +417,7 @@ func _test_energy_rates_and_states() -> void:
 	var b: ProtoWorld = _quiet_world()
 	b.metabolism_scale = 1.0
 	b.light = 1.0
+	b.nutrient_use_scale = 0.0
 	# REST at 0.599 with +0.07/s crosses 0.6 and becomes ACTIVE.
 	var r = b.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.5995, ProtoConfig.State.REST)
 	b.step()
@@ -426,6 +435,7 @@ func _test_energy_rates_and_states() -> void:
 	var c: ProtoWorld = _quiet_world()
 	c.metabolism_scale = 1.0
 	c.light = 1.0
+	c.nutrient_use_scale = 0.0
 	var hi = c.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.799, ProtoConfig.State.ACTIVE)
 	c.step()
 	_check(hi.state == ProtoConfig.State.CHARGED, "ACTIVE crossing 0.8 becomes CHARGED")
@@ -436,6 +446,7 @@ func _test_energy_rates_and_states() -> void:
 	var d: ProtoWorld = _quiet_world()
 	d.metabolism_scale = 1.0
 	d.light = 1.0
+	d.nutrient_use_scale = 0.0
 	var ch = d.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.5004, ProtoConfig.State.CHARGED)
 	d.step()
 	_check(ch.state == ProtoConfig.State.ACTIVE, "CHARGED crossing 0.5 becomes ACTIVE")
@@ -450,6 +461,7 @@ func _test_state_cycle() -> void:
 	w.metabolism_scale = 1.0
 	w.force_strength = 0.0
 	w.exchange_rate = 0.0
+	w.nutrient_use_scale = 0.0
 	var u = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.0, ProtoConfig.State.REST)
 	var transitions: Array = [u.state]
 	var times: Array = [0.0]
@@ -637,7 +649,7 @@ func _test_seed_random() -> void:
 			all_ok = false
 		if u.pos.y < u.radius - 1e-3 or u.pos.y > w.height - u.radius + 1e-3:
 			all_ok = false
-	_check(all_ok, "seeded units are REST with 0.2..0.6 energy inside the world")
+	_check(all_ok, "seeded units are REST with 0.2..0.45 energy inside the world")
 	_check(seen[0] and seen[1] and seen[2], "seeded population contains all three kinds")
 	_check(w.state_counts[ProtoConfig.State.REST] == ProtoConfig.MAX_UNITS, "all seeded units counted as REST")
 	_check(w.active_count == 0, "no seeded unit starts active")
@@ -672,11 +684,501 @@ func _test_determinism() -> void:
 		for i in 600:
 			b.step()
 		var snap_b: Array = b.snapshot()
-		_check(snap_a.size() == 80, "snapshot covers every unit (wrap=%s)" % wrap_mode)
+		_check(snap_a.size() == 81, "snapshot covers every unit plus environment metadata (wrap=%s)" % wrap_mode)
 		_check(snap_a == snap_b, "same seed + same steps gives identical snapshots (wrap=%s)" % wrap_mode)
 		_check(goal_a == b.goal_state and timer_a == b.goal_timer, "goal progress is deterministic (wrap=%s)" % wrap_mode)
 		_check(_near(a.time, 10.0, 0.0001) and a.step_count == 600, "600 steps is 10 seconds (wrap=%s)" % wrap_mode)
 		_check(a.units.size() == 80, "no unit is lost by stepping (wrap=%s)" % wrap_mode)
+
+
+func _cell_center(col: int, row: int, w: ProtoWorld) -> Vector2:
+	return Vector2(
+		(col + 0.5) * w.width / float(ProtoConfig.ENV_COLS),
+		(row + 0.5) * w.height / float(ProtoConfig.ENV_ROWS)
+	)
+
+
+func _test_nutrient_field() -> void:
+	var w: ProtoWorld = ProtoWorld.new()
+	_check(w.nutrient.size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "nutrient field is 32x20")
+	var all_full: bool = true
+	for value in w.nutrient:
+		if not _near(value, ProtoConfig.NUTRIENT_INITIAL, 0.00001):
+			all_full = false
+	_check(all_full, "nutrient field starts full")
+	_check(_near(w.average_nutrient(), 1.0, 0.00001), "average nutrient starts at 1.0")
+	_check(w.nutrient_at(Vector2(20, 20)) == ProtoConfig.NUTRIENT_INITIAL, "nutrient_at reads the starting cell")
+
+	# Cell indexing and clamping.
+	_check(w.cell_index_at(Vector2(0, 0)) == 0, "top-left maps to cell 0")
+	_check(w.cell_index_at(Vector2(39.9, 39.9)) == 0, "39.9,39.9 stays in cell 0")
+	_check(w.cell_index_at(Vector2(40.1, 0.0)) == 1, "x past 40 moves one column")
+	_check(w.cell_index_at(Vector2(0.0, 40.1)) == ProtoConfig.ENV_COLS, "y past 40 moves one row")
+	_check(w.cell_index_at(Vector2(1279.9, 799.9)) == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS - 1, "bottom-right maps to last cell")
+	_check(w.cell_index_at(Vector2(-100, -100)) == 0, "negative positions clamp to first cell")
+	_check(w.cell_index_at(Vector2(5000, 5000)) == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS - 1, "far positions clamp to last cell")
+
+	# Direct read/write with clamping.
+	var c := Vector2(60, 20) # col 1, row 0
+	w.set_nutrient_at(c, 0.4)
+	_check(_near(w.nutrient_at(c), 0.4, 0.00001), "set_nutrient_at writes a cell")
+	w.set_nutrient_at(c, 2.0)
+	_check(_near(w.nutrient_at(c), 1.0, 0.00001), "set_nutrient_at clamps above 1")
+	w.set_nutrient_at(c, -1.0)
+	_check(_near(w.nutrient_at(c), 0.0, 0.00001), "set_nutrient_at clamps below 0")
+
+	# paint_nutrient: radius 40 around a cell centre covers itself plus the four
+	# orthogonal neighbours whose centres are exactly 40 apart.
+	w.reset_nutrient()
+	var center := _cell_center(5, 4, w)
+	var changed := w.paint_nutrient(center, ProtoConfig.NUTRIENT_BRUSH_RADIUS, -ProtoConfig.NUTRIENT_BRUSH_AMOUNT)
+	_check(changed == 5, "paint_nutrient radius 40 changes 5 cells (got %d)" % changed)
+	_check(_near(w.nutrient_at(center), 0.75, 0.00001), "paint_nutrient subtracts 0.25 from the centre")
+	_check(_near(w.nutrient_at(_cell_center(4, 4, w)), 0.75, 0.00001), "paint_nutrient reaches an orthogonal neighbour")
+	_check(_near(w.nutrient_at(_cell_center(4, 3, w)), 1.0, 0.00001), "paint_nutrient leaves diagonals outside radius")
+	_check(_near(w.nutrient_at(_cell_center(7, 4, w)), 1.0, 0.00001), "paint_nutrient leaves distant cells alone")
+	_check(_near(w.average_nutrient(), (640.0 - 5 * 0.25) / 640.0, 0.00001), "average nutrient reflects painted cells")
+
+	# Repeated depletion clamps at 0 and stops reporting changes.
+	for i in 4:
+		w.paint_nutrient(center, ProtoConfig.NUTRIENT_BRUSH_RADIUS, -ProtoConfig.NUTRIENT_BRUSH_AMOUNT)
+	_check(_near(w.nutrient_at(center), 0.0, 0.00001), "repeated depletion clamps at 0")
+	var no_change := w.paint_nutrient(center, ProtoConfig.NUTRIENT_BRUSH_RADIUS, -ProtoConfig.NUTRIENT_BRUSH_AMOUNT)
+	_check(no_change == 0, "painting below 0 reports no changed cells")
+
+	# Upper clamp and small radius.
+	w.reset_nutrient()
+	w.set_nutrient_at(center, 0.9)
+	var raised := w.paint_nutrient(center, 0.5, 0.25)
+	_check(raised == 1, "paint_nutrient with a tiny radius changes only the centre cell")
+	_check(_near(w.nutrient_at(center), 1.0, 0.00001), "fertilizing clamps at 1.0")
+	var capped := w.paint_nutrient(center, 0.5, 0.25)
+	_check(capped == 0, "painting above 1 reports no changed cells")
+
+	# Wrap-aware painting across the left/right seam.
+	w.reset_nutrient()
+	w.set_wrap(true)
+	var seam_center := Vector2(5.0, 20.0)
+	var wrapped_changed := w.paint_nutrient(seam_center, ProtoConfig.NUTRIENT_BRUSH_RADIUS, -0.25)
+	_check(wrapped_changed == 2, "wrap painting reaches the cell across the seam (got %d)" % wrapped_changed)
+	_check(_near(w.nutrient_at(Vector2(1260, 20)), 0.75, 0.00001), "wrapped neighbour across the seam is reduced")
+	w.set_wrap(false)
+	w.reset_nutrient()
+	var unwrapped_changed := w.paint_nutrient(seam_center, ProtoConfig.NUTRIENT_BRUSH_RADIUS, -0.25)
+	_check(unwrapped_changed == 1, "non-wrapped painting ignores the far side (got %d)" % unwrapped_changed)
+	_check(_near(w.nutrient_at(Vector2(1260, 20)), 1.0, 0.00001), "non-wrapped far side stays full")
+
+	# reset_nutrient, clear and seed_random restore the field.
+	w.set_nutrient_at(center, 0.1)
+	w.reset_nutrient()
+	_check(_near(w.average_nutrient(), 1.0, 0.00001), "reset_nutrient refills the field")
+	w.paint_nutrient(center, ProtoConfig.NUTRIENT_BRUSH_RADIUS, -0.5)
+	w.spawn_unit(ProtoConfig.Kind.MOTE, center)
+	w.clear()
+	_check(_near(w.average_nutrient(), 1.0, 0.00001), "clear resets the nutrient field")
+	w.paint_nutrient(center, ProtoConfig.NUTRIENT_BRUSH_RADIUS, -0.5)
+	w.seed_random(3, 10)
+	_check(_near(w.average_nutrient(), 1.0, 0.00001), "seed_random resets the nutrient field")
+
+
+func _nutrient_world(regrow: float = 0.0) -> ProtoWorld:
+	var w: ProtoWorld = ProtoWorld.new()
+	w.force_strength = 0.0
+	w.exchange_rate = 0.0
+	w.metabolism_scale = 1.0
+	w.light = 1.0
+	w.nutrient_regrow_rate = regrow
+	return w
+
+
+func _test_nutrient_modulates_absorption() -> void:
+	# q = 0: no light absorption, only the REST leak remains.
+	var w := _nutrient_world()
+	w.nutrient_use_scale = 0.0
+	var p0 := Vector2(100, 100)
+	w.set_nutrient_at(p0, 0.0)
+	var u0 = w.spawn_unit(ProtoConfig.Kind.MOTE, p0, 0.1, ProtoConfig.State.REST)
+	w.step()
+	_check(_near(u0.energy, 5.99, 0.0001), "REST at q=0 only leaks (got %.4f)" % u0.energy)
+	_check(u0.state == ProtoConfig.State.REST, "REST at q=0 stays REST")
+
+	# q = 0.5 halves light absorption but keeps the leak.
+	var w2 := _nutrient_world()
+	w2.nutrient_use_scale = 0.0
+	var p1 := Vector2(100, 100)
+	w2.set_nutrient_at(p1, 0.5)
+	var u1 = w2.spawn_unit(ProtoConfig.Kind.MOTE, p1, 0.1, ProtoConfig.State.REST)
+	w2.step()
+	_check(_near(u1.energy, 6.03, 0.0001), "REST at q=0.5 absorbs half (got %.4f)" % u1.energy)
+
+	# Two units in different cells use their own cell's nutrient.
+	var w3 := _nutrient_world()
+	w3.nutrient_use_scale = 0.0
+	var low_pos := Vector2(100, 100)
+	var high_pos := Vector2(300, 100)
+	w3.set_nutrient_at(low_pos, 0.0)
+	var low = w3.spawn_unit(ProtoConfig.Kind.MOTE, low_pos, 0.1, ProtoConfig.State.REST)
+	var high = w3.spawn_unit(ProtoConfig.Kind.MOTE, high_pos, 0.1, ProtoConfig.State.REST)
+	w3.step()
+	_check(_near(low.energy, 5.99, 0.0001) and _near(high.energy, 6.07, 0.0001), "each unit reads the nutrient of its own cell")
+
+	# ACTIVE high and low energy bands both multiply absorption by q.
+	var w4 := _nutrient_world()
+	w4.nutrient_use_scale = 0.0
+	var ah_pos := Vector2(100, 100)
+	w4.set_nutrient_at(ah_pos, 0.5)
+	var ah = w4.spawn_unit(ProtoConfig.Kind.ROD, ah_pos, 0.65, ProtoConfig.State.ACTIVE)
+	w4.step()
+	_check(_near(ah.energy, 58.47, 0.0001), "ACTIVE high at q=0.5 absorbs half (got %.4f)" % ah.energy)
+	var al_pos := Vector2(300, 100)
+	w4.set_nutrient_at(al_pos, 0.5)
+	var al = w4.spawn_unit(ProtoConfig.Kind.MOTE, al_pos, 0.3, ProtoConfig.State.ACTIVE)
+	w4.step()
+	_check(_near(al.energy, 17.92, 0.0001), "ACTIVE low at q=0.5 absorbs half (got %.4f)" % al.energy)
+
+	# CHARGED and SPENT are unaffected by q.
+	var w5 := _nutrient_world()
+	w5.nutrient_use_scale = 0.0
+	var cp := Vector2(100, 100)
+	w5.set_nutrient_at(cp, 0.0)
+	var ch = w5.spawn_unit(ProtoConfig.Kind.PLATE, cp, 0.75, ProtoConfig.State.CHARGED)
+	var sp = w5.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 100), 0.5, ProtoConfig.State.SPENT)
+	w5.set_nutrient_at(Vector2(300, 100), 0.0)
+	w5.step()
+	_check(_near(ch.energy, 89.94, 0.0001), "CHARGED leakage ignores nutrient")
+	_check(_near(sp.energy, 30.0, 0.0001), "SPENT is unaffected by nutrient")
+
+	# Metabolism scale still multiplies the nutrient-limited uptake.
+	var w6 := _nutrient_world()
+	w6.nutrient_use_scale = 0.0
+	w6.metabolism_scale = 2.0
+	var mp := Vector2(100, 100)
+	w6.set_nutrient_at(mp, 0.5)
+	var met = w6.spawn_unit(ProtoConfig.Kind.MOTE, mp, 0.1, ProtoConfig.State.REST)
+	w6.step()
+	_check(_near(met.energy, 6.06, 0.0001), "metabolism scale doubles nutrient-limited net change (got %.4f)" % met.energy)
+
+	# A zero-nutrient cell keeps REST energy flat once the leak dominates.
+	var w7 := _nutrient_world()
+	w7.nutrient_use_scale = 0.0
+	var zp := Vector2(100, 100)
+	w7.set_nutrient_at(zp, 0.0)
+	var zr = w7.spawn_unit(ProtoConfig.Kind.MOTE, zp, 0.2, ProtoConfig.State.ACTIVE)
+	for i in 70:
+		w7.step()
+	_check(zr.energy <= 12.0 + 0.0001, "ACTIVE in a barren cell loses energy instead of gaining")
+	_check(zr.state == ProtoConfig.State.SPENT, "ACTIVE in a barren cell starves into SPENT")
+
+
+func _test_nutrient_consumption() -> void:
+	# One REST mote in light at q=1: absorbed light energy 0.08, so nutrient
+	# drops by 0.08 / NUTRIENT_ENERGY_PER_CELL per step.
+	var w := _nutrient_world()
+	var p := Vector2(420, 420)
+	w.spawn_unit(ProtoConfig.Kind.MOTE, p, 0.1, ProtoConfig.State.REST)
+	w.step()
+	var rest_cost: float = 0.08 / ProtoConfig.NUTRIENT_ENERGY_PER_CELL
+	_check(_near(w.nutrient_at(p), 1.0 - rest_cost, 0.00005), "REST consumes absorbed light energy / NUTRIENT_ENERGY_PER_CELL (got %.6f)" % w.nutrient_at(p))
+
+	# Two units in the same cell accumulate consumption.
+	var w2 := _nutrient_world()
+	var cp := _cell_center(10, 10, w2)
+	w2.spawn_unit(ProtoConfig.Kind.MOTE, cp + Vector2(-10, 0), 0.1, ProtoConfig.State.REST)
+	w2.spawn_unit(ProtoConfig.Kind.MOTE, cp + Vector2(10, 0), 0.1, ProtoConfig.State.REST)
+	w2.step()
+	_check(_near(w2.nutrient_at(cp), 1.0 - rest_cost * 2.0, 0.00005), "two units in one cell sum their consumption (got %.6f)" % w2.nutrient_at(cp))
+
+	# nutrient_use_scale doubles consumption without changing absorption.
+	var w3 := _nutrient_world()
+	w3.nutrient_use_scale = 2.0
+	var p3 := Vector2(420, 420)
+	var u3 = w3.spawn_unit(ProtoConfig.Kind.MOTE, p3, 0.1, ProtoConfig.State.REST)
+	w3.step()
+	_check(_near(w3.nutrient_at(p3), 1.0 - rest_cost * 2.0, 0.00005), "nutrient_use_scale doubles consumption")
+	_check(_near(u3.energy, 6.07, 0.0001), "nutrient_use_scale does not change absorption")
+
+	# ACTIVE high vs low energy absorption bands.
+	var w4 := _nutrient_world()
+	var p4 := Vector2(420, 420)
+	w4.spawn_unit(ProtoConfig.Kind.ROD, p4, 0.65, ProtoConfig.State.ACTIVE)
+	w4.step()
+	var active_high_cost: float = 0.24 / ProtoConfig.NUTRIENT_ENERGY_PER_CELL
+	_check(_near(w4.nutrient_at(p4), 1.0 - active_high_cost, 0.00005), "ACTIVE high consumes 0.24 / NUTRIENT_ENERGY_PER_CELL per step (got %.6f)" % w4.nutrient_at(p4))
+	var w5 := _nutrient_world()
+	var p5 := Vector2(420, 420)
+	w5.spawn_unit(ProtoConfig.Kind.MOTE, p5, 0.3, ProtoConfig.State.ACTIVE)
+	w5.step()
+	var active_low_cost: float = 0.04 / ProtoConfig.NUTRIENT_ENERGY_PER_CELL
+	_check(_near(w5.nutrient_at(p5), 1.0 - active_low_cost, 0.00005), "ACTIVE low consumes 0.04 / NUTRIENT_ENERGY_PER_CELL per step (got %.6f)" % w5.nutrient_at(p5))
+
+	# CHARGED and SPENT consume nothing.
+	var w6 := _nutrient_world()
+	var c6 := Vector2(420, 420)
+	var s6 := Vector2(820, 420)
+	w6.spawn_unit(ProtoConfig.Kind.PLATE, c6, 0.75, ProtoConfig.State.CHARGED)
+	w6.spawn_unit(ProtoConfig.Kind.MOTE, s6, 0.5, ProtoConfig.State.SPENT)
+	w6.step()
+	_check(_near(w6.nutrient_at(c6), 1.0, 0.00001), "CHARGED consumes no nutrient")
+	_check(_near(w6.nutrient_at(s6), 1.0, 0.00001), "SPENT consumes no nutrient")
+
+	# Darkness: no absorption, no consumption, no regrowth.
+	var w7 := _nutrient_world(0.2)
+	w7.light = 0.0
+	var p7 := Vector2(420, 420)
+	w7.set_nutrient_at(p7, 0.5)
+	w7.spawn_unit(ProtoConfig.Kind.MOTE, p7, 0.1, ProtoConfig.State.REST)
+	w7.step()
+	_check(_near(w7.nutrient_at(p7), 0.5, 0.00001), "light=0 neither consumes nor regenerates nutrient")
+
+	# Consumption clamps at 0 even when it exceeds the remaining nutrient.
+	var w8 := _nutrient_world()
+	w8.nutrient_use_scale = 10000.0
+	var p8 := Vector2(420, 420)
+	w8.set_nutrient_at(p8, 0.05)
+	w8.spawn_unit(ProtoConfig.Kind.MOTE, p8, 0.1, ProtoConfig.State.REST)
+	w8.step()
+	_check(w8.nutrient_at(p8) == 0.0, "nutrient consumption clamps at 0")
+
+	# All units in a step read the step-start nutrient: the first unit's
+	# consumption does not starve the second in the same step.
+	var w9 := _nutrient_world()
+	var cp9 := _cell_center(10, 10, w9)
+	var ua = w9.spawn_unit(ProtoConfig.Kind.MOTE, cp9 + Vector2(-10, 0), 0.1, ProtoConfig.State.REST)
+	var ub = w9.spawn_unit(ProtoConfig.Kind.MOTE, cp9 + Vector2(10, 0), 0.1, ProtoConfig.State.REST)
+	w9.step()
+	_check(_near(ua.energy, 6.07, 0.0001) and _near(ub.energy, 6.07, 0.0001), "units in one cell share the step-start nutrient")
+
+
+func _test_nutrient_regeneration() -> void:
+	# Logistic regrowth: q += rate * light * (1 - q) * dt, applied after
+	# consumption. Empty worlds also regenerate under light.
+	var w := _nutrient_world(0.04)
+	var c := Vector2(420, 420)
+	w.set_nutrient_at(c, 0.5)
+	w.step()
+	var expected := 0.5 + 0.04 * 1.0 * ProtoConfig.FIXED_DT * (1.0 - 0.5)
+	_check(_near(w.nutrient_at(c), expected, 0.00005), "empty world regenerates nutrient logistically (got %.6f, expected %.6f)" % [w.nutrient_at(c), expected])
+	_check(_near(w.nutrient_at(Vector2(100, 100)), 1.0, 0.00001), "cells already at 1.0 stay at 1.0")
+
+	# Light scales regrowth.
+	var w2 := _nutrient_world(0.04)
+	w2.light = 2.0
+	var c2 := Vector2(420, 420)
+	w2.set_nutrient_at(c2, 0.5)
+	w2.step()
+	var expected2 := 0.5 + 2.0 * 0.04 * ProtoConfig.FIXED_DT * 0.5
+	_check(_near(w2.nutrient_at(c2), expected2, 0.00005), "regrowth scales with light")
+
+	# No light, no regrowth.
+	var w3 := _nutrient_world(0.2)
+	w3.light = 0.0
+	var c3 := Vector2(420, 420)
+	w3.set_nutrient_at(c3, 0.5)
+	w3.step()
+	_check(_near(w3.nutrient_at(c3), 0.5, 0.00001), "regrowth is frozen in darkness")
+
+	# metabolism_scale does not scale regrowth.
+	var w4 := _nutrient_world(0.04)
+	w4.metabolism_scale = 2.0
+	var c4 := Vector2(420, 420)
+	w4.set_nutrient_at(c4, 0.5)
+	w4.step()
+	_check(_near(w4.nutrient_at(c4), expected, 0.00005), "metabolism scale does not affect regrowth")
+
+	# Zero regrowth rate leaves depleted cells alone.
+	var w5 := _nutrient_world(0.0)
+	var c5 := Vector2(420, 420)
+	w5.set_nutrient_at(c5, 0.5)
+	w5.step()
+	_check(_near(w5.nutrient_at(c5), 0.5, 0.00001), "zero regrowth rate keeps nutrient unchanged")
+
+	# Consumption happens before regrowth in the same step.
+	var w6 := _nutrient_world(0.04)
+	var p6 := Vector2(420, 420)
+	w6.set_nutrient_at(p6, 0.5)
+	w6.spawn_unit(ProtoConfig.Kind.MOTE, p6, 0.1, ProtoConfig.State.REST)
+	w6.step()
+	var after_consume := 0.5 - 0.04 / ProtoConfig.NUTRIENT_ENERGY_PER_CELL
+	var expected6 := after_consume + 0.04 * 1.0 * ProtoConfig.FIXED_DT * (1.0 - after_consume)
+	_check(_near(w6.nutrient_at(p6), expected6, 0.00005), "consumption is applied before regrowth (got %.6f, expected %.6f)" % [w6.nutrient_at(p6), expected6])
+
+	# Regrowth never exceeds 1.0 and stabilises there.
+	var w7 := _nutrient_world(0.2)
+	var c7 := Vector2(420, 420)
+	w7.set_nutrient_at(c7, 0.999)
+	for i in 6000:
+		w7.step()
+		if w7.goal_state != ProtoConfig.Goal.IN_PROGRESS:
+			break
+	# Continue stepping regardless of goal state to exercise regrowth.
+	for i in 3000:
+		w7.step()
+	_check(_near(w7.nutrient_at(c7), 1.0, 0.00001), "regrowth clamps at 1.0")
+	_check(_near(w7.average_nutrient(), 1.0, 0.00001), "all cells recover to 1.0")
+
+
+func _oasis_world() -> ProtoWorld:
+	var w: ProtoWorld = ProtoWorld.new()
+	w.light = 0.0
+	w.metabolism_scale = 0.0
+	w.force_strength = 0.0
+	w.exchange_rate = 0.0
+	return w
+
+
+func _test_goal_modes_and_oasis() -> void:
+	var w: ProtoWorld = ProtoWorld.new()
+	_check(w.goal_mode == ProtoConfig.GoalMode.PETRI_DISH, "default goal mode is the Petri dish challenge")
+	var initial_q: Array = [0, 0, 0, 0]
+	_check(w.quadrant_active == initial_q, "quadrant counts start at zero")
+
+	# Midline attribution: x < width/2 is left, y < height/2 is top.
+	var m := _oasis_world()
+	m.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(639, 399), 0.9, ProtoConfig.State.CHARGED)
+	m.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 399), 0.9, ProtoConfig.State.CHARGED)
+	m.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(639, 400), 0.9, ProtoConfig.State.CHARGED)
+	m.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.9, ProtoConfig.State.CHARGED)
+	m.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.1, ProtoConfig.State.REST)
+	_check(m.active_count == 4, "CHARGED units count toward active_count and quadrants")
+	_check(m.quadrant_active == [1, 1, 1, 1], "quadrant attribution follows the two midlines (got %s)" % str(m.quadrant_active))
+
+	# Switching mode resets goal state/timers but keeps units, time, steps and nutrient.
+	var s: ProtoWorld = ProtoWorld.new()
+	s.seed_random(9, 80)
+	for i in 30:
+		s.step()
+	s.paint_nutrient(Vector2(420, 420), 40.0, -0.5)
+	for i in 30:
+		s.step()
+	var units_before: int = s.unit_count()
+	var time_before: float = s.time
+	var steps_before: int = s.step_count
+	var nutrient_before: float = s.average_nutrient()
+	s.goal_timer = 1.0
+	s.dormant_timer = 2.0
+	s.set_goal_mode(ProtoConfig.GoalMode.OASIS)
+	_check(s.goal_mode == ProtoConfig.GoalMode.OASIS, "set_goal_mode switches to OASIS")
+	_check(s.goal_state == ProtoConfig.Goal.IN_PROGRESS, "switching goal mode resets goal state")
+	_check(s.goal_timer == 0.0 and s.dormant_timer == 0.0, "switching goal mode resets goal timers")
+	_check(s.unit_count() == units_before and s.time == time_before and s.step_count == steps_before, "switching goal mode keeps units, time and steps")
+	_check(_near(s.average_nutrient(), nutrient_before, 0.00001), "switching goal mode keeps the nutrient field")
+	s.set_goal_mode(ProtoConfig.GoalMode.PETRI_DISH)
+	_check(s.goal_mode == ProtoConfig.GoalMode.PETRI_DISH and s.goal_state == ProtoConfig.Goal.IN_PROGRESS, "sets mode back to PETRI_DISH")
+	s.set_goal_mode(99)
+	_check(s.goal_mode == ProtoConfig.GoalMode.OASIS, "goal mode is clamped to valid values")
+
+	# Oasis: all four quadrants need at least 5 active units.
+	var o := _oasis_world()
+	o.set_goal_mode(ProtoConfig.GoalMode.OASIS)
+	var positions: Array = [
+		Vector2(200, 150), Vector2(240, 150), Vector2(280, 150), Vector2(320, 150), Vector2(360, 150),
+		Vector2(900, 150), Vector2(940, 150), Vector2(980, 150), Vector2(1020, 150), Vector2(1060, 150),
+		Vector2(200, 600), Vector2(240, 600), Vector2(280, 600), Vector2(320, 600), Vector2(360, 600),
+		Vector2(900, 600), Vector2(940, 600), Vector2(980, 600), Vector2(1020, 600),
+	]
+	for pos in positions:
+		o.spawn_unit(ProtoConfig.Kind.MOTE, pos, 0.9, ProtoConfig.State.CHARGED)
+	o.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(900, 650), 0.1, ProtoConfig.State.REST)
+	_check(o.quadrant_active == [5, 5, 5, 4], "test setup has only four active units in bottom-right (got %s)" % str(o.quadrant_active))
+	for i in 60:
+		o.step()
+	_check(o.goal_state == ProtoConfig.Goal.IN_PROGRESS and o.goal_timer == 0.0, "Oasis timer does not advance while a quadrant is short")
+	# Adding the fifth active unit in bottom-right enables the hold timer.
+	o.units[o.units.size() - 1].state = ProtoConfig.State.CHARGED
+	o.units[o.units.size() - 1].energy = 0.9 * o.units[o.units.size() - 1].capacity
+	o.step()
+	_check(o.quadrant_active == [5, 5, 5, 5], "bottom-right reaches five active units (got %s)" % str(o.quadrant_active))
+	_check(o.goal_timer > 0.0 and o.goal_timer < ProtoConfig.GOAL_HOLD_TIME, "Oasis timer advances once all quadrants hold 5")
+	for i in 10:
+		o.step()
+	var partial_timer: float = o.goal_timer
+	_check(partial_timer > 0.15 and partial_timer < 0.3, "Oasis hold timer accumulates while the condition holds (got %.3f)" % partial_timer)
+	# Losing one active unit resets the hold timer.
+	var lost: bool = false
+	for unit in o.units:
+		if unit.state == ProtoConfig.State.CHARGED and unit.pos.x < o.width * 0.5 and unit.pos.y < o.height * 0.5:
+			unit.state = ProtoConfig.State.SPENT
+			unit.energy = 0.0
+			unit.state_timer = 0.0
+			lost = true
+			break
+	_check(lost, "found a top-left active unit to starve")
+	o.step()
+	_check(o.quadrant_active[0] == 4, "top-left drops to four active units")
+	_check(o.goal_timer == 0.0 and o.goal_state == ProtoConfig.Goal.IN_PROGRESS, "Oasis hold timer resets when a quadrant falls short")
+	# Spawn one replacement active unit in the top-left quadrant.
+	o.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(600, 200), 0.9, ProtoConfig.State.CHARGED)
+	_check(o.quadrant_active[0] == 5, "replacement restores top-left to five")
+	for i in 300:
+		o.step()
+	_check(o.goal_state == ProtoConfig.Goal.SUCCEEDED, "Oasis succeeds after holding all quadrants for 5 seconds (state=%d)" % o.goal_state)
+	_check(_near(o.goal_timer, ProtoConfig.GOAL_HOLD_TIME, 0.0001), "Oasis success timer is clamped to 5.0")
+
+	# Oasis shares extinction and dormancy failure rules.
+	var e := _oasis_world()
+	e.set_goal_mode(ProtoConfig.GoalMode.OASIS)
+	e.step()
+	_check(e.goal_state == ProtoConfig.Goal.EXTINCT, "empty Oasis world extinguishes")
+	var d := _oasis_world()
+	d.set_goal_mode(ProtoConfig.GoalMode.OASIS)
+	d.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.0, ProtoConfig.State.REST)
+	for i in 600:
+		d.step()
+	_check(d.goal_state == ProtoConfig.Goal.DORMANT, "Oasis goes dormant after 10s with no active units")
+	_check(_near(d.dormant_timer, ProtoConfig.GOAL_DORMANT_TIME, 0.0001), "Oasis dormancy timer is clamped to 10.0")
+
+	# Random seeding and clearing keep the selected mode but reset field/timers.
+	var r := _oasis_world()
+	r.set_goal_mode(ProtoConfig.GoalMode.OASIS)
+	r.paint_nutrient(Vector2(420, 420), 40.0, -0.5)
+	r.goal_timer = 2.0
+	r.seed_random(11, 30)
+	_check(r.goal_mode == ProtoConfig.GoalMode.OASIS, "seed_random keeps the selected goal mode")
+	_check(r.goal_state == ProtoConfig.Goal.IN_PROGRESS and r.goal_timer == 0.0, "seed_random resets goal state and timer in the current mode")
+	_check(_near(r.average_nutrient(), 1.0, 0.00001), "seed_random refills nutrient under OASIS")
+	r.paint_nutrient(Vector2(420, 420), 40.0, -0.5)
+	r.goal_timer = 1.5
+	r.clear()
+	_check(r.goal_mode == ProtoConfig.GoalMode.OASIS, "clear keeps the selected goal mode")
+	_check(r.goal_state == ProtoConfig.Goal.IN_PROGRESS and r.goal_timer == 0.0, "clear resets goal state and timer in the current mode")
+	_check(_near(r.average_nutrient(), 1.0, 0.00001), "clear refills nutrient under OASIS")
+
+	# Same Petri behavior under OASIS mode when the Oasis condition is met:
+	# reaching the 20-active threshold with balanced quadrants still succeeds.
+	var p := _oasis_world()
+	p.set_goal_mode(ProtoConfig.GoalMode.PETRI_DISH)
+	for i in 20:
+		p.spawn_unit(ProtoConfig.Kind.MOTE, positions[i % positions.size()], 0.9, ProtoConfig.State.CHARGED)
+	for i in 300:
+		p.step()
+	_check(p.goal_state == ProtoConfig.Goal.SUCCEEDED, "Petri Dish challenge still succeeds with 20 active units")
+
+
+func _test_snapshot_environment() -> void:
+	var w: ProtoWorld = ProtoWorld.new()
+	w.seed_random(21, 20)
+	for i in 10:
+		w.step()
+	var snap: Array = w.snapshot()
+	_check(snap.size() == 21, "snapshot has one entry per unit plus environment metadata")
+	var meta: Array = snap[snap.size() - 1]
+	_check(meta.size() == 5, "snapshot metadata has five fields")
+	_check(meta[0] == w.goal_mode, "snapshot stores goal_mode")
+	_check(meta[1] == w.quadrant_active, "snapshot stores quadrant_active")
+	_check(meta[2].size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "snapshot stores the full nutrient field")
+	_check(meta[3] == w.nutrient_regrow_rate and meta[4] == w.nutrient_use_scale, "snapshot stores environment parameters")
+	var other: ProtoWorld = ProtoWorld.new()
+	other.seed_random(21, 20)
+	for i in 10:
+		other.step()
+	other.paint_nutrient(Vector2(420, 420), 40.0, -0.5)
+	_check(w.snapshot() != other.snapshot(), "snapshot differs when only the nutrient field differs")
+	var third: ProtoWorld = ProtoWorld.new()
+	third.seed_random(21, 20)
+	for i in 10:
+		third.step()
+	third.set_goal_mode(ProtoConfig.GoalMode.OASIS)
+	_check(w.snapshot() != third.snapshot(), "snapshot differs when only the goal mode differs")
 
 
 func _test_stress_bounds() -> void:
