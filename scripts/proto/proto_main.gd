@@ -35,7 +35,10 @@ var _speed_value: Label
 var _show_nutrient_button: CheckButton
 var _wrap_button: CheckButton
 var _params_button: Button
+var _evolution_button: Button
 var _nutrient_label: Label
+var _max_generation_label: Label
+var _lineage_label: Label
 
 # Rule parameter panel (collapsed by default).
 var _params_panel: PanelContainer
@@ -53,6 +56,12 @@ var _nutrient_regrow_slider: HSlider
 var _nutrient_regrow_value: Label
 var _nutrient_use_slider: HSlider
 var _nutrient_use_value: Label
+
+# Evolution statistics panel (collapsed by default).
+var _evolution_panel: PanelContainer
+var _evolution_history_label: Label
+var _evolution_genes_label: Label
+var _evolution_dominant_label: Label
 
 # Goal bar.
 var _goal_mode_option: OptionButton
@@ -98,6 +107,10 @@ func _build_ui() -> void:
 	_params_panel = _build_params_panel()
 	_params_panel.visible = false
 	column.add_child(_params_panel)
+
+	_evolution_panel = _build_evolution_panel()
+	_evolution_panel.visible = false
+	column.add_child(_evolution_panel)
 
 	_view = ProtoView.new()
 	_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -150,25 +163,40 @@ func _build_toolbar() -> PanelContainer:
 	_clear_button.pressed.connect(_clear)
 	row1.add_child(_clear_button)
 
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row1.add_child(spacer)
+	# Statistics flow to the right of the controls; it wraps onto a second
+	# line at narrow window widths instead of overflowing the toolbar.
+	var stats_flow := HFlowContainer.new()
+	stats_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	stats_flow.alignment = FlowContainer.ALIGNMENT_END
+	stats_flow.add_theme_constant_override("h_separation", 8)
+	stats_flow.add_theme_constant_override("v_separation", 4)
+	row1.add_child(stats_flow)
 
-	_total_label = _make_stat_label(88)
-	row1.add_child(_total_label)
+	_total_label = _make_stat_label(80)
+	stats_flow.add_child(_total_label)
 
 	for i in ProtoConfig.STATE_COUNT:
-		var label := _make_stat_label(78)
+		var label := _make_stat_label(68)
 		label.add_theme_color_override("font_color", ProtoConfig.STATE_COLORS[i])
-		row1.add_child(label)
+		stats_flow.add_child(label)
 		_state_labels.append(label)
 
-	_time_label = _make_stat_label(112)
-	row1.add_child(_time_label)
+	_time_label = _make_stat_label(106)
+	stats_flow.add_child(_time_label)
 
-	_nutrient_label = _make_stat_label(92)
+	_nutrient_label = _make_stat_label(84)
 	_nutrient_label.add_theme_color_override("font_color", ProtoConfig.COLOR_BRUSH_FERTILIZE)
-	row1.add_child(_nutrient_label)
+	stats_flow.add_child(_nutrient_label)
+
+	_max_generation_label = _make_stat_label(80)
+	_max_generation_label.add_theme_color_override("font_color", ProtoConfig.COLOR_ACCENT)
+	_max_generation_label.tooltip_text = "当前存活单元中的最高世代"
+	stats_flow.add_child(_max_generation_label)
+
+	_lineage_label = _make_stat_label(80)
+	_lineage_label.add_theme_color_override("font_color", ProtoConfig.COLOR_TEXT)
+	_lineage_label.tooltip_text = "当前存活的不同谱系数量"
+	stats_flow.add_child(_lineage_label)
 
 	# Row 2 (wrapping flow): kinds, tools, speed, nutrient overlay, wrap and
 	# the rule panel toggle. The flow container wraps gracefully at 1080 width.
@@ -243,6 +271,12 @@ func _build_toolbar() -> PanelContainer:
 	_wrap_button.toggled.connect(_on_wrap_toggled)
 	row2.add_child(_wrap_button)
 
+	_evolution_button = _make_button("演化")
+	_evolution_button.toggle_mode = true
+	_evolution_button.tooltip_text = "展开或收起遗传与演化统计"
+	_evolution_button.toggled.connect(_on_evolution_toggled)
+	row2.add_child(_evolution_button)
+
 	_params_button = _make_button("参数面板")
 	_params_button.toggle_mode = true
 	_params_button.tooltip_text = "展开或收起 5 个作用力与能量参数"
@@ -307,6 +341,30 @@ func _build_params_panel() -> PanelContainer:
 	_nutrient_use_value = use_col[1]
 	_nutrient_use_slider.tooltip_text = "缩放吸光造成的养分消耗，不影响吸光本身"
 	_nutrient_use_slider.value_changed.connect(_on_nutrient_use_changed)
+
+	return panel
+
+
+func _build_evolution_panel() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _box(ProtoConfig.COLOR_PANEL, ProtoConfig.COLOR_PANEL_BORDER, 1, 10, 14, 8))
+	var flow := HFlowContainer.new()
+	flow.add_theme_constant_override("h_separation", 18)
+	flow.add_theme_constant_override("v_separation", 4)
+	panel.add_child(flow)
+
+	_evolution_history_label = _make_caption("")
+	_evolution_history_label.add_theme_font_size_override("font_size", 13)
+	flow.add_child(_evolution_history_label)
+
+	_evolution_genes_label = _make_caption("")
+	_evolution_genes_label.add_theme_font_size_override("font_size", 13)
+	flow.add_child(_evolution_genes_label)
+
+	_evolution_dominant_label = _make_caption("")
+	_evolution_dominant_label.add_theme_color_override("font_color", ProtoConfig.COLOR_ACCENT)
+	_evolution_dominant_label.add_theme_font_size_override("font_size", 13)
+	flow.add_child(_evolution_dominant_label)
 
 	return panel
 
@@ -575,7 +633,7 @@ func _select_tool(tool: int) -> void:
 
 
 func _select_goal_mode(mode: int) -> void:
-	var selected_mode := clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.OASIS)
+	var selected_mode := clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.EVOLUTION)
 	_world.set_goal_mode(selected_mode)
 	_goal_mode_option.select(selected_mode)
 	_update_goal_display()
@@ -593,7 +651,29 @@ func _update_stats() -> void:
 		label.text = "%s  %d" % [ProtoConfig.STATE_NAMES[i], _world.state_counts[i]]
 	_time_label.text = "时间  %.1f s" % _world.time
 	_nutrient_label.text = "养分  %d%%" % int(roundf(_world.average_nutrient() * 100.0))
+	_max_generation_label.text = "世代  %d" % _world.max_generation
+	_lineage_label.text = "谱系  %d" % _world.living_lineages
+	_update_evolution_display()
 	_update_goal_display()
+
+
+func _update_evolution_display() -> void:
+	var mg: PackedFloat32Array = _world.mean_genes
+	_evolution_history_label.text = "出生 %d · 衰老 %d · 融合 %d · 最大世代 %d · 现存谱系 %d" % [
+		_world.births, _world.deaths, _world.fusions,
+		_world.max_generation, _world.living_lineages,
+	]
+	_evolution_genes_label.text = "平均基因：效率 %.2f · 运动 %.2f · 繁殖 %.2f · 寿命 %.2f" % [
+		mg[ProtoConfig.Gene.EFFICIENCY], mg[ProtoConfig.Gene.MOTILITY],
+		mg[ProtoConfig.Gene.FECUNDITY], mg[ProtoConfig.Gene.LONGEVITY],
+	]
+	if _world.dominant_lineage_count <= 0:
+		_evolution_dominant_label.text = "优势谱系：—"
+	else:
+		_evolution_dominant_label.text = "优势谱系 #%d：%d 个单元 · 平均世代 %.1f" % [
+			_world.dominant_lineage_id, _world.dominant_lineage_count,
+			_world.dominant_lineage_mean_generation,
+		]
 
 
 func _update_goal_display() -> void:
@@ -605,19 +685,29 @@ func _update_goal_display() -> void:
 	var text := ""
 	var progress := 0.0
 	var is_oasis: bool = _world.goal_mode == ProtoConfig.GoalMode.OASIS
+	var is_evolution: bool = _world.goal_mode == ProtoConfig.GoalMode.EVOLUTION
+	var evo_need: int = ProtoConfig.GOAL_EVOLUTION_NEEDED
+	var evo_gen: int = ProtoConfig.GOAL_EVOLUTION_GENERATION
 	if is_oasis:
 		_goal_progress.tooltip_text = "绿洲挑战进度（四个象限各需至少 %d 个活跃单元并保持 %.0f 秒）" % [per_quadrant, hold]
+	elif is_evolution:
+		_goal_progress.tooltip_text = "演化挑战进度（至少 %d 个单元达到第 %d 代并保持 %.0f 秒）" % [evo_need, evo_gen, hold]
 	else:
 		_goal_progress.tooltip_text = "维持群落稳定的进度（需要 %d 个活跃单元并保持 %.0f 秒）" % [needed, hold]
 	match _world.goal_state:
 		ProtoConfig.Goal.IN_PROGRESS:
 			progress = _world.goal_timer
 			if _world.unit_count() == 0:
-				text = "等待播种 · 活跃 0/%d" % needed
+				if is_evolution:
+					text = "等待播种 · 世代≥%d %d/%d" % [evo_gen, 0, evo_need]
+				else:
+					text = "等待播种 · 活跃 0/%d" % needed
 				color = ProtoConfig.COLOR_DIM
 			elif _world.active_count == 0 and _world.dormant_timer > 0.0:
 				if is_oasis:
 					text = "休眠倒计时 %.1f/%.1f s" % [_world.dormant_timer, dormant]
+				elif is_evolution:
+					text = "世代≥%d %d/%d · 休眠倒计时 %.1f/%.1f s" % [evo_gen, _world.evolved_count, evo_need, _world.dormant_timer, dormant]
 				else:
 					text = "活跃 0/%d · 休眠倒计时 %.1f/%.1f s" % [needed, _world.dormant_timer, dormant]
 				color = ProtoConfig.COLOR_WARN
@@ -627,11 +717,15 @@ func _update_goal_display() -> void:
 					q[0], per_quadrant, q[1], per_quadrant, q[2], per_quadrant, q[3], per_quadrant,
 					_world.goal_timer, hold
 				]
+			elif is_evolution:
+				text = "世代≥%d %d/%d · 连续维持 %.1f/%.1f s" % [evo_gen, _world.evolved_count, evo_need, _world.goal_timer, hold]
 			else:
 				text = "活跃 %d/%d · 连续维持 %.1f/%.1f s" % [_world.active_count, needed, _world.goal_timer, hold]
 		ProtoConfig.Goal.SUCCEEDED:
 			if is_oasis:
 				text = "绿洲达成 ✓ · 可继续自由观察"
+			elif is_evolution:
+				text = "演化形成 ✓ · 可继续自由观察"
 			else:
 				text = "群落稳定 ✓ · 可继续自由观察"
 			color = ProtoConfig.COLOR_GOOD
@@ -678,6 +772,10 @@ func _on_wrap_toggled(enabled: bool) -> void:
 
 func _on_params_toggled(pressed: bool) -> void:
 	_params_panel.visible = pressed
+
+
+func _on_evolution_toggled(pressed: bool) -> void:
+	_evolution_panel.visible = pressed
 
 
 func _on_light_changed(value: float) -> void:

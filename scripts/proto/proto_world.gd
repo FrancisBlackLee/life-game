@@ -24,6 +24,14 @@ class Unit:
 	var radius: float = 0.0
 	var mass: float = 1.0
 	var capacity: float = 1.0
+	# Genetics and lifecycle.
+	var genes: PackedFloat32Array = PackedFloat32Array()
+	var age: float = 0.0
+	var generation: int = 0
+	var lineage_id: int = 0
+	var parent_id: int = 0
+	var division_cooldown: float = 0.0
+	var fusion_cooldown: float = 0.0
 
 
 var width: float = ProtoConfig.WORLD_WIDTH
@@ -46,6 +54,17 @@ var time: float = 0.0
 var step_count: int = 0
 var state_counts: Array = [0, 0, 0, 0]
 var active_count: int = 0
+var births: int = 0
+var deaths: int = 0
+var fusions: int = 0
+var max_generation: int = 0
+var living_lineages: int = 0
+var mean_genes: PackedFloat32Array = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+var dominant_lineage_id: int = 0
+var dominant_lineage_count: int = 0
+var dominant_lineage_mean_generation: float = 0.0
+var dominant_lineage_mean_genes: PackedFloat32Array = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+var evolved_count: int = 0
 
 # Environment: nutrient field on a coarse grid (values in [0, 1]).
 var nutrient := PackedFloat32Array()
@@ -78,7 +97,7 @@ func is_full() -> bool:
 
 ## Places a unit at a world position. Returns null when the unit cap is
 ## reached. Position is clamped so the body stays inside the dish.
-func spawn_unit(kind: int, pos: Vector2, energy_ratio: float = ProtoConfig.PLANT_ENERGY, state: int = ProtoConfig.State.REST, heading: float = 0.0) -> Unit:
+func spawn_unit(kind: int, pos: Vector2, energy_ratio: float = ProtoConfig.PLANT_ENERGY, state: int = ProtoConfig.State.REST, heading: float = 0.0, genes: PackedFloat32Array = PackedFloat32Array()) -> Unit:
 	if is_full():
 		return null
 	kind = clampi(kind, 0, ProtoConfig.KIND_COUNT - 1)
@@ -86,11 +105,18 @@ func spawn_unit(kind: int, pos: Vector2, energy_ratio: float = ProtoConfig.PLANT
 	var unit := Unit.new()
 	unit.id = _next_id
 	_next_id += 1
+	unit.lineage_id = unit.id
 	unit.kind = kind
 	unit.state = state
 	unit.radius = ProtoConfig.KIND_RADIUS[kind]
 	unit.mass = ProtoConfig.KIND_MASS[kind]
 	unit.capacity = ProtoConfig.KIND_CAPACITY[kind]
+	if genes.size() == ProtoConfig.GENE_COUNT:
+		unit.genes = PackedFloat32Array(genes)
+	else:
+		unit.genes = PackedFloat32Array([ProtoConfig.GENE_DEFAULT, ProtoConfig.GENE_DEFAULT, ProtoConfig.GENE_DEFAULT, ProtoConfig.GENE_DEFAULT])
+	for g in ProtoConfig.GENE_COUNT:
+		unit.genes[g] = clampf(unit.genes[g], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX)
 	unit.energy = clampf(energy_ratio, 0.0, 1.0) * unit.capacity
 	if wrap:
 		unit.pos = Vector2(fposmod(pos.x, width), fposmod(pos.y, height))
@@ -114,6 +140,7 @@ func seed_random(seed_value: int, count: int = ProtoConfig.SEED_UNIT_COUNT) -> v
 	rng.seed = seed_value
 	reset_goal()
 	reset_nutrient()
+	reset_evolution_stats()
 	count = clampi(count, 0, ProtoConfig.MAX_UNITS)
 	for _i in count:
 		var kind := rng.randi_range(0, ProtoConfig.KIND_COUNT - 1)
@@ -126,7 +153,8 @@ func seed_random(seed_value: int, count: int = ProtoConfig.SEED_UNIT_COUNT) -> v
 		var heading := 0.0
 		if kind == ProtoConfig.Kind.ROD:
 			heading = rng.randf_range(-PI, PI)
-		spawn_unit(kind, pos, ratio, ProtoConfig.State.REST, heading)
+		var genes := _random_seed_genes()
+		spawn_unit(kind, pos, ratio, ProtoConfig.State.REST, heading, genes)
 	_recount()
 
 
@@ -148,6 +176,7 @@ func clear() -> void:
 	_next_id = 1
 	reset_goal()
 	reset_nutrient()
+	reset_evolution_stats()
 	_recount()
 
 
@@ -159,10 +188,24 @@ func reset_goal() -> void:
 	step_count = 0
 
 
+func reset_evolution_stats() -> void:
+	births = 0
+	deaths = 0
+	fusions = 0
+	max_generation = 0
+	living_lineages = 0
+	mean_genes = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+	dominant_lineage_id = 0
+	dominant_lineage_count = 0
+	dominant_lineage_mean_generation = 0.0
+	dominant_lineage_mean_genes = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+	evolved_count = 0
+
+
 ## Switches the active goal mode. Resets goal state and timers but keeps
 ## units, time, step count and the nutrient field untouched.
 func set_goal_mode(mode: int) -> void:
-	goal_mode = clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.OASIS)
+	goal_mode = clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.EVOLUTION)
 	goal_state = ProtoConfig.Goal.IN_PROGRESS
 	goal_timer = 0.0
 	dormant_timer = 0.0
@@ -257,6 +300,7 @@ func step() -> void:
 	var accel: Array = []
 	var sep: Array = []
 	var ignite: Array = []
+	var fusion_candidates: Array = []
 	accel.resize(n)
 	sep.resize(n)
 	ignite.resize(n)
@@ -298,7 +342,7 @@ func step() -> void:
 				for j in buckets[key]:
 					if j <= i:
 						continue
-					_process_pair(i, j, accel, sep, ignite, dt)
+					_process_pair(i, j, accel, sep, ignite, dt, fusion_candidates)
 
 	# 3. Integrate motion (semi-implicit Euler), damping, speed cap and bounds.
 	var damping := exp(-ProtoConfig.DAMPING * dt)
@@ -309,8 +353,9 @@ func step() -> void:
 		unit.vel += accel[i] * dt
 		unit.vel *= damping
 		var speed := unit.vel.length()
-		if speed > ProtoConfig.MAX_SPEED:
-			unit.vel = unit.vel / speed * ProtoConfig.MAX_SPEED
+		var speed_limit := ProtoConfig.MAX_SPEED * clampf(unit.genes[ProtoConfig.Gene.MOTILITY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX)
+		if speed > speed_limit:
+			unit.vel = unit.vel / speed * speed_limit
 		unit.pos += unit.vel * dt
 		_apply_boundary(unit)
 		if unit.kind == ProtoConfig.Kind.ROD and unit.vel.length_squared() > ProtoConfig.HEADING_MIN_SPEED * ProtoConfig.HEADING_MIN_SPEED:
@@ -323,23 +368,26 @@ func step() -> void:
 		var cap := unit.capacity
 		var ratio := unit.energy / cap
 		var met := metabolism_scale
+		var eff := clampf(unit.genes[ProtoConfig.Gene.EFFICIENCY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX)
+		var motility := clampf(unit.genes[ProtoConfig.Gene.MOTILITY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX)
+		var mot_cost := ProtoConfig.MOTILITY_COST_BASE + ProtoConfig.MOTILITY_COST_QUADRATIC * motility * motility
 		var cell := cell_index_at(unit.pos)
 		var q := nutrient[cell]
 		var light_gain := 0.0
 		match unit.state:
 			ProtoConfig.State.REST:
-				var absorb_rest := ProtoConfig.ABSORB_REST * light * q
+				var absorb_rest := ProtoConfig.ABSORB_REST * light * q * eff
 				light_gain = absorb_rest * met * cap * dt
-				unit.energy += (absorb_rest - ProtoConfig.LEAK_REST) * met * cap * dt
+				unit.energy += (absorb_rest - ProtoConfig.LEAK_REST * mot_cost) * met * cap * dt
 			ProtoConfig.State.ACTIVE:
 				var absorb := ProtoConfig.ABSORB_ACTIVE_LOW
 				if ratio >= ProtoConfig.REST_TO_ACTIVE:
 					absorb = ProtoConfig.ABSORB_ACTIVE_HIGH
-				var absorb_active := absorb * light * q
+				var absorb_active := absorb * light * q * eff
 				light_gain = absorb_active * met * cap * dt
-				unit.energy += (absorb_active - ProtoConfig.METABOLIC_ACTIVE) * met * cap * dt
+				unit.energy += (absorb_active - ProtoConfig.METABOLIC_ACTIVE * mot_cost) * met * cap * dt
 			ProtoConfig.State.CHARGED:
-				unit.energy -= ProtoConfig.LEAK_CHARGED * met * cap * dt
+				unit.energy -= ProtoConfig.LEAK_CHARGED * met * mot_cost * cap * dt
 			ProtoConfig.State.SPENT:
 				pass
 		if light_gain > 0.0:
@@ -377,14 +425,42 @@ func step() -> void:
 					unit.state = ProtoConfig.State.REST
 					unit.state_timer = 0.0
 
-	# 6. Statistics and goal tracking.
+	# 6. Age, cooldowns and senescence.
+	var dead: Array = []
+	dead.resize(n)
+	for i in n:
+		dead[i] = false
+	_apply_senescence(dt, dead)
+
+	# 7. Resolve fusion candidates greedily (lexicographic pair order).
+	fusion_candidates.sort_custom(_pair_less)
+	var fused: Array = []
+	fused.resize(n)
+	for i in n:
+		fused[i] = false
+	_apply_fusions(fusion_candidates, dead, fused)
+
+	# Rebuild the unit array in original order, dropping dead and fused-away units.
+	var rebuilt_units: Array = []
+	var rebuilt_fused: Array = []
+	for i in n:
+		if dead[i]:
+			continue
+		rebuilt_units.append(units[i])
+		rebuilt_fused.append(fused[i])
+	units = rebuilt_units
+
+	# 8. Divisions in original order; children are appended at the end.
+	_apply_divisions(rebuilt_fused)
+
+	# 9. Statistics and goal tracking.
 	time += dt
 	step_count += 1
 	_recount()
 	_update_goal(dt)
 
 
-func _process_pair(i: int, j: int, accel: Array, sep: Array, ignite: Array, dt: float) -> void:
+func _process_pair(i: int, j: int, accel: Array, sep: Array, ignite: Array, dt: float, fusion_candidates: Array) -> void:
 	var a: Unit = units[i]
 	var b: Unit = units[j]
 	var offset := _delta(a.pos, b.pos)
@@ -396,6 +472,8 @@ func _process_pair(i: int, j: int, accel: Array, sep: Array, ignite: Array, dt: 
 	var dir := offset / dist
 	var reach := a.radius + b.radius
 	if dist < reach:
+		if a.state == ProtoConfig.State.CHARGED and b.state == ProtoConfig.State.CHARGED and a.fusion_cooldown <= 0.0 and b.fusion_cooldown <= 0.0:
+			fusion_candidates.append([i, j])
 		# Contact: soft positional separation and strong repulsion.
 		var overlap := reach - dist
 		var sum_mass := a.mass + b.mass
@@ -472,12 +550,154 @@ func _cell_key(cell: Vector2i, cols: int) -> int:
 	return cell.y * cols + cell.x
 
 
+func _random_seed_genes() -> PackedFloat32Array:
+	var genes := PackedFloat32Array()
+	genes.resize(ProtoConfig.GENE_COUNT)
+	for g in ProtoConfig.GENE_COUNT:
+		genes[g] = rng.randf_range(ProtoConfig.SEED_GENE_MIN, ProtoConfig.SEED_GENE_MAX)
+	return genes
+
+
+func _mutate_gene(value: float) -> float:
+	if rng.randf() < ProtoConfig.MUTATION_RATE:
+		value += rng.randf_range(-ProtoConfig.MUTATION_STEP, ProtoConfig.MUTATION_STEP)
+	return clampf(value, ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX)
+
+
+func _division_cooldown_for(unit: Unit) -> float:
+	var fecundity := clampf(unit.genes[ProtoConfig.Gene.FECUNDITY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX)
+	return ProtoConfig.DIVISION_COOLDOWN / (0.5 + 0.5 * fecundity)
+
+
+func _lifespan_of(unit: Unit) -> float:
+	var longevity := clampf(unit.genes[ProtoConfig.Gene.LONGEVITY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX)
+	return ProtoConfig.BASE_LIFESPAN * longevity
+
+
+func _pair_less(a: Array, b: Array) -> bool:
+	if a[0] != b[0]:
+		return a[0] < b[0]
+	return a[1] < b[1]
+
+
+func _apply_senescence(dt: float, dead: Array) -> void:
+	for i in units.size():
+		var unit: Unit = units[i]
+		unit.age += dt
+		unit.division_cooldown = maxf(0.0, unit.division_cooldown - dt)
+		unit.fusion_cooldown = maxf(0.0, unit.fusion_cooldown - dt)
+		if unit.age >= _lifespan_of(unit):
+			dead[i] = true
+			deaths += 1
+			var cell := cell_index_at(unit.pos)
+			var returned := unit.energy / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.DEATH_NUTRIENT_RETURN
+			nutrient[cell] = clampf(nutrient[cell] + returned, 0.0, 1.0)
+
+
+func _apply_fusions(candidates: Array, dead: Array, fused: Array) -> void:
+	for pair in candidates:
+		var i: int = pair[0]
+		var j: int = pair[1]
+		if dead[i] or dead[j] or fused[i] or fused[j]:
+			continue
+		var a: Unit = units[i]
+		var b: Unit = units[j]
+		if a.state != ProtoConfig.State.CHARGED or b.state != ProtoConfig.State.CHARGED:
+			continue
+		if a.fusion_cooldown > 0.0 or b.fusion_cooldown > 0.0:
+			continue
+		if _delta(a.pos, b.pos).length() >= a.radius + b.radius:
+			continue
+		var keep_a := a.mass > b.mass or (a.mass == b.mass and a.id < b.id)
+		var keeper: Unit = a if keep_a else b
+		var keeper_idx: int = i if keep_a else j
+		var victim_idx: int = j if keep_a else i
+		var ea := a.energy
+		var eb := b.energy
+		var energy_sum := ea + eb
+		var w := 0.5 if energy_sum <= 0.0 else ea / energy_sum
+		var new_genes := PackedFloat32Array()
+		new_genes.resize(ProtoConfig.GENE_COUNT)
+		for g in ProtoConfig.GENE_COUNT:
+			new_genes[g] = _mutate_gene(a.genes[g] * w + b.genes[g] * (1.0 - w))
+		keeper.genes = new_genes
+		keeper.energy = minf(keeper.capacity, energy_sum * ProtoConfig.FUSION_ENERGY_KEEP)
+		var new_pos := a.pos + _delta(a.pos, b.pos) * (1.0 - w)
+		keeper.pos = new_pos
+		_apply_boundary(keeper)
+		keeper.age = maxf(a.age, b.age)
+		keeper.generation = maxi(a.generation, b.generation) + 1
+		if keeper.generation > max_generation:
+			max_generation = keeper.generation
+		var ratio := keeper.energy / keeper.capacity
+		if ratio >= ProtoConfig.ACTIVE_TO_CHARGED:
+			keeper.state = ProtoConfig.State.CHARGED
+		elif ratio >= ProtoConfig.REST_TO_ACTIVE:
+			keeper.state = ProtoConfig.State.ACTIVE
+		elif ratio > ProtoConfig.ACTIVE_TO_SPENT:
+			keeper.state = ProtoConfig.State.REST
+		else:
+			keeper.state = ProtoConfig.State.SPENT
+		keeper.state_timer = 0.0
+		keeper.fusion_cooldown = ProtoConfig.FUSION_COOLDOWN
+		keeper.division_cooldown = _division_cooldown_for(keeper)
+		dead[victim_idx] = true
+		fused[keeper_idx] = true
+		fusions += 1
+
+
+func _apply_divisions(fused_flags: Array) -> void:
+	var count := units.size()
+	for i in count:
+		if fused_flags[i]:
+			continue
+		var unit: Unit = units[i]
+		if unit.state != ProtoConfig.State.CHARGED:
+			continue
+		if unit.age < ProtoConfig.DIVISION_MIN_AGE:
+			continue
+		if unit.division_cooldown > 0.0:
+			continue
+		if unit.energy / unit.capacity < ProtoConfig.DIVISION_ENERGY_RATIO:
+			continue
+		if is_full():
+			break
+		var cost := ProtoConfig.DIVISION_ENERGY_COST_RATIO * unit.capacity
+		var remaining := maxf(0.0, unit.energy - cost)
+		var share := remaining * 0.5
+		var child_genes := PackedFloat32Array()
+		child_genes.resize(ProtoConfig.GENE_COUNT)
+		for g in ProtoConfig.GENE_COUNT:
+			child_genes[g] = _mutate_gene(unit.genes[g])
+		var angle := rng.randf_range(-PI, PI)
+		var child_pos := unit.pos + Vector2(cos(angle), sin(angle)) * (unit.radius + 1.0)
+		var child: Unit = spawn_unit(unit.kind, child_pos, share / unit.capacity, ProtoConfig.State.REST, unit.heading, child_genes)
+		if child == null:
+			break
+		child.generation = unit.generation + 1
+		child.lineage_id = unit.lineage_id
+		child.parent_id = unit.id
+		child.division_cooldown = _division_cooldown_for(child)
+		child.fusion_cooldown = 0.0
+		unit.energy = share
+		unit.state = ProtoConfig.State.REST
+		unit.state_timer = 0.0
+		unit.division_cooldown = _division_cooldown_for(unit)
+		births += 1
+		if child.generation > max_generation:
+			max_generation = child.generation
+
+
 func _recount() -> void:
 	state_counts = [0, 0, 0, 0]
 	quadrant_active = [0, 0, 0, 0]
 	active_count = 0
+	evolved_count = 0
 	var half_w := width * 0.5
 	var half_h := height * 0.5
+	var gene_sums: Array = [0.0, 0.0, 0.0, 0.0]
+	var lineage_counts := {}
+	var total := units.size()
 	for unit in units:
 		state_counts[unit.state] += 1
 		if unit.state == ProtoConfig.State.ACTIVE or unit.state == ProtoConfig.State.CHARGED:
@@ -485,6 +705,46 @@ func _recount() -> void:
 			var qx := 0 if unit.pos.x < half_w else 1
 			var qy := 0 if unit.pos.y < half_h else 1
 			quadrant_active[qy * 2 + qx] += 1
+		for g in ProtoConfig.GENE_COUNT:
+			gene_sums[g] += unit.genes[g]
+		if lineage_counts.has(unit.lineage_id):
+			lineage_counts[unit.lineage_id] += 1
+		else:
+			lineage_counts[unit.lineage_id] = 1
+		if unit.generation >= ProtoConfig.GOAL_EVOLUTION_GENERATION:
+			evolved_count += 1
+	living_lineages = lineage_counts.size()
+	mean_genes = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+	dominant_lineage_id = 0
+	dominant_lineage_count = 0
+	dominant_lineage_mean_generation = 0.0
+	dominant_lineage_mean_genes = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+	if total > 0:
+		for g in ProtoConfig.GENE_COUNT:
+			mean_genes[g] = gene_sums[g] / float(total)
+		var best_id := 0
+		var best_count := 0
+		for lineage_key in lineage_counts:
+			var lid: int = int(lineage_key)
+			var count: int = lineage_counts[lid]
+			if count > best_count or (count == best_count and lid < best_id):
+				best_count = count
+				best_id = lid
+		dominant_lineage_id = best_id
+		dominant_lineage_count = best_count
+		var dom_gen_sum := 0.0
+		var dom_count := 0
+		var dom_gene_sums: Array = [0.0, 0.0, 0.0, 0.0]
+		for unit in units:
+			if unit.lineage_id == best_id:
+				dom_gen_sum += unit.generation
+				dom_count += 1
+				for g in ProtoConfig.GENE_COUNT:
+					dom_gene_sums[g] += unit.genes[g]
+		if dom_count > 0:
+			dominant_lineage_mean_generation = dom_gen_sum / float(dom_count)
+			for g in ProtoConfig.GENE_COUNT:
+				dominant_lineage_mean_genes[g] = dom_gene_sums[g] / float(dom_count)
 
 
 func _goal_condition_met() -> bool:
@@ -493,6 +753,8 @@ func _goal_condition_met() -> bool:
 			if count < ProtoConfig.GOAL_OASIS_PER_QUADRANT:
 				return false
 		return true
+	elif goal_mode == ProtoConfig.GoalMode.EVOLUTION:
+		return evolved_count >= ProtoConfig.GOAL_EVOLUTION_NEEDED
 	return active_count >= ProtoConfig.GOAL_ACTIVE_NEEDED
 
 
@@ -530,10 +792,14 @@ func snapshot() -> Array:
 			unit.id, unit.kind, unit.state, unit.energy,
 			unit.pos.x, unit.pos.y, unit.vel.x, unit.vel.y,
 			unit.heading, unit.state_timer,
+			unit.genes[0], unit.genes[1], unit.genes[2], unit.genes[3],
+			unit.age, unit.generation, unit.lineage_id, unit.parent_id,
+			unit.division_cooldown, unit.fusion_cooldown,
 		])
-	# Final entry: environment and goal state.
+	# Final entry: environment, evolution stats and goal state.
 	out.append([
 		goal_mode, quadrant_active.duplicate(),
 		nutrient.duplicate(), nutrient_regrow_rate, nutrient_use_scale,
+		births, deaths, fusions, max_generation, living_lineages, evolved_count,
 	])
 	return out

@@ -76,6 +76,8 @@ func _run() -> void:
 	_test_v02_tools_and_environment(main)
 	await _test_v02_layout(main)
 	_test_v02_oasis(main)
+	await _test_v03_evolution(main)
+	await _test_v03_layout(main)
 
 	main.queue_free()
 	await process_frame
@@ -102,7 +104,8 @@ func _test_initial_state(main) -> void:
 	_check(_near(main._world.nutrient_regrow_rate, 0.04) and _near(main._world.nutrient_use_scale, 1.0), "world nutrient parameter defaults")
 	_check(_near(main._nutrient_regrow_slider.value, 0.04) and main._nutrient_regrow_value.text == "0.04/s", "nutrient regrow slider default")
 	_check(_near(main._nutrient_use_slider.value, 1.0) and main._nutrient_use_value.text == "1.00×", "nutrient use slider default")
-	_check(main._goal_mode_option.item_count == 2 and main._goal_mode_option.selected == ProtoConfig.GoalMode.PETRI_DISH, "goal mode option defaults to Petri Dish")
+	_check(main._goal_mode_option.item_count == 3 and main._goal_mode_option.selected == ProtoConfig.GoalMode.PETRI_DISH, "goal mode option defaults to Petri Dish")
+	_check(main._goal_mode_option.get_item_text(2) == "演化挑战", "goal mode option includes Evolution Challenge")
 	_check(main._world.goal_mode == ProtoConfig.GoalMode.PETRI_DISH, "world goal mode defaults to Petri Dish")
 	_check(main._nutrient_label.text == "养分  100%", "nutrient stat label starts at 100 percent")
 	_check(main._kind_buttons.size() == 3, "three kind buttons")
@@ -781,6 +784,204 @@ func _test_v02_oasis(main) -> void:
 	main._exchange_slider.value = 6.0
 	main._metabolism_slider.value = 1.0
 	_click_random(main)
+
+
+func _select_goal_via_ui(main, mode: int) -> void:
+	main._goal_mode_option.select(mode)
+	main._goal_mode_option.item_selected.emit(mode)
+
+
+func _test_v03_evolution(main) -> void:
+	main._light_slider.value = 1.0
+	main._force_slider.value = 45.0
+	main._exchange_slider.value = 6.0
+	main._metabolism_slider.value = 1.0
+	main._range_slider.value = 90.0
+	main._wrap_button.button_pressed = false
+	main._params_button.button_pressed = false
+
+	# Evolution panel starts hidden and toggles independently.
+	_check(main._evolution_button.text == "演化", "evolution toggle button exists")
+	_check(main._evolution_button.button_pressed == false and main._evolution_panel.visible == false, "evolution panel starts hidden")
+	main._evolution_button.button_pressed = true
+	for i in 3:
+		await process_frame
+	_check(main._evolution_panel.visible, "evolution button opens the panel")
+	main._params_button.button_pressed = true
+	for i in 2:
+		await process_frame
+	_check(main._evolution_panel.visible and main._params_panel.visible, "both panels can be open together")
+	main._params_button.button_pressed = false
+	for i in 2:
+		await process_frame
+	_check(main._evolution_panel.visible and not main._params_panel.visible, "closing params keeps evolution panel open")
+	main._evolution_button.button_pressed = false
+	for i in 2:
+		await process_frame
+	_check(not main._evolution_panel.visible, "evolution button closes the panel")
+
+	# Empty world labels.
+	main._clear()
+	_check(main._max_generation_label.text == "世代  0", "generation stat starts at zero")
+	_check(main._lineage_label.text == "谱系  0", "lineage stat starts at zero after clear")
+	_check(main._evolution_history_label.text == "出生 0 · 衰老 0 · 融合 0 · 最大世代 0 · 现存谱系 0", "empty evolution history text")
+	_check(main._evolution_genes_label.text == "平均基因：效率 0.00 · 运动 0.00 · 繁殖 0.00 · 寿命 0.00", "empty average genes text")
+	_check(main._evolution_dominant_label.text == "优势谱系：—", "empty dominant lineage text")
+
+	# Third goal mode via the OptionButton.
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.EVOLUTION)
+	_check(main._world.goal_mode == ProtoConfig.GoalMode.EVOLUTION, "goal mode option switches the world to EVOLUTION")
+	_check(main._goal_mode_option.selected == ProtoConfig.GoalMode.EVOLUTION, "goal mode option shows EVOLUTION selected")
+	var needed: int = ProtoConfig.GOAL_EVOLUTION_NEEDED
+	_check(main._goal_status_label.text == "等待播种 · 世代≥3 0/%d" % needed, "empty evolution goal shows waiting prompt")
+	_check(main._goal_progress.tooltip_text.contains("演化"), "evolution goal progress tooltip mentions evolution")
+
+	# One CHARGED generation-3 unit divides on the next UI step.
+	main._clear()
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.EVOLUTION)
+	var parent = main._world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640.0, 400.0), 0.95, ProtoConfig.State.CHARGED, 0.0, PackedFloat32Array([1.0, 1.0, 1.0, 1.0]))
+	parent.age = 7.0
+	parent.division_cooldown = 0.0
+	parent.generation = 3
+	parent.lineage_id = 12
+	main._world._recount()
+	main._refresh_view()
+	_check(main._max_generation_label.text == "世代  0", "top generation label tracks max_generation before division")
+	_check(main._lineage_label.text == "谱系  1", "top lineage label tracks lineage before division")
+	_check(main._evolution_dominant_label.text == "优势谱系 #12：1 个单元 · 平均世代 3.0", "dominant lineage text before division")
+	main._step_button.pressed.emit()
+	_check(main._world.births == 1 and main._world.unit_count() == 2, "UI step triggers division and updates world")
+	_check(main._max_generation_label.text == "世代  4", "top generation label shows max_generation after division")
+	_check(main._lineage_label.text == "谱系  1", "top lineage label shows living lineages after division")
+	_check(main._evolution_history_label.text == "出生 1 · 衰老 0 · 融合 0 · 最大世代 4 · 现存谱系 1", "evolution history text after division")
+	var mg: PackedFloat32Array = main._world.mean_genes
+	var expected_genes := "平均基因：效率 %.2f · 运动 %.2f · 繁殖 %.2f · 寿命 %.2f" % [
+		mg[ProtoConfig.Gene.EFFICIENCY], mg[ProtoConfig.Gene.MOTILITY],
+		mg[ProtoConfig.Gene.FECUNDITY], mg[ProtoConfig.Gene.LONGEVITY],
+	]
+	_check(main._evolution_genes_label.text == expected_genes, "average genes text matches world mean genes")
+	var expected_dominant := "优势谱系 #%d：%d 个单元 · 平均世代 %.1f" % [
+		main._world.dominant_lineage_id, main._world.dominant_lineage_count,
+		main._world.dominant_lineage_mean_generation,
+	]
+	_check(main._evolution_dominant_label.text == expected_dominant, "dominant lineage text matches world stats")
+	var anchor = main._world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200.0, 650.0), 0.95, ProtoConfig.State.CHARGED, 0.0, PackedFloat32Array([1.0, 1.0, 1.0, 1.0]))
+	anchor.division_cooldown = 1.0e9
+	main._world._recount()
+	main._refresh_view()
+	_check(main._goal_status_label.text == "世代≥3 2/%d · 连续维持 0.0/5.0 s" % needed, "evolution progress text shows evolved count")
+
+	# Add the remaining generation-3 units so the required evolved count holds the goal.
+	for i in needed - 2:
+		var extra = main._world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(120.0 + float(i % 4) * 280.0, 100.0 + float(int(i / 4)) * 300.0), 0.95, ProtoConfig.State.CHARGED, 0.0, PackedFloat32Array([1.0, 1.0, 1.0, 1.0]))
+		extra.generation = 3
+		extra.lineage_id = 100 + i
+		extra.division_cooldown = 1.0e9
+	main._step_button.pressed.emit()
+	_check(main._world.evolved_count == needed, "required evolved units counted")
+	_check(main._goal_status_label.text == "世代≥3 %d/%d · 连续维持 0.0/5.0 s" % [needed, needed], "evolution hold text before the hold completes")
+	_check(main._goal_progress.value > 0.0, "evolution progress starts filling")
+	_check(main._goal_progress.max_value == 5.0, "evolution progress range is 0..5")
+	main._world.goal_timer = 4.9
+	for i in 10:
+		main._step_button.pressed.emit()
+	_check(main._world.goal_state == ProtoConfig.Goal.SUCCEEDED, "five seconds of the required evolved units succeeds the evolution goal")
+	_check(main._goal_status_label.text == "演化形成 ✓ · 可继续自由观察", "evolution success text shown")
+	_check(_near(main._goal_progress.value, 5.0), "evolution success fills the progress bar")
+	_check(main._world.unit_count() == needed + 1, "evolution units remain after success")
+	var nutrient_before: float = main._world.average_nutrient()
+	var units_before: int = main._world.unit_count()
+
+	# Switching mode resets timing but keeps units, nutrients and history.
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.PETRI_DISH)
+	_check(main._world.goal_mode == ProtoConfig.GoalMode.PETRI_DISH, "switching back selects Petri Dish")
+	_check(main._world.goal_state == ProtoConfig.Goal.IN_PROGRESS and main._world.goal_timer == 0.0, "switching mode resets evolution goal progress")
+	_check(main._world.unit_count() == units_before, "switching mode keeps units")
+	_check(_near(main._world.average_nutrient(), nutrient_before), "switching mode keeps nutrients")
+	_check(main._goal_status_label.text.begins_with("活跃 "), "switching to Petri Dish updates the text immediately")
+	_check(main._goal_progress.tooltip_text.contains("群落稳定"), "Petri progress tooltip is restored")
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.EVOLUTION)
+	_check(main._world.goal_mode == ProtoConfig.GoalMode.EVOLUTION, "switch back to EVOLUTION works")
+	_check(main._goal_status_label.text.begins_with("世代≥3 %d/%d" % [needed, needed]), "switching back to EVOLUTION updates the text immediately")
+	_check(main._goal_status_label.text.ends_with("连续维持 0.0/5.0 s"), "switching back resets the evolution hold timer")
+
+	# Clear and extinction in EVOLUTION.
+	main._clear()
+	_check(main._world.goal_mode == ProtoConfig.GoalMode.EVOLUTION, "clear keeps EVOLUTION mode")
+	_check(main._goal_status_label.text == "等待播种 · 世代≥3 0/%d" % needed, "clear in EVOLUTION shows the waiting prompt")
+	_check(main._evolution_dominant_label.text == "优势谱系：—", "clear clears dominant lineage text")
+	main._step_button.pressed.emit()
+	_check(main._goal_status_label.text == "失败：单元灭绝 · 按「随机播种」重来", "evolution extinction shows the shared failure text")
+
+	# Dormancy countdown in EVOLUTION.
+	_quiet_eco(main)
+	main._clear()
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.EVOLUTION)
+	for i in 2:
+		main._world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300.0 + float(i) * 400.0, 400.0), 0.2, ProtoConfig.State.REST)
+	main._refresh_view()
+	for i in 120:
+		main._step_button.pressed.emit()
+	_check(main._goal_status_label.text == "世代≥3 0/%d · 休眠倒计时 2.0/10.0 s" % needed, "evolution dormancy countdown text")
+	_check(main._goal_progress.value == 0.0, "evolution dormancy shows an empty progress bar")
+	for i in 480:
+		main._world.step()
+	main._refresh_view()
+	_check(main._world.goal_state == ProtoConfig.Goal.DORMANT, "10 seconds without active units goes dormant in EVOLUTION")
+	_check(main._goal_status_label.text.begins_with("失败：系统休眠"), "evolution dormant text shown")
+
+	# Random in EVOLUTION resets history, genes and hold timer.
+	main._light_slider.value = 1.0
+	main._force_slider.value = 45.0
+	main._exchange_slider.value = 6.0
+	main._metabolism_slider.value = 1.0
+	_click_random(main)
+	_check(main._world.goal_mode == ProtoConfig.GoalMode.EVOLUTION, "random keeps EVOLUTION mode")
+	_check(main._world.goal_state == ProtoConfig.Goal.IN_PROGRESS and main._world.goal_timer == 0.0, "random resets the evolution goal")
+	_check(main._world.births == 0 and main._world.deaths == 0 and main._world.fusions == 0 and main._world.max_generation == 0, "random resets evolution history")
+	_check(main._world.evolved_count == 0, "random seed starts at generation zero")
+	_check(main._max_generation_label.text == "世代  0", "top generation label resets after random")
+	_check(main._lineage_label.text == "谱系  %d" % main._world.living_lineages, "top lineage label matches living lineages after random")
+	_check(main._evolution_history_label.text == "出生 0 · 衰老 0 · 融合 0 · 最大世代 0 · 现存谱系 %d" % main._world.living_lineages, "evolution history resets after random")
+	_check(main._goal_status_label.text.begins_with("世代≥3 0/%d" % needed), "random in EVOLUTION shows in-progress text")
+
+	# Restore defaults.
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.PETRI_DISH)
+	main._clear()
+	main._params_button.button_pressed = false
+	main._evolution_button.button_pressed = false
+
+
+func _test_v03_layout(main) -> void:
+	main._params_button.button_pressed = true
+	main._evolution_button.button_pressed = true
+	for i in 4:
+		await process_frame
+	_check(main._evolution_panel.visible and main._params_panel.visible, "both panels open for layout checks")
+	var view = main._view
+	for win_size in [Vector2i(1080, 700), Vector2i(1280, 800)]:
+		root.size = win_size
+		for i in 4:
+			await process_frame
+		var toolbar_rect: Rect2 = main._toolbar_panel.get_global_rect()
+		_check(toolbar_rect.position.x >= -0.5 and toolbar_rect.end.x <= main.size.x + 0.5, "toolbar fits the logical viewport width at %dx%d" % [win_size.x, win_size.y])
+		_check(_all_controls_fit(main._toolbar_panel, toolbar_rect, "toolbar-v03@%dx%d" % [win_size.x, win_size.y]) == 0, "all toolbar controls stay inside the toolbar at %dx%d" % [win_size.x, win_size.y])
+		var evo_rect: Rect2 = main._evolution_panel.get_global_rect()
+		_check(_all_controls_fit(main._evolution_panel, evo_rect, "evolution@%dx%d" % [win_size.x, win_size.y]) == 0, "all evolution controls stay inside the panel at %dx%d" % [win_size.x, win_size.y])
+		_check(evo_rect.position.x >= -0.5 and evo_rect.end.x <= main.size.x + 0.5, "evolution panel fits the logical viewport width at %dx%d" % [win_size.x, win_size.y])
+		_check(main._evolution_button.visible and main._goal_mode_option.visible, "evolution button and goal selector stay visible at %dx%d" % [win_size.x, win_size.y])
+		var rect: Rect2 = view.world_rect()
+		_check(_inside(rect, Rect2(Vector2.ZERO, view.size)), "world rect fits with both panels open at %dx%d" % [win_size.x, win_size.y])
+		_check(_near(rect.size.x / rect.size.y, 1.6, 0.02), "aspect kept with both panels open at %dx%d" % [win_size.x, win_size.y])
+		_check(view.size.y >= 260.0 - 0.5, "board keeps minimum height with both panels open at %dx%d" % [win_size.x, win_size.y])
+		_check(view.get_global_rect().position.y >= evo_rect.end.y - 0.5, "board starts below the evolution panel at %dx%d" % [win_size.x, win_size.y])
+	main._params_button.button_pressed = false
+	main._evolution_button.button_pressed = false
+	root.size = Vector2i(1280, 800)
+	for i in 4:
+		await process_frame
+	_check(not main._params_panel.visible and not main._evolution_panel.visible, "both panels hide again")
+	_check(view.size.y >= 260.0 - 0.5, "board regains usable height after closing panels")
 
 
 func _inside(inner: Rect2, outer: Rect2) -> bool:

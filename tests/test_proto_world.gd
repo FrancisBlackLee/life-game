@@ -44,6 +44,13 @@ func _run() -> void:
 	_test_seed_random()
 	_test_determinism()
 	_test_stress_bounds()
+	_test_genes_spawn_and_seed()
+	_test_gene_effects()
+	_test_division()
+	_test_fusion()
+	_test_senescence_and_death()
+	_test_evolution_goal_and_stats()
+	_test_v03_determinism()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -368,16 +375,16 @@ func _test_energy_rates_and_states() -> void:
 	_check(_near(rest.energy, 6.07, 0.0001), "REST absorbs 8% and leaks 1%")
 	_check(rest.state == ProtoConfig.State.REST, "REST stays REST below 0.6")
 
-	# ACTIVE high ratio (>= 0.6): (0.16 - 0.10) * cap per second.
+	# ACTIVE high ratio (>= 0.6): (0.24 - 0.04) * cap per second.
 	var act_hi = w.spawn_unit(ProtoConfig.Kind.ROD, Vector2(200, 100), 0.65, ProtoConfig.State.ACTIVE)
 	w.step()
-	_check(_near(act_hi.energy, 58.59, 0.0001), "ACTIVE high absorbs 16% and spends 10%")
+	_check(_near(act_hi.energy, 58.80, 0.0001), "ACTIVE high absorbs 24% and spends 4%")
 	_check(act_hi.state == ProtoConfig.State.ACTIVE, "ACTIVE high stays ACTIVE below 0.8")
 
-	# ACTIVE low ratio (< 0.6): (0.04 - 0.10) * cap per second.
+	# ACTIVE low ratio (< 0.6): (0.04 - 0.04) * cap per second.
 	var act_lo = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 100), 0.3, ProtoConfig.State.ACTIVE)
 	w.step()
-	_check(_near(act_lo.energy, 17.94, 0.0001), "ACTIVE low absorbs 4% and spends 10%")
+	_check(_near(act_lo.energy, 18.00, 0.0001), "ACTIVE low absorbs 4% and spends 4%")
 	_check(act_lo.state == ProtoConfig.State.ACTIVE, "ACTIVE low stays ACTIVE above 0.15")
 
 	# CHARGED: leaks 3% * metabolism per second.
@@ -439,7 +446,7 @@ func _test_energy_rates_and_states() -> void:
 	var hi = c.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.799, ProtoConfig.State.ACTIVE)
 	c.step()
 	_check(hi.state == ProtoConfig.State.CHARGED, "ACTIVE crossing 0.8 becomes CHARGED")
-	var lo = c.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 100), 0.151, ProtoConfig.State.ACTIVE)
+	var lo = c.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 100), 0.149, ProtoConfig.State.ACTIVE)
 	c.step()
 	_check(lo.state == ProtoConfig.State.SPENT, "ACTIVE crossing 0.15 becomes SPENT")
 	# CHARGED crossing 0.5 becomes ACTIVE.
@@ -462,11 +469,15 @@ func _test_state_cycle() -> void:
 	w.force_strength = 0.0
 	w.exchange_rate = 0.0
 	w.nutrient_use_scale = 0.0
-	var u = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.0, ProtoConfig.State.REST)
+	w.nutrient_regrow_rate = 0.0
+	w.set_nutrient_at(Vector2(640, 400), 0.5)
+	var u = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.55, ProtoConfig.State.REST)
+	# Isolate the ancestral energy state cycle from v0.3 division (age >= 6s).
+	u.division_cooldown = 1e9
 	var transitions: Array = [u.state]
 	var times: Array = [0.0]
 	var in_bounds: bool = true
-	for i in 2400:
+	for i in 3000:
 		w.step()
 		if u.energy < -1e-6 or u.energy > u.capacity + 1e-4:
 			in_bounds = false
@@ -484,15 +495,15 @@ func _test_state_cycle() -> void:
 		_check(transitions[4] == ProtoConfig.State.SPENT, "ACTIVE -> SPENT")
 		_check(transitions[5] == ProtoConfig.State.REST, "SPENT -> REST")
 		var cycle_time: float = times[5] - times[0]
-		_check(cycle_time > 25.0 and cycle_time < 35.0, "full cycle takes roughly 30 seconds (got %.2f)" % cycle_time)
+		_check(cycle_time > 30.0 and cycle_time < 38.0, "full cycle takes roughly 34 seconds (got %.2f)" % cycle_time)
 		var stages: Array = []
 		for k in range(1, 6):
 			stages.append(times[k] - times[k - 1])
-		# REST charge ~8.6s, ACTIVE charge ~3.3s, CHARGED drain ~10s, ACTIVE drain ~5.8s, SPENT dwell 2.5s
-		_check(stages[0] > 7.0 and stages[0] < 10.0, "REST stage duration (%.2f)" % stages[0])
-		_check(stages[1] > 2.5 and stages[1] < 5.0, "ACTIVE charge duration (%.2f)" % stages[1])
+		# At q=0.5: REST charge ~1.7s, ACTIVE charge ~2.5s, CHARGED drain ~10s, ACTIVE drain ~17.5s, SPENT dwell 2.5s
+		_check(stages[0] > 1.0 and stages[0] < 2.5, "REST stage duration (%.2f)" % stages[0])
+		_check(stages[1] > 1.5 and stages[1] < 3.5, "ACTIVE charge duration (%.2f)" % stages[1])
 		_check(stages[2] > 8.0 and stages[2] < 12.0, "CHARGED drain duration (%.2f)" % stages[2])
-		_check(stages[3] > 4.0 and stages[3] < 8.0, "ACTIVE drain duration (%.2f)" % stages[3])
+		_check(stages[3] > 15.0 and stages[3] < 20.0, "ACTIVE drain duration (%.2f)" % stages[3])
 		_check(_near(stages[4], 2.5, 0.05), "SPENT dwell is 2.5 seconds (%.2f)" % stages[4])
 	_check(in_bounds, "energy stays within bounds across the cycle")
 
@@ -684,11 +695,11 @@ func _test_determinism() -> void:
 		for i in 600:
 			b.step()
 		var snap_b: Array = b.snapshot()
-		_check(snap_a.size() == 81, "snapshot covers every unit plus environment metadata (wrap=%s)" % wrap_mode)
+		_check(snap_a.size() == a.unit_count() + 1, "snapshot covers every unit plus environment metadata (wrap=%s)" % wrap_mode)
 		_check(snap_a == snap_b, "same seed + same steps gives identical snapshots (wrap=%s)" % wrap_mode)
 		_check(goal_a == b.goal_state and timer_a == b.goal_timer, "goal progress is deterministic (wrap=%s)" % wrap_mode)
 		_check(_near(a.time, 10.0, 0.0001) and a.step_count == 600, "600 steps is 10 seconds (wrap=%s)" % wrap_mode)
-		_check(a.units.size() == 80, "no unit is lost by stepping (wrap=%s)" % wrap_mode)
+		_check(a.unit_count() == 80 + a.births - a.deaths - a.fusions, "unit count matches births, deaths and fusions (wrap=%s)" % wrap_mode)
 
 
 func _cell_center(col: int, row: int, w: ProtoWorld) -> Vector2:
@@ -829,12 +840,12 @@ func _test_nutrient_modulates_absorption() -> void:
 	w4.set_nutrient_at(ah_pos, 0.5)
 	var ah = w4.spawn_unit(ProtoConfig.Kind.ROD, ah_pos, 0.65, ProtoConfig.State.ACTIVE)
 	w4.step()
-	_check(_near(ah.energy, 58.47, 0.0001), "ACTIVE high at q=0.5 absorbs half (got %.4f)" % ah.energy)
+	_check(_near(ah.energy, 58.62, 0.0001), "ACTIVE high at q=0.5 absorbs half (got %.4f)" % ah.energy)
 	var al_pos := Vector2(300, 100)
 	w4.set_nutrient_at(al_pos, 0.5)
 	var al = w4.spawn_unit(ProtoConfig.Kind.MOTE, al_pos, 0.3, ProtoConfig.State.ACTIVE)
 	w4.step()
-	_check(_near(al.energy, 17.92, 0.0001), "ACTIVE low at q=0.5 absorbs half (got %.4f)" % al.energy)
+	_check(_near(al.energy, 17.98, 0.0001), "ACTIVE low at q=0.5 absorbs half (got %.4f)" % al.energy)
 
 	# CHARGED and SPENT are unaffected by q.
 	var w5 := _nutrient_world()
@@ -864,7 +875,7 @@ func _test_nutrient_modulates_absorption() -> void:
 	var zp := Vector2(100, 100)
 	w7.set_nutrient_at(zp, 0.0)
 	var zr = w7.spawn_unit(ProtoConfig.Kind.MOTE, zp, 0.2, ProtoConfig.State.ACTIVE)
-	for i in 70:
+	for i in 80:
 		w7.step()
 	_check(zr.energy <= 12.0 + 0.0001, "ACTIVE in a barren cell loses energy instead of gaining")
 	_check(zr.state == ProtoConfig.State.SPENT, "ACTIVE in a barren cell starves into SPENT")
@@ -902,8 +913,8 @@ func _test_nutrient_consumption() -> void:
 	var p4 := Vector2(420, 420)
 	w4.spawn_unit(ProtoConfig.Kind.ROD, p4, 0.65, ProtoConfig.State.ACTIVE)
 	w4.step()
-	var active_high_cost: float = 0.24 / ProtoConfig.NUTRIENT_ENERGY_PER_CELL
-	_check(_near(w4.nutrient_at(p4), 1.0 - active_high_cost, 0.00005), "ACTIVE high consumes 0.24 / NUTRIENT_ENERGY_PER_CELL per step (got %.6f)" % w4.nutrient_at(p4))
+	var active_high_cost: float = (ProtoConfig.ABSORB_ACTIVE_HIGH * 90.0 / 60.0) / ProtoConfig.NUTRIENT_ENERGY_PER_CELL
+	_check(_near(w4.nutrient_at(p4), 1.0 - active_high_cost, 0.00005), "ACTIVE high consumes absorbed light energy / NUTRIENT_ENERGY_PER_CELL per step (got %.6f)" % w4.nutrient_at(p4))
 	var w5 := _nutrient_world()
 	var p5 := Vector2(420, 420)
 	w5.spawn_unit(ProtoConfig.Kind.MOTE, p5, 0.3, ProtoConfig.State.ACTIVE)
@@ -1065,7 +1076,7 @@ func _test_goal_modes_and_oasis() -> void:
 	s.set_goal_mode(ProtoConfig.GoalMode.PETRI_DISH)
 	_check(s.goal_mode == ProtoConfig.GoalMode.PETRI_DISH and s.goal_state == ProtoConfig.Goal.IN_PROGRESS, "sets mode back to PETRI_DISH")
 	s.set_goal_mode(99)
-	_check(s.goal_mode == ProtoConfig.GoalMode.OASIS, "goal mode is clamped to valid values")
+	_check(s.goal_mode == ProtoConfig.GoalMode.EVOLUTION, "goal mode is clamped to valid values")
 
 	# Oasis: all four quadrants need at least 5 active units.
 	var o := _oasis_world()
@@ -1079,6 +1090,8 @@ func _test_goal_modes_and_oasis() -> void:
 	for pos in positions:
 		o.spawn_unit(ProtoConfig.Kind.MOTE, pos, 0.9, ProtoConfig.State.CHARGED)
 	o.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(900, 650), 0.1, ProtoConfig.State.REST)
+	for unit in o.units:
+		unit.division_cooldown = 1e9
 	_check(o.quadrant_active == [5, 5, 5, 4], "test setup has only four active units in bottom-right (got %s)" % str(o.quadrant_active))
 	for i in 60:
 		o.step()
@@ -1107,7 +1120,8 @@ func _test_goal_modes_and_oasis() -> void:
 	_check(o.quadrant_active[0] == 4, "top-left drops to four active units")
 	_check(o.goal_timer == 0.0 and o.goal_state == ProtoConfig.Goal.IN_PROGRESS, "Oasis hold timer resets when a quadrant falls short")
 	# Spawn one replacement active unit in the top-left quadrant.
-	o.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(600, 200), 0.9, ProtoConfig.State.CHARGED)
+	var replacement = o.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(600, 200), 0.9, ProtoConfig.State.CHARGED)
+	replacement.division_cooldown = 1e9
 	_check(o.quadrant_active[0] == 5, "replacement restores top-left to five")
 	for i in 300:
 		o.step()
@@ -1162,7 +1176,7 @@ func _test_snapshot_environment() -> void:
 	var snap: Array = w.snapshot()
 	_check(snap.size() == 21, "snapshot has one entry per unit plus environment metadata")
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 5, "snapshot metadata has five fields")
+	_check(meta.size() == 11, "snapshot metadata has eleven fields")
 	_check(meta[0] == w.goal_mode, "snapshot stores goal_mode")
 	_check(meta[1] == w.quadrant_active, "snapshot stores quadrant_active")
 	_check(meta[2].size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "snapshot stores the full nutrient field")
@@ -1198,7 +1212,7 @@ func _test_stress_bounds() -> void:
 				ok = false
 			if not (is_finite(u.pos.x) and is_finite(u.pos.y) and is_finite(u.vel.x) and is_finite(u.vel.y)):
 				ok = false
-			if u.vel.length() > ProtoConfig.MAX_SPEED + 0.01:
+			if u.vel.length() > ProtoConfig.MAX_SPEED * u.genes[ProtoConfig.Gene.MOTILITY] + 0.01:
 				ok = false
 		var total: int = 0
 		for c in w.state_counts:
@@ -1206,4 +1220,421 @@ func _test_stress_bounds() -> void:
 		if total != w.unit_count():
 			ok = false
 	_check(ok, "energy, speed and counts stay bounded under extreme parameters")
-	_check(w.unit_count() == 80, "stress run keeps unit count")
+	_check(w.unit_count() <= ProtoConfig.MAX_UNITS and w.unit_count() >= 1, "stress run stays within the unit cap and keeps a population")
+
+func _genes(eff: float, mot: float, fec: float, lon: float) -> PackedFloat32Array:
+	return PackedFloat32Array([eff, mot, fec, lon])
+
+
+func _test_genes_spawn_and_seed() -> void:
+	var w: ProtoWorld = ProtoWorld.new()
+	var d = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 200), 0.5)
+	_check(d.genes.size() == 4 and d.genes[0] == 1.0 and d.genes[1] == 1.0 and d.genes[2] == 1.0 and d.genes[3] == 1.0, "default spawn genes are all 1.0")
+	_check(d.generation == 0 and d.parent_id == 0 and d.lineage_id == d.id, "new founder starts generation 0 with its own lineage")
+	_check(d.age == 0.0 and d.division_cooldown == 0.0 and d.fusion_cooldown == 0.0, "new unit starts with zero age and cooldowns")
+
+	var clamped = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(240, 200), 0.5, ProtoConfig.State.REST, 0.0, _genes(0.0, 5.0, -2.0, 1.2))
+	_check(_near(clamped.genes[0], ProtoConfig.GENE_MIN) and _near(clamped.genes[1], ProtoConfig.GENE_MAX) and _near(clamped.genes[2], ProtoConfig.GENE_MIN) and _near(clamped.genes[3], 1.2), "spawn clamps genes to [0.5, 1.5]")
+	var wrong = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(280, 200), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array([1.1, 1.1]))
+	_check(wrong.genes.size() == 4 and _near(wrong.genes[0], 1.0) and _near(wrong.genes[3], 1.0), "wrong-length gene array falls back to defaults")
+
+	var s: ProtoWorld = ProtoWorld.new()
+	s.seed_random(123, 40)
+	var ok_bounds: bool = true
+	var sums: Array = [0.0, 0.0, 0.0, 0.0]
+	var ok_ids: bool = true
+	for unit in s.units:
+		if unit.genes.size() != ProtoConfig.GENE_COUNT:
+			ok_bounds = false
+		for g in ProtoConfig.GENE_COUNT:
+			if unit.genes[g] < ProtoConfig.SEED_GENE_MIN or unit.genes[g] > ProtoConfig.SEED_GENE_MAX:
+				ok_bounds = false
+			sums[g] += unit.genes[g]
+		if unit.lineage_id != unit.id or unit.generation != 0 or unit.parent_id != 0:
+			ok_ids = false
+	_check(ok_bounds, "seed_random genes stay within [0.75, 1.25]")
+	_check(ok_ids, "seed_random units are founders of their own lineage")
+	_check(s.max_generation == 0 and s.births == 0 and s.deaths == 0 and s.fusions == 0 and s.evolved_count == 0, "seed_random resets evolution statistics")
+	_check(s.living_lineages == 40 and s.unit_count() == 40, "each seeded founder is its own living lineage")
+	for g in ProtoConfig.GENE_COUNT:
+		_check(_near(s.mean_genes[g], sums[g] / 40.0, 0.00001), "mean_genes[%d] matches the average of all seeded units" % g)
+	_check(s.dominant_lineage_count == 1 and s.dominant_lineage_id == 1, "all-equal lineage counts pick the smallest lineage id")
+	_check(_near(s.dominant_lineage_mean_generation, 0.0) and s.dominant_lineage_mean_genes == s.units[0].genes, "dominant lineage metrics come from the first unit")
+
+	var t: ProtoWorld = ProtoWorld.new()
+	t.seed_random(123, 40)
+	_check(t.snapshot() == s.snapshot(), "same seed gives identical genes and evolution statistics")
+	s.clear()
+	_check(s.unit_count() == 0 and s.living_lineages == 0 and s.max_generation == 0 and s.evolved_count == 0, "clear resets units and evolution statistics")
+	_check(_near(s.mean_genes[0], 0.0) and s.dominant_lineage_count == 0 and s.dominant_lineage_id == 0, "clear zeroes gene and lineage statistics")
+
+
+func _test_gene_effects() -> void:
+	# Efficiency multiplies light uptake.
+	var e: ProtoWorld = ProtoWorld.new()
+	e.force_strength = 0.0
+	e.exchange_rate = 0.0
+	e.metabolism_scale = 1.0
+	e.light = 1.0
+	e.nutrient_use_scale = 0.0
+	var low = e.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.1, ProtoConfig.State.REST, 0.0, _genes(0.5, 1.0, 1.0, 1.0))
+	var high = e.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 100), 0.1, ProtoConfig.State.REST, 0.0, _genes(1.5, 1.0, 1.0, 1.0))
+	e.step()
+	_check(_near(low.energy, 6.03, 0.0001), "low efficiency REST gains 6.03 energy (got %.4f)" % low.energy)
+	_check(_near(high.energy, 6.11, 0.0001), "high efficiency REST gains 6.11 energy (got %.4f)" % high.energy)
+	_check(high.energy > low.energy, "higher efficiency absorbs more light")
+
+	# Motility sets the speed cap and raises movement cost.
+	var m: ProtoWorld = _quiet_world()
+	var slow = m.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.5, ProtoConfig.State.CHARGED, 0.0, _genes(1.0, 0.5, 1.0, 1.0))
+	var fast = m.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 500), 0.5, ProtoConfig.State.CHARGED, 0.0, _genes(1.0, 1.5, 1.0, 1.0))
+	slow.vel = Vector2(300, 0)
+	fast.vel = Vector2(300, 0)
+	m.metabolism_scale = 1.0
+	m.step()
+	_check(_near(slow.vel.length(), ProtoConfig.MAX_SPEED * 0.5, 0.01), "motility 0.5 caps speed at 80 px/s")
+	_check(_near(fast.vel.length(), ProtoConfig.MAX_SPEED * 1.5, 0.01), "motility 1.5 caps speed at 240 px/s")
+	_check(fast.pos.x > slow.pos.x, "faster motility unit travels farther in a step")
+
+	var c: ProtoWorld = _quiet_world()
+	c.metabolism_scale = 1.0
+	var slow_drain = c.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.75, ProtoConfig.State.CHARGED, 0.0, _genes(1.0, 0.5, 1.0, 1.0))
+	var fast_drain = c.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 100), 0.75, ProtoConfig.State.CHARGED, 0.0, _genes(1.0, 1.5, 1.0, 1.0))
+	c.step()
+	_check(slow_drain.energy > fast_drain.energy, "more motile CHARGED units pay a higher movement cost")
+	_check(_near(slow_drain.energy, 44.975625, 0.0001) and _near(fast_drain.energy, 44.960625, 0.0001), "CHARGED drain uses 0.75 + 0.25 * motility^2")
+
+	# Fecundity sets the division cooldown (high fecundity divides more often).
+	var f: ProtoWorld = _quiet_world()
+	var slow_breeder = f.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 200), 0.9, ProtoConfig.State.CHARGED, 0.0, _genes(1.0, 1.0, 0.5, 1.0))
+	var fast_breeder = f.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(800, 200), 0.9, ProtoConfig.State.CHARGED, 0.0, _genes(1.0, 1.0, 1.5, 1.0))
+	for u in [slow_breeder, fast_breeder]:
+		u.age = 6.0
+		u.division_cooldown = 0.0
+	f.step()
+	_check(f.births == 2 and f.unit_count() == 4, "both eligible units divide in the same step")
+	_check(_near(slow_breeder.division_cooldown, 16.0, 0.0001), "fecundity 0.5 gives a 16s division cooldown")
+	_check(_near(fast_breeder.division_cooldown, 9.6, 0.0001), "fecundity 1.5 gives a 9.6s division cooldown")
+
+	# Longevity sets lifespan: low longevity dies early, high longevity lives longer.
+	var s: ProtoWorld = _quiet_world()
+	var short_lived = s.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.5, ProtoConfig.State.REST, 0.0, _genes(1.0, 1.0, 1.0, 0.5))
+	var long_lived = s.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(900, 100), 0.5, ProtoConfig.State.REST, 0.0, _genes(1.0, 1.0, 1.0, 1.5))
+	for i in 2701:
+		s.step()
+	_check(s.unit_count() == 1 and s.units[0] == long_lived and s.deaths == 1, "longevity 0.5 dies at 45s while longevity 1.5 survives")
+	for i in 5400:
+		s.step()
+	_check(s.unit_count() == 0 and s.deaths == 2, "longevity 1.5 dies after about 135s")
+
+
+func _test_division() -> void:
+	var w: ProtoWorld = _quiet_world()
+	w.rng.seed = 777
+	var parent_genes := _genes(0.8, 1.2, 1.4, 1.1)
+	var parent = w.spawn_unit(ProtoConfig.Kind.ROD, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED, 0.5, parent_genes)
+	parent.age = 6.0
+	parent.division_cooldown = 0.0
+	w.step()
+	_check(w.unit_count() == 2 and w.births == 1 and w.deaths == 0 and w.fusions == 0, "eligible CHARGED unit divides into two")
+	var child: ProtoWorld.Unit = w.units[1]
+	_check(parent.state == ProtoConfig.State.REST and child.state == ProtoConfig.State.REST, "parent and child both enter REST after division")
+	var cost: float = ProtoConfig.DIVISION_ENERGY_COST_RATIO * parent.capacity
+	var share: float = (0.9 * parent.capacity - cost) * 0.5
+	_check(_near(parent.energy, share, 0.0001) and _near(child.energy, share, 0.0001), "division pays 5% cost and splits the rest evenly")
+	_check(_near(parent.energy + child.energy, 0.9 * parent.capacity - cost, 0.0001), "division conserves energy minus the cost")
+	_check(child.kind == parent.kind and child.generation == 1 and child.lineage_id == parent.lineage_id, "child inherits kind, lineage and generation 1")
+	_check(child.parent_id == parent.id and child.age == 0.0 and child.fusion_cooldown == 0.0, "child records its parent and starts at age 0")
+	_check(_near(parent.division_cooldown, 12.0 / (0.5 + 0.5 * 1.4), 0.0001), "parent gets a fecundity-based division cooldown")
+	_check(_near(child.division_cooldown, 12.0 / (0.5 + 0.5 * child.genes[ProtoConfig.Gene.FECUNDITY]), 0.0001), "child gets a division cooldown from its own fecundity gene")
+	_check(_near(child.pos.distance_to(parent.pos), parent.radius + 1.0, 0.001), "child is spawned one radius + 1 away")
+	_check(not child.genes[0] == 0.0 and child.genes.size() == ProtoConfig.GENE_COUNT, "child carries a full gene array")
+	var genes_ok: bool = true
+	for g in ProtoConfig.GENE_COUNT:
+		if child.genes[g] < ProtoConfig.GENE_MIN or child.genes[g] > ProtoConfig.GENE_MAX:
+			genes_ok = false
+		if absf(child.genes[g] - parent_genes[g]) > ProtoConfig.MUTATION_STEP + 0.001:
+			genes_ok = false
+		if parent.genes[g] != parent_genes[g]:
+			genes_ok = false
+	_check(genes_ok, "child genes are inherited within +/-0.1 and the parent keeps its genes")
+	_check(w.max_generation == 1 and w.living_lineages == 1 and w.unit_count() == 2, "division updates generation and lineage stats")
+
+	# Mutation actually happens over repeated divisions and stays in bounds.
+	var mut: ProtoWorld = ProtoWorld.new()
+	mut.rng.seed = 2024
+	mut.force_strength = 0.0
+	mut.exchange_rate = 0.0
+	mut.light = 0.0
+	mut.metabolism_scale = 0.0
+	mut.nutrient_use_scale = 0.0
+	var founder = mut.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED, 0.0, _genes(1.0, 1.0, 1.0, 1.0))
+	founder.age = 6.0
+	founder.division_cooldown = 0.0
+	var mutated: bool = false
+	var bounds_ok: bool = true
+	for round_i in 6:
+		for unit in mut.units:
+			unit.state = ProtoConfig.State.CHARGED
+			unit.energy = 0.9 * unit.capacity
+			unit.age = 6.0
+			unit.division_cooldown = 0.0
+			unit.fusion_cooldown = 1e9
+		mut.step()
+		for unit in mut.units:
+			for g in ProtoConfig.GENE_COUNT:
+				if unit.genes[g] < ProtoConfig.GENE_MIN or unit.genes[g] > ProtoConfig.GENE_MAX:
+					bounds_ok = false
+				if absf(unit.genes[g] - 1.0) > 0.001:
+					mutated = true
+	_check(mut.unit_count() == 64 and mut.births == 63, "six rounds of doubling produce 64 units")
+	_check(bounds_ok, "mutated genes stay within [0.5, 1.5]")
+	_check(mutated, "mutation changes at least one gene across repeated divisions")
+	_check(mut.living_lineages == 1 and mut.max_generation == 6 and mut.evolved_count == 42, "descendants keep lineage and count as evolved at generation 3+")
+
+	# Eligibility gates.
+	var g1: ProtoWorld = _quiet_world()
+	var a1 = g1.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.7, ProtoConfig.State.ACTIVE)
+	a1.age = 6.0
+	g1.step()
+	_check(g1.births == 0 and g1.unit_count() == 1, "ACTIVE units do not divide")
+	var g2: ProtoWorld = _quiet_world()
+	var a2 = g2.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
+	a2.age = 5.0
+	g2.step()
+	_check(g2.births == 0, "units younger than 6s do not divide")
+	var g3: ProtoWorld = _quiet_world()
+	var a3 = g3.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
+	a3.age = 6.0
+	a3.division_cooldown = 5.0
+	g3.step()
+	_check(g3.births == 0, "units on division cooldown do not divide")
+	var g4: ProtoWorld = _quiet_world()
+	var a4 = g4.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.79, ProtoConfig.State.CHARGED)
+	a4.age = 6.0
+	g4.step()
+	_check(g4.births == 0, "units below 80% energy do not divide")
+	var g5: ProtoWorld = _quiet_world()
+	var a5 = g5.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.79, ProtoConfig.State.CHARGED)
+	a5.age = 6.0
+	a5.energy = 0.8 * a5.capacity
+	g5.step()
+	_check(g5.births == 1, "units at exactly 80% energy may divide")
+
+	# Unit cap stops division.
+	var cap: ProtoWorld = _quiet_world()
+	for i in 600:
+		cap.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(20 + (i % 30) * 42, 20 + (i / 30) * 40), 0.5, ProtoConfig.State.REST)
+	var last = cap.units[599]
+	last.state = ProtoConfig.State.CHARGED
+	last.energy = 0.9 * last.capacity
+	last.age = 6.0
+	last.division_cooldown = 0.0
+	cap.step()
+	_check(cap.unit_count() == ProtoConfig.MAX_UNITS and cap.births == 0, "unit cap of 600 blocks division")
+
+	# A fused keeper cannot also divide in the same step.
+	var fused: ProtoWorld = _quiet_world()
+	var fa = fused.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
+	var fb = fused.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(308, 300), 0.9, ProtoConfig.State.CHARGED)
+	for u in [fa, fb]:
+		u.age = 6.0
+		u.division_cooldown = 0.0
+		u.fusion_cooldown = 0.0
+	fused.step()
+	_check(fused.fusions == 1 and fused.births == 0 and fused.unit_count() == 1, "fusion is resolved before division and blocks it for that step")
+
+
+
+func _test_fusion() -> void:
+	var w: ProtoWorld = _quiet_world()
+	w.rng.seed = 55
+	var a = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.62, ProtoConfig.State.CHARGED, 0.0, _genes(0.6, 1.4, 0.74, 1.0))
+	var b = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(310, 300), 0.52, ProtoConfig.State.CHARGED, 0.0, _genes(1.4, 0.6, 1.26, 1.2))
+	a.age = 10.0
+	b.age = 5.0
+	a.generation = 1
+	b.generation = 2
+	var ea: float = a.energy
+	var eb: float = b.energy
+	var wgt: float = ea / (ea + eb)
+	w.step()
+	_check(w.unit_count() == 1 and w.fusions == 1 and w.deaths == 0, "two touching CHARGED units fuse into one")
+	var keeper = w.units[0]
+	_check(keeper == a and keeper.kind == ProtoConfig.Kind.MOTE, "equal-mass fusion keeps the smaller id")
+	_check(_near(keeper.energy, (ea + eb) * ProtoConfig.FUSION_ENERGY_KEEP, 0.0001), "fusion keeps 85% of the summed energy")
+	_check(keeper.state == ProtoConfig.State.CHARGED, "58.14/60 energy after fusion stays CHARGED")
+	_check(keeper.pos.x > 300.0 and keeper.pos.x < 305.0 and absf(keeper.pos.x - 300.0) < absf(keeper.pos.x - 310.0) and _near(keeper.pos.y, 300.0, 0.5), "fused position is energy-weighted toward the larger donor")
+	_check(keeper.generation == 3 and w.max_generation == 3, "fusion generation is the larger parent generation plus one")
+	_check(_near(keeper.age, 10.0 + 1.0 / 60.0, 0.001) and keeper.lineage_id == a.lineage_id and keeper.id == a.id, "keeper keeps its id/lineage and takes the older age")
+	_check(_near(keeper.fusion_cooldown, ProtoConfig.FUSION_COOLDOWN, 0.0001), "fused unit gets the fusion cooldown")
+	_check(keeper.state_timer == 0.0 and keeper.parent_id == 0, "fused state timer resets and keeper parent is unchanged")
+	var blend_ok: bool = true
+	for g in ProtoConfig.GENE_COUNT:
+		var expected: float = a_orig_genes_value(g, 0.6, 1.4, 0.74, 1.0, 1.4, 0.6, 1.26, 1.2, wgt)
+		if absf(keeper.genes[g] - expected) > ProtoConfig.MUTATION_STEP + 0.001:
+			blend_ok = false
+	_check(blend_ok, "fused genes are the energy-weighted blend within +/-0.1")
+
+	# Heavier kind is kept even when its id is larger.
+	var h: ProtoWorld = _quiet_world()
+	var small = h.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
+	var big = h.spawn_unit(ProtoConfig.Kind.PLATE, Vector2(305, 300), 0.9, ProtoConfig.State.CHARGED)
+	h.step()
+	_check(h.unit_count() == 1 and h.units[0] == big and big.kind == ProtoConfig.Kind.PLATE, "heavier PLATE is the fusion keeper")
+	_check(_near(big.energy, 120.0, 0.0001), "mixed-capacity fusion clamps energy to the keeper capacity")
+
+	# Non-fusion conditions.
+	var nc: ProtoWorld = _quiet_world()
+	nc.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
+	nc.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(306, 300), 0.9, ProtoConfig.State.REST)
+	nc.step()
+	_check(nc.fusions == 0 and nc.unit_count() == 2, "REST touching CHARGED does not fuse")
+	var nf: ProtoWorld = _quiet_world()
+	nf.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
+	nf.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(330, 300), 0.9, ProtoConfig.State.CHARGED)
+	nf.step()
+	_check(nf.fusions == 0 and nf.unit_count() == 2, "CHARGED units beyond contact distance do not fuse")
+	var nc2: ProtoWorld = _quiet_world()
+	var x1 = nc2.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
+	var x2 = nc2.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(306, 300), 0.9, ProtoConfig.State.CHARGED)
+	x1.fusion_cooldown = 2.0
+	nc2.step()
+	_check(nc2.fusions == 0 and nc2.unit_count() == 2, "fusion cooldown blocks fusion")
+
+	# Greedy pairing leaves the third unit alone.
+	var tri: ProtoWorld = _quiet_world()
+	for i in 3:
+		tri.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300 + i, 300), 0.9, ProtoConfig.State.CHARGED)
+	tri.step()
+	_check(tri.fusions == 1 and tri.unit_count() == 2, "three overlapping units fuse one pair and leave the third alive")
+
+
+func a_orig_genes_value(g: int, e0: float, m0: float, f0: float, l0: float, e1: float, m1: float, f1: float, l1: float, wgt: float) -> float:
+	var vals0: Array = [e0, m0, f0, l0]
+	var vals1: Array = [e1, m1, f1, l1]
+	return vals0[g] * wgt + vals1[g] * (1.0 - wgt)
+
+
+func _test_senescence_and_death() -> void:
+	var w: ProtoWorld = _quiet_world()
+	var u = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.5, ProtoConfig.State.REST, 0.0, _genes(1.0, 1.0, 1.0, 0.5))
+	var cell: int = w.cell_index_at(u.pos)
+	w.nutrient[cell] = 0.2
+	for i in 2701:
+		w.step()
+	_check(w.unit_count() == 0 and w.deaths == 1, "unit dies once age reaches its lifespan")
+	# The dead unit's energy is returned to the nutrient cell (energy was 30).
+	_check(_near(w.nutrient[cell], 0.2 + 30.0 / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.DEATH_NUTRIENT_RETURN, 0.00001), "death returns energy to the nutrient field")
+	_check(w.state_counts == [0, 0, 0, 0] and w.active_count == 0 and w.living_lineages == 0, "death updates counts and lineage statistics")
+
+	var cl: ProtoWorld = _quiet_world()
+	var u2 = cl.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.5, ProtoConfig.State.REST, 0.0, _genes(1.0, 1.0, 1.0, 0.5))
+	cl.set_nutrient_at(u2.pos, 0.99)
+	for i in 2701:
+		cl.step()
+	_check(_near(cl.nutrient_at(u2.pos), 1.0, 0.00001), "death nutrient return clamps at 1.0")
+
+
+func _test_evolution_goal_and_stats() -> void:
+	var w: ProtoWorld = _quiet_world()
+	w.set_goal_mode(ProtoConfig.GoalMode.EVOLUTION)
+	_check(w.goal_mode == ProtoConfig.GoalMode.EVOLUTION and w.goal_state == ProtoConfig.Goal.IN_PROGRESS, "EVOLUTION goal mode can be selected")
+	var needed: int = ProtoConfig.GOAL_EVOLUTION_NEEDED
+	var units: Array = []
+	for i in needed:
+		var u = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100 + i * 60, 300), 0.5, ProtoConfig.State.REST)
+		u.generation = ProtoConfig.GOAL_EVOLUTION_GENERATION
+		units.append(u)
+	w._recount()
+	_check(w.evolved_count == needed, "units at generation 3+ count as evolved")
+	w.step()
+	_check(w.goal_state == ProtoConfig.Goal.IN_PROGRESS and _near(w.goal_timer, 1.0 / 60.0, 0.0001), "EVOLUTION hold timer starts when %d evolved units are alive" % needed)
+	units[needed - 1].generation = ProtoConfig.GOAL_EVOLUTION_GENERATION - 1
+	for i in 10:
+		w.step()
+	_check(w.goal_timer == 0.0 and w.goal_state == ProtoConfig.Goal.IN_PROGRESS, "dipping below %d evolved units resets the hold timer" % needed)
+	units[needed - 1].generation = ProtoConfig.GOAL_EVOLUTION_GENERATION
+	for i in 300:
+		w.step()
+	_check(w.goal_state == ProtoConfig.Goal.SUCCEEDED and _near(w.goal_timer, ProtoConfig.GOAL_HOLD_TIME, 0.0001), "EVOLUTION succeeds after holding %d evolved units for 5s" % needed)
+
+	w.set_goal_mode(ProtoConfig.GoalMode.EVOLUTION)
+	_check(w.goal_state == ProtoConfig.Goal.IN_PROGRESS and w.goal_timer == 0.0, "re-selecting EVOLUTION resets goal progress")
+	w.seed_random(7, 30)
+	_check(w.goal_mode == ProtoConfig.GoalMode.EVOLUTION and w.evolved_count == 0 and w.goal_state == ProtoConfig.Goal.IN_PROGRESS, "seed_random under EVOLUTION keeps mode and resets evolution goal")
+	w.clear()
+	_check(w.goal_mode == ProtoConfig.GoalMode.EVOLUTION and w.goal_timer == 0.0 and w.max_generation == 0, "clear under EVOLUTION keeps mode and resets stats")
+
+	# Lineage statistics, dominant lineage, and tie-breaking.
+	var s: ProtoWorld = _quiet_world()
+	var a = s.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.5, ProtoConfig.State.REST, 0.0, _genes(1.0, 1.0, 1.0, 1.0))
+	var b = s.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 100), 0.5, ProtoConfig.State.REST, 0.0, _genes(1.2, 1.0, 1.0, 1.0))
+	var c = s.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 100), 0.5, ProtoConfig.State.REST, 0.0, _genes(1.4, 1.0, 1.0, 1.0))
+	var d = s.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(400, 100), 0.5, ProtoConfig.State.REST, 0.0, _genes(0.8, 1.0, 1.0, 1.0))
+	b.lineage_id = a.lineage_id
+	c.lineage_id = a.lineage_id
+	a.generation = 1
+	b.generation = 2
+	c.generation = 3
+	d.generation = 4
+	s._recount()
+	_check(s.living_lineages == 2, "living_lineages counts distinct lineage ids")
+	_check(s.dominant_lineage_id == a.lineage_id and s.dominant_lineage_count == 3, "dominant lineage is the most numerous lineage")
+	_check(_near(s.dominant_lineage_mean_generation, 2.0, 0.0001), "dominant lineage mean generation is computed")
+	_check(_near(s.dominant_lineage_mean_genes[0], 1.2, 0.0001), "dominant lineage mean efficiency gene is computed")
+	_check(_near(s.mean_genes[0], (1.0 + 1.2 + 1.4 + 0.8) / 4.0, 0.0001), "mean_genes averages all living units")
+	_check(s.evolved_count == 2, "evolved_count includes every living unit at generation 3+")
+
+	var tie: ProtoWorld = _quiet_world()
+	var t1 = tie.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.5)
+	var t2 = tie.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 100), 0.5)
+	var t3 = tie.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 100), 0.5)
+	var t4 = tie.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(400, 100), 0.5)
+	t2.lineage_id = t1.lineage_id
+	t4.lineage_id = t3.lineage_id
+	tie._recount()
+	_check(tie.dominant_lineage_id == t1.lineage_id and tie.dominant_lineage_count == 2, "equal lineage counts pick the smaller lineage id")
+
+	# Snapshot exposes genes, lifecycle fields and evolution metadata.
+	var snap_w: ProtoWorld = _quiet_world()
+	var su = snap_w.spawn_unit(ProtoConfig.Kind.PLATE, Vector2(300, 300), 0.4, ProtoConfig.State.REST, 0.0, _genes(1.1, 0.9, 1.3, 0.7))
+	su.age = 7.5
+	su.generation = 2
+	su.parent_id = 99
+	su.division_cooldown = 4.0
+	su.fusion_cooldown = 1.0
+	snap_w._recount()
+	var snap: Array = snap_w.snapshot()
+	var entry: Array = snap[0]
+	_check(_near(entry[10], 1.1) and _near(entry[11], 0.9) and _near(entry[12], 1.3) and _near(entry[13], 0.7), "snapshot stores all four genes")
+	_check(entry[14] == 7.5 and entry[15] == 2 and entry[16] == su.lineage_id and entry[17] == 99, "snapshot stores age, generation, lineage and parent id")
+	_check(entry[18] == 4.0 and entry[19] == 1.0, "snapshot stores division and fusion cooldowns")
+	var meta: Array = snap[1]
+	_check(meta[5] == snap_w.births and meta[6] == snap_w.deaths and meta[7] == snap_w.fusions, "snapshot stores birth, death and fusion counters")
+	_check(meta[8] == snap_w.max_generation and meta[9] == snap_w.living_lineages and meta[10] == snap_w.evolved_count, "snapshot stores generation, lineage and evolved statistics")
+
+
+func _test_v03_determinism() -> void:
+	var a: ProtoWorld = ProtoWorld.new()
+	a.set_wrap(true)
+	a.seed_random(31337, 80)
+	for i in 2400:
+		a.step()
+	var b: ProtoWorld = ProtoWorld.new()
+	b.set_wrap(true)
+	b.seed_random(31337, 80)
+	for i in 2400:
+		b.step()
+	_check(a.snapshot() == b.snapshot(), "v0.3 lifecycle run is deterministic with identical snapshots")
+	_check(a.births == b.births and a.deaths == b.deaths and a.fusions == b.fusions, "v0.3 counters are deterministic")
+	_check(a.living_lineages == b.living_lineages and a.evolved_count == b.evolved_count and a.dominant_lineage_id == b.dominant_lineage_id, "v0.3 lineage statistics are deterministic")
+	var finite_ok: bool = true
+	for unit in a.units:
+		for g in ProtoConfig.GENE_COUNT:
+			if not is_finite(unit.genes[g]):
+				finite_ok = false
+			if unit.genes[g] < ProtoConfig.GENE_MIN or unit.genes[g] > ProtoConfig.GENE_MAX:
+				finite_ok = false
+	_check(finite_ok, "all genes stay finite and bounded after 40s")
+	_check(a.unit_count() <= ProtoConfig.MAX_UNITS, "population never exceeds the unit cap")

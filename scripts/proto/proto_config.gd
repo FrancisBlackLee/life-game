@@ -74,8 +74,8 @@ const SPENT_TO_REST_TIME := 2.5
 # --- Energy rates (fraction of capacity per second) ------------------------
 const ABSORB_REST := 0.08
 const ABSORB_ACTIVE_LOW := 0.04
-const ABSORB_ACTIVE_HIGH := 0.16
-const METABOLIC_ACTIVE := 0.10
+const ABSORB_ACTIVE_HIGH := 0.24
+const METABOLIC_ACTIVE := 0.04
 const LEAK_CHARGED := 0.03
 const LEAK_REST := 0.01
 
@@ -104,7 +104,7 @@ const ENV_ROWS := 20
 const NUTRIENT_INITIAL := 1.0
 ## Energy granted by one full nutrient cell (used to convert absorbed light
 ## energy into nutrient consumption).
-const NUTRIENT_ENERGY_PER_CELL := 40.0
+const NUTRIENT_ENERGY_PER_CELL := 80.0
 const NUTRIENT_REGROW_MIN := 0.0
 const NUTRIENT_REGROW_MAX := 0.2
 const NUTRIENT_REGROW_DEFAULT := 0.04
@@ -115,14 +115,40 @@ const NUTRIENT_BRUSH_RADIUS := 40.0
 const NUTRIENT_BRUSH_AMOUNT := 0.25
 const NUTRIENT_PAINT_SPACING := 18.0
 
+
+# --- Genetics and evolution ------------------------------------------------
+enum Gene { EFFICIENCY, MOTILITY, FECUNDITY, LONGEVITY }
+const GENE_COUNT := 4
+const GENE_NAMES := ["效率", "运动", "繁殖", "寿命"]
+const GENE_MIN := 0.5
+const GENE_MAX := 1.5
+const GENE_DEFAULT := 1.0
+const SEED_GENE_MIN := 0.75
+const SEED_GENE_MAX := 1.25
+const MUTATION_RATE := 0.2
+const MUTATION_STEP := 0.1
+const DIVISION_MIN_AGE := 6.0
+const DIVISION_COOLDOWN := 12.0
+const DIVISION_ENERGY_COST_RATIO := 0.05
+const DIVISION_ENERGY_RATIO := 0.8
+const BASE_LIFESPAN := 90.0
+const FUSION_ENERGY_KEEP := 0.85
+const FUSION_COOLDOWN := 3.0
+const DEATH_NUTRIENT_RETURN := 0.5
+## Motility cost factor: 0.75 + 0.25 * motility^2.
+const MOTILITY_COST_BASE := 0.75
+const MOTILITY_COST_QUADRATIC := 0.25
+
 # --- Goals -----------------------------------------------------------------
-enum GoalMode { PETRI_DISH, OASIS }
-const GOAL_MODE_NAMES := ["培养皿挑战", "绿洲挑战"]
+enum GoalMode { PETRI_DISH, OASIS, EVOLUTION }
+const GOAL_MODE_NAMES := ["培养皿挑战", "绿洲挑战", "演化挑战"]
 enum Goal { IN_PROGRESS, SUCCEEDED, EXTINCT, DORMANT }
 const GOAL_ACTIVE_NEEDED := 20
 const GOAL_HOLD_TIME := 5.0
 const GOAL_DORMANT_TIME := 10.0
 const GOAL_OASIS_PER_QUADRANT := 5
+const GOAL_EVOLUTION_GENERATION := 3
+const GOAL_EVOLUTION_NEEDED := 5
 
 # --- Palette for UI --------------------------------------------------------
 const COLOR_BG := Color("0b141c")
