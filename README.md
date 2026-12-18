@@ -116,6 +116,7 @@ tests/test_ui.gd           经典模式界面集成测试（63 项断言）
 tests/bench_proto_world.gd 模拟核心性能基准
 docs/screenshot.png        Proto-Life 截图
 docs/plans/minimal-playable.md      Proto-Life v0.1 设计与里程碑（英文版 .en.md）
+docs/plans/v0.2-ecology.md          Proto-Life v0.2 环境与生态计划（英文版 .en.md）
 ```
 
 ## 测试与基准

@@ -190,7 +190,8 @@ This plan document is produced and the choices in Section 9 are confirmed; imple
 
 ## 10. Roadmap (v0.2+)
 
-- Spatial nutrient field (light/substrate regeneration on a coarse grid, competition and migration) and a light-painting tool
+v0.2 has its own plan: [v0.2-ecology.en.md](v0.2-ecology.en.md) (environment and ecology: nutrient field, environment painting tools, competition and migration, Oasis Challenge). Remaining roadmap items:
+
 - Player-editable interaction matrix, rule presets, and save/load
 - Unit division/fusion and heritable traits (a "genome" with mutation) → evolution
 - Multiple signal molecules, logic-gate-style interactions

@@ -116,6 +116,7 @@ tests/test_ui.gd           Classic mode UI integration tests (63 assertions)
 tests/bench_proto_world.gd Simulation core performance benchmark
 docs/screenshot.png        Proto-Life screenshot
 docs/plans/minimal-playable.md      Proto-Life v0.1 design and milestones (English version: .en.md)
+docs/plans/v0.2-ecology.md          Proto-Life v0.2 environment and ecology plan (English version: .en.md)
 ```
 
 ## Tests and Benchmark
