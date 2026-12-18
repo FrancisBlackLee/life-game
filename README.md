@@ -136,6 +136,7 @@ tests/bench_proto_world.gd 模拟核心性能基准
 docs/screenshot.png        Proto-Life v0.2 截图
 docs/plans/minimal-playable.md      Proto-Life v0.1 设计与里程碑（英文版 .en.md）
 docs/plans/v0.2-ecology.md          Proto-Life v0.2 环境与生态计划与实测（英文版 .en.md）
+docs/plans/v0.3-genetics.md         Proto-Life v0.3 遗传与演化计划（英文版 .en.md）
 ```
 
 ## 测试与基准
