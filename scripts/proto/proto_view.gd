@@ -1,0 +1,227 @@
+extends Control
+## Renders the Proto-Life dish and turns mouse input into seeding / erasing.
+##
+## The logical world is 1280x800 and is scaled uniformly to fit this control,
+## centred with letterboxing. Left click / drag plants units of the selected
+## kind (throttled to a minimum spacing); right click / drag erases units
+## within the brush radius. A brush preview follows the pointer.
+
+const ProtoConfig := preload("res://scripts/proto/proto_config.gd")
+const ProtoWorld := preload("res://scripts/proto/proto_world.gd")
+
+signal edited
+signal limit_reached
+
+var world: ProtoWorld = null
+var brush_kind: int = ProtoConfig.Kind.MOTE
+
+var _scale: float = 1.0
+var _origin := Vector2.ZERO
+var _hover_world := Vector2.ZERO
+var _hover_valid: bool = false
+var _painting_left: bool = false
+var _painting_right: bool = false
+var _last_plant_pos := Vector2.ZERO
+
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	focus_mode = Control.FOCUS_NONE
+	mouse_default_cursor_shape = Control.CURSOR_CROSS
+	mouse_exited.connect(_on_mouse_exited)
+	resized.connect(_on_resized)
+
+
+func set_world(new_world: ProtoWorld) -> void:
+	world = new_world
+	_hover_valid = false
+	_update_layout()
+	queue_redraw()
+
+
+func set_brush_kind(kind: int) -> void:
+	brush_kind = clampi(kind, 0, ProtoConfig.KIND_COUNT - 1)
+	queue_redraw()
+
+
+func refresh() -> void:
+	queue_redraw()
+
+
+## Screen-space rectangle occupied by the logical world.
+func world_rect() -> Rect2:
+	if world == null:
+		return Rect2()
+	return Rect2(_origin, Vector2(world.width, world.height) * _scale)
+
+
+func world_to_screen(point: Vector2) -> Vector2:
+	return _origin + point * _scale
+
+
+func screen_to_world(point: Vector2) -> Vector2:
+	if _scale <= 0.0:
+		return Vector2.ZERO
+	return (point - _origin) / _scale
+
+
+func _on_resized() -> void:
+	_update_layout()
+	queue_redraw()
+
+
+func _on_mouse_exited() -> void:
+	_hover_valid = false
+	_painting_left = false
+	_painting_right = false
+	queue_redraw()
+
+
+func _update_layout() -> void:
+	if world == null or size.x < 1.0 or size.y < 1.0:
+		return
+	var fit := minf(size.x / world.width, size.y / world.height)
+	_scale = maxf(0.05, fit)
+	var body := Vector2(world.width, world.height) * _scale
+	_origin = ((size - body) * 0.5).floor()
+
+
+func _draw() -> void:
+	if world == null:
+		return
+	_update_layout()
+	var rect := world_rect()
+
+	# Dish plate with a thin bezel.
+	draw_rect(Rect2(rect.position - Vector2(3, 3), rect.size + Vector2(6, 6)), ProtoConfig.COLOR_WORLD_EDGE)
+	draw_rect(rect, ProtoConfig.COLOR_WORLD_BG)
+
+	# Faint reference grid every 160 logical pixels, so motion is readable.
+	var grid_step := 160.0
+	var gx := grid_step
+	while gx < world.width:
+		var px := rect.position.x + gx * _scale
+		draw_line(Vector2(px, rect.position.y), Vector2(px, rect.position.y + rect.size.y), ProtoConfig.COLOR_PLATE_GRID, 1.0)
+		gx += grid_step
+	var gy := grid_step
+	while gy < world.height:
+		var py := rect.position.y + gy * _scale
+		draw_line(Vector2(rect.position.x, py), Vector2(rect.position.x + rect.size.x, py), ProtoConfig.COLOR_PLATE_GRID, 1.0)
+		gy += grid_step
+
+	# Units.
+	for unit in world.units:
+		var p := world_to_screen(unit.pos)
+		var ratio := clampf(unit.energy / unit.capacity, 0.0, 1.0)
+		var base: Color = ProtoConfig.STATE_COLORS[unit.state]
+		# Energy glow: stronger and larger the fuller the unit is.
+		if ratio > 0.02 and rect.has_point(p):
+			var glow_radius: float = (unit.radius + 3.0 + 5.0 * ratio) * _scale
+			draw_circle(p, glow_radius, Color(base.r, base.g, base.b, 0.03 + 0.15 * ratio))
+		# Brightness encodes energy: low energy is dull, full energy is vivid.
+		var brightness := 0.04 + 0.30 * ratio
+		var body := base.lightened(brightness) if unit.state != ProtoConfig.State.SPENT else base.darkened(0.25 * (1.0 - ratio))
+		_draw_shape(p, unit.kind, unit.heading, body, 1.0)
+		# Bright core for readability at larger scales.
+		if _scale >= 0.55:
+			var core := body.lightened(0.35)
+			match unit.kind:
+				ProtoConfig.Kind.MOTE:
+					draw_circle(p + Vector2(-2.0, -2.0) * _scale, 2.4 * _scale, Color(core.r, core.g, core.b, 0.75))
+				ProtoConfig.Kind.ROD:
+					var dir := Vector2.from_angle(unit.heading)
+					draw_line(p - dir * 6.0 * _scale, p + dir * 6.0 * _scale, Color(core.r, core.g, core.b, 0.75), maxf(1.0, 2.4 * _scale), true)
+				ProtoConfig.Kind.PLATE:
+					draw_rect(Rect2(p - Vector2(4.5, 4.5) * _scale, Vector2(9.0, 9.0) * _scale), Color(core.r, core.g, core.b, 0.55))
+
+	# Brush preview at the pointer.
+	if _hover_valid and rect.has_point(world_to_screen(_hover_world)):
+		var hp := world_to_screen(_hover_world)
+		var ring := ProtoConfig.BRUSH_RADIUS * _scale
+		draw_arc(hp, ring, 0.0, TAU, 40, Color(0.90, 0.96, 1.0, 0.45), 1.5, true)
+		_draw_shape(hp, brush_kind, 0.0, Color(0.90, 0.96, 1.0, 0.50), 0.75)
+
+
+func _draw_shape(center: Vector2, kind: int, heading: float, color: Color, alpha: float) -> void:
+	var col := Color(color.r, color.g, color.b, color.a * alpha)
+	match kind:
+		ProtoConfig.Kind.MOTE:
+			draw_circle(center, ProtoConfig.MOTE_DRAW_RADIUS * _scale, col)
+		ProtoConfig.Kind.ROD:
+			var dir := Vector2.from_angle(heading) if alpha >= 1.0 else Vector2.RIGHT
+			var half := (ProtoConfig.ROD_LENGTH - ProtoConfig.ROD_THICKNESS) * 0.5 * _scale
+			draw_line(center - dir * half, center + dir * half, col, maxf(1.0, ProtoConfig.ROD_THICKNESS * _scale), true)
+		ProtoConfig.Kind.PLATE:
+			var half := ProtoConfig.PLATE_SIZE * 0.5 * _scale
+			draw_rect(Rect2(center - Vector2(half, half), Vector2(half * 2.0, half * 2.0)), col)
+
+
+func _gui_input(event: InputEvent) -> void:
+	if world == null:
+		return
+	if event is InputEventMouseMotion:
+		var motion := event as InputEventMouseMotion
+		_update_hover(motion.position)
+		if _painting_left and (motion.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0:
+			_plant_at(motion.position, false)
+		elif _painting_right and (motion.button_mask & MOUSE_BUTTON_MASK_RIGHT) != 0:
+			_erase_at(motion.position)
+		queue_redraw()
+		return
+	if event is InputEventMouseButton:
+		var button := event as InputEventMouseButton
+		if button.button_index != MOUSE_BUTTON_LEFT and button.button_index != MOUSE_BUTTON_RIGHT:
+			return
+		if button.pressed:
+			if not world_rect().has_point(button.position):
+				return
+			if button.button_index == MOUSE_BUTTON_LEFT:
+				_painting_left = true
+				_painting_right = false
+				_plant_at(button.position, true)
+			else:
+				_painting_right = true
+				_painting_left = false
+				_erase_at(button.position)
+		else:
+			if button.button_index == MOUSE_BUTTON_LEFT:
+				_painting_left = false
+			else:
+				_painting_right = false
+		_update_hover(button.position)
+		queue_redraw()
+		accept_event()
+
+
+func _update_hover(point: Vector2) -> void:
+	if world_rect().has_point(point):
+		_hover_valid = true
+		_hover_world = screen_to_world(point)
+	else:
+		_hover_valid = false
+
+
+func _plant_at(point: Vector2, first: bool) -> void:
+	if not world_rect().has_point(point):
+		return
+	var wp := screen_to_world(point)
+	if not first and wp.distance_to(_last_plant_pos) < ProtoConfig.MIN_PLANT_SPACING:
+		return
+	_last_plant_pos = wp
+	if world.is_full():
+		limit_reached.emit()
+		return
+	var unit = world.spawn_unit(brush_kind, wp, ProtoConfig.PLANT_ENERGY)
+	if unit == null:
+		limit_reached.emit()
+		return
+	edited.emit()
+
+
+func _erase_at(point: Vector2) -> void:
+	if not world_rect().has_point(point):
+		return
+	var wp := screen_to_world(point)
+	if world.remove_units_within(wp, ProtoConfig.BRUSH_RADIUS) > 0:
+		edited.emit()
+		queue_redraw()

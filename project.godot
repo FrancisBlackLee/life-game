@@ -10,9 +10,9 @@ config_version=5
 
 [application]
 
-config/name="生命游戏 · Life"
-config/description="Conway's Game of Life with an adjustable grid, built with Godot 4."
-run/main_scene="res://scenes/main.tscn"
+config/name="生命游戏 · Proto-Life"
+config/description="Proto-Life: a continuous petri dish of shape, state and energy-exchange units, plus the classic Game of Life scene."
+run/main_scene="res://scenes/proto.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 boot_splash/bg_color=Color(0.043, 0.078, 0.11, 1)
 config/icon="res://icon.svg"

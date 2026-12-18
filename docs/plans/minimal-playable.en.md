@@ -72,12 +72,12 @@ Initial parameters (per second, as a fraction of each unit's own capacity; the "
 
 | Process | Rate | Notes |
 | --- | --- | --- |
-| Light absorption | REST: +8%/s; ACTIVE: +4%/s | Multiplied by light intensity (0..3, default 1); CHARGED/SPENT do not absorb |
+| Light absorption | REST: +8%/s; ACTIVE: +16%/s when energy ≥60%, +4%/s when energy <60% | Multiplied by light intensity (0..3, default 1); CHARGED/SPENT do not absorb. The segmented ACTIVE absorption makes net energy rise (+6%/s) in the high band and fall (−6%/s) in the low band at light=1 |
 | Metabolism | ACTIVE: −10%/s | The cost of being alive |
 | Leakage | CHARGED: −3%/s; REST: −1%/s | Entropy increase |
 | Contact exchange | difference × 6/s (default) | Only when neither unit is SPENT; each contacting pair flows from high to low energy, conserving energy |
 
-- Cycle of a single unit at light=1 with no neighbors: REST takes ~7.5 s to charge to 60% → ACTIVE takes ~3.3 s to reach 80% → CHARGED leaks down to 50% in ~10 s → ACTIVE drops to 15% in ~5.8 s → SPENT for 2.5 s → REST. Total cycle ≈ 29 s.
+- Cycle of a single unit at light=1 with no neighbors, starting from 15%: REST takes ~6.4 s to charge to 60% → ACTIVE takes ~3.3 s to reach 80% → CHARGED leaks down to 50% in ~10 s → ACTIVE drops to 15% in ~5.8 s → SPENT for 2.5 s → REST. Total cycle ≈ 28 s (the test measures ~30 s; the difference comes from discrete time steps and state-transition steps).
 - At light=0: once initial energy is drained, the system settles into SPENT/REST and stays silent forever — this verifies that an energy source is necessary for sustained reactions, and is also how the objective mode fails.
 - Contact ignition: if a REST unit is receiving energy from an adjacent CHARGED unit (net inflow > 0), it immediately becomes ACTIVE in that step. This is the minimal implementation of "exchanging information changes state."
 
@@ -122,7 +122,7 @@ Following the existing dark theme and the code-built UI approach.
 
 **Inside the board**: left click/drag seeds the selected shape (energy 0.35×capacity; drag is throttled to a minimum spacing of 18 px to avoid instantly filling the board); right drag erases units within a brush radius of 18 px; the pointer shows a preview of the selected brush.
 **Bottom**: objective status bar + legend + shortcut hints (Space play/pause, N step, R random, C clear, 1/2/3 select shape).
-**Random seeding**: clears the board, then uniformly places 80 units at random (mixed shapes, initial energy 0.2..0.6×capacity), and pauses (consistent with the existing Life game). **Clear, Random, and Step** all pause the simulation.
+**Random seeding**: clears the board, then uniformly places 80 units at random (mixed shapes, initial energy 0.2..0.45×capacity), and pauses (consistent with the existing Life game). **Clear, Random, and Step** all pause the simulation.
 
 ## 6. Light Objective: The Petri Dish Challenge
 
@@ -156,15 +156,15 @@ tests/
 ### M0 Plan Confirmation (Completed)
 This plan document is produced and the choices in Section 9 are confirmed; implementation starts from M1.
 
-### M1 Simulation Core (Headless First)
+### M1 Simulation Core (Headless First) (Completed)
 - Implement `proto_config.gd`, `proto_world.gd`, and `tests/test_proto_world.gd`.
 - Acceptance: all tests pass, covering initialization and boundaries/wrap, determinism (identical snapshots for the same seed), contact repulsion preventing overlap, matrix attraction/repulsion directions, speed cap and damping, energy-exchange conservation, energy clamped to [0, capacity], light absorption/metabolism/leakage, the state cycle (REST→ACTIVE→CHARGED→ACTIVE→SPENT→REST), contact ignition, SPENT freezing interactions, settling to silence at light=0, spawning/erasing/cap, statistics, and objective timers.
 
-### M2 Playable Visual Sandbox
+### M2 Playable Visual Sandbox (Completed)
 - Implement `proto_view.gd`, `proto_main.gd`, `scenes/proto.tscn`; switch the main scene; update `.gitignore` if needed.
 - Acceptance: mouse seeding/erasing, shape selection, random/clear, start/pause/step, speed, wrap, all 5 parameter sliders, and shortcuts all work; labels update in real time; `tests/test_proto_ui.gd` passes.
 
-### M3 Tuning and Objective
+### M3 Tuning and Objective (Completed)
 - Run 60 s simulations with default parameters for 3 different random seeds (headless logs + window screenshots); observe and fine-tune the interaction matrix, light, exchange rates, and thresholds.
 - Add the objective status bar and hints; update README (new rules, controls, objective, how to run).
 - Acceptance criteria (minimal playable):
@@ -173,6 +173,13 @@ This plan document is produced and the choices in Section 9 are confirmed; imple
   3. With light=0 and initial energy drained, the system goes dormant/extinct and the objective fails — proving energy flow is part of the causal chain.
   4. No crashes up to 500 units; at 300 units the dev machine sustains 60 steps/s (lower the default cap if necessary).
   5. All tests pass; README and screenshot updated; commit and push per `AGENTS.md`.
+
+**Implementation and tuning record (2026-12-18)**
+- Tests: `test_proto_world.gd` 189 checks, `test_proto_ui.gd` 170 checks, `test_life_grid.gd` 91 checks, and `test_ui.gd` 63 checks all pass.
+- Tuning 1 (critical bug): the original plan gave ACTIVE a fixed +4%/s absorption against −10%/s metabolism, a net −6%/s at light=1. Once a unit reached 60% and became ACTIVE its energy could only fall, so it could never rise to 80% and enter CHARGED. Absorption is now segmented: +16%/s when energy ≥60% (net +6%/s) and +4%/s when <60% (net −6%/s), restoring the full cycle.
+- Tuning 2: with the default 80 units and seed energy 0.2..0.6×capacity, all 20 seeds reached the objective in 6.07–7.08 s (median 6.58 s), which was too fast. After lowering `SEED_MAX_ENERGY` from 0.6 to 0.45, all 20 seeds succeeded in 7.87–8.65 s (median 8.30 s), matching the 8–15 s expectation; after 60 s every seed still had ACTIVE/CHARGED units; with light=0 the world went dormant within 10 s; runs show clustering/chain formation, directional chasing (asymmetric force matrix), and periodic activity waves (state waves).
+- Performance (`tests/bench_proto_world.gd`, headless): 80 units × 600 steps 0.662 ms/step (~1510 steps/s, 25× real time); 300 units × 300 steps 4.908 ms/step (~204 steps/s, meeting the ≥60 steps/s target); 600 units × 120 steps 16.1 ms/step (~62 steps/s, near real time at default parameters); 600 units with all parameters at their extremes 39.1 ms/step (~26 steps/s). The cap stays at 600.
+- `docs/screenshot.png` is updated to a running Proto-Life view (parameter panel expanded).
 
 ## 9. Confirmed Choices
 
