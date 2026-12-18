@@ -39,6 +39,7 @@ var _evolution_button: Button
 var _nutrient_label: Label
 var _max_generation_label: Label
 var _lineage_label: Label
+var _legend_row: HFlowContainer
 
 # Rule parameter panel (collapsed by default).
 var _params_panel: PanelContainer
@@ -104,27 +105,36 @@ func _build_ui() -> void:
 	margin.add_child(column)
 
 	column.add_child(_build_toolbar())
-	_params_panel = _build_params_panel()
-	_params_panel.visible = false
-	column.add_child(_params_panel)
 
 	_evolution_panel = _build_evolution_panel()
 	_evolution_panel.visible = false
 	column.add_child(_evolution_panel)
 
+	# Canvas area: the dish takes all remaining width; the rule panel docks on
+	# the right and narrows the dish horizontally while it is open.
+	var stage := HBoxContainer.new()
+	stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stage.add_theme_constant_override("separation", 10)
+	column.add_child(stage)
+
 	_view = ProtoView.new()
 	_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_view.custom_minimum_size = Vector2(480, 260)
-	column.add_child(_view)
+	stage.add_child(_view)
 	_view.edited.connect(_on_view_edited)
 	_view.limit_reached.connect(_on_limit_reached)
+
+	_params_panel = _build_params_panel()
+	_params_panel.visible = false
+	_params_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	stage.add_child(_params_panel)
 
 	column.add_child(_build_goal_bar())
 	column.add_child(_build_legend_row())
 
 	var hint := Label.new()
-	hint.text = "左键 播种/施肥/除养 · 右键擦除 · 空格 播放/暂停 · N 单步 · R 随机 · C 清空 · 1/2/3 选形态 · Q 施肥 · E 除养"
+	hint.text = "左键 播种/施肥/除养 · 右键擦除 · 空格 播放/暂停 · N 单步 · R 随机 · C 清空 · 1/2/3/4/5 选形态 · Q 施肥 · E 除养"
 	hint.add_theme_color_override("font_color", ProtoConfig.COLOR_DIM)
 	hint.add_theme_font_size_override("font_size", 13)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -207,12 +217,19 @@ func _build_toolbar() -> PanelContainer:
 
 	row2.add_child(_make_caption("形态"))
 	_kind_group = ButtonGroup.new()
+	var kind_tips: Array = [
+		"球粒（中性基线）：轻重均衡，吸光/代谢/耗养取默认值；与杆体、孢子互相吸引，与晶粒互相排斥，被片体追逐。快捷键 %d",
+		"杆体（追光者）：吸光 +15%%、耗养 -10%%，偏好高养分格（吸光随养分^1.15）；与球粒、片体、孢子互相吸引，被晶粒追逐。快捷键 %d",
+		"片体（储能箱）：移动慢、代谢低、耐贫养、死亡归还 +30%%；与杆体、晶粒互相吸引；追逐球粒、逃离孢子。快捷键 %d",
+		"孢子（速生者）：移动快、吸光强、代谢高、寿命短、繁殖冷却短；与球粒、杆体互相吸引；追逐片体；与晶粒互相排斥。快捷键 %d",
+		"晶粒（回收者）：移动最慢、代谢低、寿命长、死亡归还 +50%%；与片体互相吸引；追逐杆体；与球粒、孢子互相排斥。快捷键 %d",
+	]
 	for i in ProtoConfig.KIND_COUNT:
 		var kind_button := _make_button(ProtoConfig.KIND_NAMES[i])
 		kind_button.toggle_mode = true
 		kind_button.button_group = _kind_group
-		kind_button.custom_minimum_size = Vector2(66, 0)
-		kind_button.tooltip_text = "选择播种形态（快捷键 %d）" % (i + 1)
+		kind_button.custom_minimum_size = Vector2(58, 0)
+		kind_button.tooltip_text = kind_tips[i] % (i + 1)
 		kind_button.pressed.connect(_select_kind.bind(i))
 		row2.add_child(kind_button)
 		_kind_buttons.append(kind_button)
@@ -279,7 +296,7 @@ func _build_toolbar() -> PanelContainer:
 
 	_params_button = _make_button("参数面板")
 	_params_button.toggle_mode = true
-	_params_button.tooltip_text = "展开或收起 5 个作用力与能量参数"
+	_params_button.tooltip_text = "展开或收起画布右侧的 7 个环境与能量参数"
 	_params_button.toggled.connect(_on_params_toggled)
 	row2.add_child(_params_button)
 
@@ -289,54 +306,51 @@ func _build_toolbar() -> PanelContainer:
 func _build_params_panel() -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override("panel", _box(ProtoConfig.COLOR_PANEL, ProtoConfig.COLOR_PANEL_BORDER, 1, 10, 14, 10))
-	var rows := VBoxContainer.new()
-	rows.add_theme_constant_override("separation", 10)
-	panel.add_child(rows)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 18)
-	rows.add_child(row)
+	panel.custom_minimum_size = Vector2(320, 0)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 8)
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.add_child(grid)
 
-	var light_col := _make_param_column(row, "光照", ProtoConfig.LIGHT_MIN, ProtoConfig.LIGHT_MAX, 0.01, ProtoConfig.DEFAULT_LIGHT, "%.2f")
+	var light_col := _make_param_column(grid, "光照", ProtoConfig.LIGHT_MIN, ProtoConfig.LIGHT_MAX, 0.01, ProtoConfig.DEFAULT_LIGHT, "%.2f")
 	_light_slider = light_col[0]
 	_light_value = light_col[1]
 	_light_slider.tooltip_text = "环境光照强度：静息/活化时吸光速率乘以该值"
 	_light_slider.value_changed.connect(_on_light_changed)
 
-	var force_col := _make_param_column(row, "作用力强度", ProtoConfig.FORCE_STRENGTH_MIN, ProtoConfig.FORCE_STRENGTH_MAX, 1.0, ProtoConfig.DEFAULT_FORCE_STRENGTH, "%.0f")
+	var force_col := _make_param_column(grid, "作用力强度", ProtoConfig.FORCE_STRENGTH_MIN, ProtoConfig.FORCE_STRENGTH_MAX, 1.0, ProtoConfig.DEFAULT_FORCE_STRENGTH, "%.0f")
 	_force_slider = force_col[0]
 	_force_value = force_col[1]
 	_force_slider.tooltip_text = "中程种类作用力的整体倍率"
 	_force_slider.value_changed.connect(_on_force_changed)
 
-	var range_col := _make_param_column(row, "作用范围", ProtoConfig.EFFECT_RANGE_MIN, ProtoConfig.EFFECT_RANGE_MAX, 1.0, ProtoConfig.DEFAULT_EFFECT_RANGE, "%.0f px")
+	var range_col := _make_param_column(grid, "作用范围", ProtoConfig.EFFECT_RANGE_MIN, ProtoConfig.EFFECT_RANGE_MAX, 1.0, ProtoConfig.DEFAULT_EFFECT_RANGE, "%.0f px")
 	_range_slider = range_col[0]
 	_range_value = range_col[1]
 	_range_slider.tooltip_text = "中程作用力能触及的最大距离（逻辑像素）"
 	_range_slider.value_changed.connect(_on_range_changed)
 
-	var exchange_col := _make_param_column(row, "能量流动速率", ProtoConfig.EXCHANGE_RATE_MIN, ProtoConfig.EXCHANGE_RATE_MAX, 0.1, ProtoConfig.DEFAULT_EXCHANGE_RATE, "%.1f/s")
+	var exchange_col := _make_param_column(grid, "能量流动速率", ProtoConfig.EXCHANGE_RATE_MIN, ProtoConfig.EXCHANGE_RATE_MAX, 0.1, ProtoConfig.DEFAULT_EXCHANGE_RATE, "%.1f/s")
 	_exchange_slider = exchange_col[0]
 	_exchange_value = exchange_col[1]
 	_exchange_slider.tooltip_text = "接触单元之间按能量占比差流动的速率"
 	_exchange_slider.value_changed.connect(_on_exchange_changed)
 
-	var metabolism_col := _make_param_column(row, "代谢倍率", ProtoConfig.METABOLISM_SCALE_MIN, ProtoConfig.METABOLISM_SCALE_MAX, 0.05, ProtoConfig.DEFAULT_METABOLISM_SCALE, "%.2f×")
+	var metabolism_col := _make_param_column(grid, "代谢倍率", ProtoConfig.METABOLISM_SCALE_MIN, ProtoConfig.METABOLISM_SCALE_MAX, 0.05, ProtoConfig.DEFAULT_METABOLISM_SCALE, "%.2f×")
 	_metabolism_slider = metabolism_col[0]
 	_metabolism_value = metabolism_col[1]
 	_metabolism_slider.tooltip_text = "统一缩放吸光、代谢与泄漏速率"
 	_metabolism_slider.value_changed.connect(_on_metabolism_changed)
 
-	var row2 := HBoxContainer.new()
-	row2.add_theme_constant_override("separation", 18)
-	rows.add_child(row2)
-
-	var regrow_col := _make_param_column(row2, "养分再生", ProtoConfig.NUTRIENT_REGROW_MIN, ProtoConfig.NUTRIENT_REGROW_MAX, 0.01, ProtoConfig.NUTRIENT_REGROW_DEFAULT, "%.2f/s")
+	var regrow_col := _make_param_column(grid, "养分再生", ProtoConfig.NUTRIENT_REGROW_MIN, ProtoConfig.NUTRIENT_REGROW_MAX, 0.01, ProtoConfig.NUTRIENT_REGROW_DEFAULT, "%.2f/s")
 	_nutrient_regrow_slider = regrow_col[0]
 	_nutrient_regrow_value = regrow_col[1]
 	_nutrient_regrow_slider.tooltip_text = "光照驱动下养分向满值的逻辑斯蒂再生速率"
 	_nutrient_regrow_slider.value_changed.connect(_on_nutrient_regrow_changed)
 
-	var use_col := _make_param_column(row2, "耗养倍率", ProtoConfig.NUTRIENT_USE_MIN, ProtoConfig.NUTRIENT_USE_MAX, 0.05, ProtoConfig.NUTRIENT_USE_DEFAULT, "%.2f×")
+	var use_col := _make_param_column(grid, "耗养倍率", ProtoConfig.NUTRIENT_USE_MIN, ProtoConfig.NUTRIENT_USE_MAX, 0.05, ProtoConfig.NUTRIENT_USE_DEFAULT, "%.2f×")
 	_nutrient_use_slider = use_col[0]
 	_nutrient_use_value = use_col[1]
 	_nutrient_use_slider.tooltip_text = "缩放吸光造成的养分消耗，不影响吸光本身"
@@ -369,7 +383,7 @@ func _build_evolution_panel() -> PanelContainer:
 	return panel
 
 
-func _make_param_column(parent: HBoxContainer, title: String, min_value: float, max_value: float, step: float, value: float, fmt: String) -> Array:
+func _make_param_column(parent: Container, title: String, min_value: float, max_value: float, step: float, value: float, fmt: String) -> Array:
 	var box := VBoxContainer.new()
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_theme_constant_override("separation", 4)
@@ -387,7 +401,8 @@ func _make_param_column(parent: HBoxContainer, title: String, min_value: float, 
 	slider.max_value = max_value
 	slider.step = step
 	slider.value = value
-	slider.custom_minimum_size = Vector2(140, 22)
+	slider.custom_minimum_size = Vector2(120, 22)
+	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	slider.focus_mode = Control.FOCUS_NONE
 	slider.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -440,12 +455,14 @@ func _build_goal_bar() -> PanelContainer:
 	return panel
 
 
-func _build_legend_row() -> HBoxContainer:
-	var row := HBoxContainer.new()
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 22)
+func _build_legend_row() -> HFlowContainer:
+	var row := HFlowContainer.new()
+	_legend_row = row
+	row.alignment = FlowContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("h_separation", 14)
+	row.add_theme_constant_override("v_separation", 2)
 
-	var shape := _make_caption("形态  球粒 · 圆   杆体 · 胶囊   片体 · 方形")
+	var shape := _make_caption("形态  球粒 · 圆   杆体 · 胶囊   片体 · 方形   孢子 · 菱形   晶粒 · 六边形")
 	shape.add_theme_font_size_override("font_size", 13)
 	row.add_child(shape)
 
@@ -865,6 +882,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_select_kind(ProtoConfig.Kind.ROD)
 		KEY_3, KEY_KP_3:
 			_select_kind(ProtoConfig.Kind.PLATE)
+		KEY_4, KEY_KP_4:
+			_select_kind(ProtoConfig.Kind.SPORE)
+		KEY_5, KEY_KP_5:
+			_select_kind(ProtoConfig.Kind.CRYSTAL)
 		KEY_Q:
 			_select_tool(ProtoConfig.Tool.FERTILIZE)
 		KEY_E:

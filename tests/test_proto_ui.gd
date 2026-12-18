@@ -68,6 +68,7 @@ func _run() -> void:
 
 	await _test_initial_state(main)
 	await _test_layout(main)
+	await _test_v04_kinds_and_dock(main)
 	_test_controls(main)
 	_test_playback_and_keys(main)
 	_test_painting(main)
@@ -108,8 +109,11 @@ func _test_initial_state(main) -> void:
 	_check(main._goal_mode_option.get_item_text(2) == "演化挑战", "goal mode option includes Evolution Challenge")
 	_check(main._world.goal_mode == ProtoConfig.GoalMode.PETRI_DISH, "world goal mode defaults to Petri Dish")
 	_check(main._nutrient_label.text == "养分  100%", "nutrient stat label starts at 100 percent")
-	_check(main._kind_buttons.size() == 3, "three kind buttons")
-	_check(main._kind_buttons[0].button_pressed and not main._kind_buttons[1].button_pressed and not main._kind_buttons[2].button_pressed, "mote kind button is selected")
+	_check(main._kind_buttons.size() == 5, "five kind buttons")
+	var only_mote: bool = main._kind_buttons[0].button_pressed
+	for i in range(1, 5):
+		only_mote = only_mote and not main._kind_buttons[i].button_pressed
+	_check(only_mote, "only the mote kind button is selected")
 	_check(main._speed == 60 and _near(main._speed_slider.value, 60.0), "default speed is 60 steps/s")
 	_check(main._speed_value.text == "60 步/秒", "speed label")
 	_check(main._wrap_button.button_pressed == false and main._world.wrap == false, "wrap off at start")
@@ -156,13 +160,21 @@ func _test_layout(main) -> void:
 	_check(_near(rect.size.x / rect.size.y, 1.6, 0.02), "aspect kept at minimum window size")
 	_check(view.size.y >= 260.0 - 0.5, "board keeps minimum height at 1080x700")
 
-	# Opening the parameter panel must not overlap or push the board off-screen.
+	# Opening the parameter panel docks it to the right of the dish: the board
+	# loses width but keeps its height, and the two never overlap.
+	var old_width: float = view.size.x
 	var old_height: float = view.size.y
 	main._params_button.button_pressed = true
 	for i in 4:
 		await process_frame
 	_check(main._params_panel.visible, "parameter panel becomes visible")
-	_check(view.size.y < old_height - 10.0, "parameter panel takes vertical space from the board")
+	_check(view.size.x < old_width - 10.0, "parameter panel takes horizontal space from the board")
+	_check(view.size.y >= old_height - 1.0, "parameter panel does not shrink the board height")
+	var view_rect: Rect2 = view.get_global_rect()
+	var panel_rect: Rect2 = main._params_panel.get_global_rect()
+	_check(panel_rect.position.x >= view_rect.end.x - 0.5, "parameter panel docks to the right of the board")
+	_check(not panel_rect.intersects(view_rect), "parameter panel does not overlap the board")
+	_check(panel_rect.position.y >= view_rect.position.y - 0.5 and panel_rect.end.y <= view_rect.end.y + 0.5, "parameter panel shares the canvas row with the board")
 	rect = view.world_rect()
 	_check(_inside(rect, Rect2(Vector2.ZERO, view.size)), "world rect fits with parameter panel open")
 	_check(_near(rect.size.x / rect.size.y, 1.6, 0.02), "aspect kept with parameter panel open")
@@ -172,13 +184,62 @@ func _test_layout(main) -> void:
 	for i in 4:
 		await process_frame
 	_check(not main._params_panel.visible, "parameter panel hides again")
-	_check(view.size.y >= old_height - 1.0, "board regains space after closing panel")
+	_check(view.size.x >= old_width - 1.0, "board regains width after closing panel")
 	root.size = Vector2i(1280, 800)
 	for i in 4:
 		await process_frame
 	rect = view.world_rect()
 	_check(_inside(rect, Rect2(Vector2.ZERO, view.size)), "world rect fits after restoring window")
 	_check(view.size.y >= 260.0 - 0.5, "board has usable height after restoring the window")
+
+
+func _test_v04_kinds_and_dock(main) -> void:
+	var view = main._view
+	# The legend names the two new shapes.
+	var legend_text := ""
+	for child in main._legend_row.get_children():
+		if child is Label:
+			legend_text += child.text + " "
+	_check(legend_text.contains("孢子") and legend_text.contains("晶粒"), "legend lists spore and crystal shapes")
+	for i in ProtoConfig.KIND_COUNT:
+		_check(main._kind_buttons[i].text == ProtoConfig.KIND_NAMES[i], "kind button %d shows its name" % i)
+		_check(main._kind_buttons[i].tooltip_text.contains("快捷键"), "kind button %d mentions its shortcut" % i)
+
+	# Painting with each new kind seeds a unit of that kind.
+	main._clear()
+	for kind in [ProtoConfig.Kind.SPORE, ProtoConfig.Kind.CRYSTAL]:
+		main._select_kind(kind)
+		_check(main._brush_kind == kind and view.brush_kind == kind, "kind %d is selected in the view" % kind)
+		main._clear()
+		var rect: Rect2 = view.world_rect()
+		_click(main, rect.get_center())
+		_check(main._world.unit_count() == 1 and main._world.units[0].kind == kind, "painting seeds a unit of kind %d" % kind)
+	main._clear()
+	main._select_kind(ProtoConfig.Kind.MOTE)
+
+	# At the minimum window size the open parameter panel docks to the right
+	# of the dish, inside the scene bounds, without overlapping the dish.
+	root.size = Vector2i(1080, 700)
+	for i in 4:
+		await process_frame
+	var width_before: float = view.size.x
+	main._params_button.button_pressed = true
+	for i in 4:
+		await process_frame
+	var view_rect: Rect2 = view.get_global_rect()
+	var panel_rect: Rect2 = main._params_panel.get_global_rect()
+	_check(main._params_panel.visible, "v04 params panel opens")
+	_check(panel_rect.position.x >= view_rect.end.x - 0.5, "v04 params panel sits right of the view at 1080x700")
+	_check(not panel_rect.intersects(view_rect), "v04 params panel does not overlap the view at 1080x700")
+	_check(panel_rect.position.y >= view_rect.position.y - 0.5 and panel_rect.end.y <= view_rect.end.y + 0.5, "v04 params panel shares the canvas row at 1080x700")
+	_check(panel_rect.end.x <= main.size.x + 0.5 and panel_rect.end.y <= main.size.y + 0.5, "v04 params panel stays inside the scene at 1080x700")
+	_check(view.size.x < width_before - 10.0 and view.size.x >= 480.0 - 0.5 and view.size.y >= 260.0 - 0.5, "v04 board keeps usable size beside the side panel at 1080x700")
+	_check(view.size.x > main._params_panel.size.x, "v04 board is wider than the side panel at 1080x700")
+	main._params_button.button_pressed = false
+	root.size = Vector2i(1280, 800)
+	for i in 4:
+		await process_frame
+	_check(not main._params_panel.visible, "v04 params panel closes")
 
 
 func _test_controls(main) -> void:
@@ -192,6 +253,10 @@ func _test_controls(main) -> void:
 	_check(main._brush_kind == ProtoConfig.Kind.MOTE and main._kind_buttons[0].button_pressed, "key 1 selects mote")
 	main._unhandled_key_input(_key(KEY_KP_2))
 	_check(main._brush_kind == ProtoConfig.Kind.ROD, "keypad 2 selects rod")
+	main._unhandled_key_input(_key(KEY_4))
+	_check(main._brush_kind == ProtoConfig.Kind.SPORE and main._kind_buttons[3].button_pressed, "key 4 selects spore")
+	main._unhandled_key_input(_key(KEY_5))
+	_check(main._brush_kind == ProtoConfig.Kind.CRYSTAL and main._kind_buttons[4].button_pressed, "key 5 selects crystal")
 	main._select_kind(ProtoConfig.Kind.MOTE)
 
 	# Speed slider.
@@ -673,6 +738,10 @@ func _test_v02_layout(main) -> void:
 		_check(_all_controls_fit(main._toolbar_panel, toolbar_rect, "toolbar@%dx%d" % [win_size.x, win_size.y]) == 0, "all toolbar controls stay inside the toolbar at %dx%d" % [win_size.x, win_size.y])
 		var panel_rect: Rect2 = main._params_panel.get_global_rect()
 		_check(_all_controls_fit(main._params_panel, panel_rect, "params@%dx%d" % [win_size.x, win_size.y]) == 0, "all parameter controls stay inside the panel at %dx%d" % [win_size.x, win_size.y])
+		var view_global: Rect2 = view.get_global_rect()
+		_check(panel_rect.position.x >= view_global.end.x - 0.5, "parameter panel sits right of the view at %dx%d" % [win_size.x, win_size.y])
+		_check(not panel_rect.intersects(view_global), "parameter panel does not overlap the view at %dx%d" % [win_size.x, win_size.y])
+		_check(panel_rect.end.x <= main.size.x + 0.5 and panel_rect.position.y >= -0.5 and panel_rect.end.y <= main.size.y + 0.5, "parameter panel stays inside the window at %dx%d" % [win_size.x, win_size.y])
 		_check(main._goal_mode_option.visible and main._goal_mode_option.get_global_rect().size.x > 20.0, "goal mode selector is visible at %dx%d" % [win_size.x, win_size.y])
 		var rect: Rect2 = view.world_rect()
 		_check(_inside(rect, Rect2(Vector2.ZERO, view.size)), "world rect fits with all controls open at %dx%d" % [win_size.x, win_size.y])
@@ -968,6 +1037,11 @@ func _test_v03_layout(main) -> void:
 		_check(_all_controls_fit(main._toolbar_panel, toolbar_rect, "toolbar-v03@%dx%d" % [win_size.x, win_size.y]) == 0, "all toolbar controls stay inside the toolbar at %dx%d" % [win_size.x, win_size.y])
 		var evo_rect: Rect2 = main._evolution_panel.get_global_rect()
 		_check(_all_controls_fit(main._evolution_panel, evo_rect, "evolution@%dx%d" % [win_size.x, win_size.y]) == 0, "all evolution controls stay inside the panel at %dx%d" % [win_size.x, win_size.y])
+		var panel_rect: Rect2 = main._params_panel.get_global_rect()
+		var view_global: Rect2 = view.get_global_rect()
+		_check(panel_rect.position.x >= view_global.end.x - 0.5, "parameter panel sits right of the view at %dx%d with both panels" % [win_size.x, win_size.y])
+		_check(not panel_rect.intersects(view_global), "parameter panel does not overlap the view at %dx%d with both panels" % [win_size.x, win_size.y])
+		_check(panel_rect.end.x <= main.size.x + 0.5 and panel_rect.end.y <= main.size.y + 0.5, "parameter panel stays inside the window at %dx%d with both panels" % [win_size.x, win_size.y])
 		_check(evo_rect.position.x >= -0.5 and evo_rect.end.x <= main.size.x + 0.5, "evolution panel fits the logical viewport width at %dx%d" % [win_size.x, win_size.y])
 		_check(main._evolution_button.visible and main._goal_mode_option.visible, "evolution button and goal selector stay visible at %dx%d" % [win_size.x, win_size.y])
 		var rect: Rect2 = view.world_rect()

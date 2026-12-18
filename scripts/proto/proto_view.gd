@@ -98,7 +98,12 @@ func _update_layout() -> void:
 	var fit := minf(size.x / world.width, size.y / world.height)
 	_scale = maxf(0.05, fit)
 	var body := Vector2(world.width, world.height) * _scale
-	_origin = ((size - body) * 0.5).floor()
+	# Guard against a tiny negative slack rounding down to -1 and pushing the
+	# dish one pixel past the top-left edge when it fits the view exactly.
+	_origin = Vector2(
+		maxf(0.0, floorf((size.x - body.x) * 0.5 + 0.0001)),
+		maxf(0.0, floorf((size.y - body.y) * 0.5 + 0.0001))
+	)
 
 
 func _draw() -> void:
@@ -152,6 +157,14 @@ func _draw() -> void:
 					draw_line(p - dir * 6.0 * _scale, p + dir * 6.0 * _scale, Color(core.r, core.g, core.b, 0.75), maxf(1.0, 2.4 * _scale), true)
 				ProtoConfig.Kind.PLATE:
 					draw_rect(Rect2(p - Vector2(4.5, 4.5) * _scale, Vector2(9.0, 9.0) * _scale), Color(core.r, core.g, core.b, 0.55))
+				ProtoConfig.Kind.SPORE:
+					var s_r := ProtoConfig.SPORE_DRAW_RADIUS * 0.5 * _scale
+					draw_colored_polygon(PackedVector2Array([
+						p + Vector2(0.0, -s_r), p + Vector2(s_r, 0.0),
+						p + Vector2(0.0, s_r), p + Vector2(-s_r, 0.0),
+					]), Color(core.r, core.g, core.b, 0.8))
+				ProtoConfig.Kind.CRYSTAL:
+					draw_colored_polygon(_shape_points(p, ProtoConfig.CRYSTAL_DRAW_RADIUS * 0.5 * _scale, 6, PI / 6.0), Color(core.r, core.g, core.b, 0.5))
 
 	# Brush preview at the pointer, matching the active tool.
 	if _hover_valid and rect.has_point(world_to_screen(_hover_world)):
@@ -202,6 +215,22 @@ func _draw_shape(center: Vector2, kind: int, heading: float, color: Color, alpha
 		ProtoConfig.Kind.PLATE:
 			var half := ProtoConfig.PLATE_SIZE * 0.5 * _scale
 			draw_rect(Rect2(center - Vector2(half, half), Vector2(half * 2.0, half * 2.0)), col)
+		ProtoConfig.Kind.SPORE:
+			var r := ProtoConfig.SPORE_DRAW_RADIUS * _scale
+			draw_colored_polygon(PackedVector2Array([
+				center + Vector2(0.0, -r), center + Vector2(r, 0.0),
+				center + Vector2(0.0, r), center + Vector2(-r, 0.0),
+			]), col)
+		ProtoConfig.Kind.CRYSTAL:
+			draw_colored_polygon(_shape_points(center, ProtoConfig.CRYSTAL_DRAW_RADIUS * _scale, 6, PI / 6.0), col)
+
+
+func _shape_points(center: Vector2, radius: float, sides: int, rotation: float) -> PackedVector2Array:
+	var points := PackedVector2Array()
+	for i in sides:
+		var angle := rotation + TAU * float(i) / float(sides)
+		points.append(center + Vector2(cos(angle), sin(angle)) * radius)
+	return points
 
 
 func _gui_input(event: InputEvent) -> void:

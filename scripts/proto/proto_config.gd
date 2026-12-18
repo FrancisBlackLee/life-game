@@ -40,18 +40,40 @@ const HEADING_TURN_RATE := 8.0
 const HEADING_MIN_SPEED := 5.0
 
 # --- Kinds -----------------------------------------------------------------
-enum Kind { MOTE, ROD, PLATE }
-const KIND_COUNT := 3
-const KIND_NAMES := ["球粒", "杆体", "片体"]
+enum Kind { MOTE, ROD, PLATE, SPORE, CRYSTAL }
+const KIND_COUNT := 5
+const KIND_NAMES := ["球粒", "杆体", "片体", "孢子", "晶粒"]
 ## Physical collision radius (also used for seeding bounds).
-const KIND_RADIUS := [7.0, 11.0, 10.0]
-const KIND_MASS := [1.0, 1.8, 3.0]
-const KIND_CAPACITY := [60.0, 90.0, 120.0]
+const KIND_RADIUS := [7.0, 11.0, 10.0, 6.0, 13.0]
+const KIND_MASS := [1.0, 1.8, 3.0, 0.6, 4.0]
+const KIND_CAPACITY := [60.0, 90.0, 120.0, 45.0, 150.0]
 ## Visual sizes for the renderer.
 const MOTE_DRAW_RADIUS := 7.0
 const ROD_LENGTH := 24.0
 const ROD_THICKNESS := 8.0
 const PLATE_SIZE := 18.0
+const SPORE_DRAW_RADIUS := 6.0
+const CRYSTAL_DRAW_RADIUS := 13.0
+
+# --- Kind traits -----------------------------------------------------------
+## Per-kind multipliers, indexed by Kind. They make each base kind behave
+## differently and interact with the light/nutrient environment differently.
+## MOTE is the neutral baseline (all 1.0); the values for the others are
+## deliberate specialisations:
+##   ROD     light harvester: strong absorption, spends little nutrient
+##   PLATE   nutrient-tolerant tank: slow, efficient, recycles a lot on death
+##   SPORE   fast opportunist: high speed/absorption, short-lived, breeds fast
+##   CRYSTAL slow recycler: low metabolism/uptake, long-lived, enriches soil
+const KIND_SPEED_SCALE := [1.0, 1.0, 0.65, 1.35, 0.45]
+const KIND_METABOLISM_SCALE := [1.0, 1.05, 0.8, 1.25, 0.7]
+const KIND_ABSORB_SCALE := [1.0, 1.15, 0.9, 1.2, 0.75]
+const KIND_NUTRIENT_USE_SCALE := [1.0, 0.9, 1.25, 1.1, 0.75]
+## Absorption scales with nutrient^exponent: >1 needs richer cells,
+## <1 tolerates poor cells better.
+const KIND_NUTRIENT_EXPONENT := [1.0, 1.15, 0.8, 1.2, 0.8]
+const KIND_DEATH_RETURN_SCALE := [1.0, 0.85, 1.3, 0.8, 1.5]
+const KIND_LIFESPAN_SCALE := [1.0, 0.95, 1.25, 0.7, 1.5]
+const KIND_DIVISION_COOLDOWN_SCALE := [1.0, 1.0, 1.3, 0.65, 1.5]
 
 # --- States ----------------------------------------------------------------
 enum State { REST, ACTIVE, CHARGED, SPENT }
@@ -82,10 +104,26 @@ const LEAK_REST := 0.01
 # --- Force matrix ----------------------------------------------------------
 ## Row = acting kind, column = receiving kind. Positive = attraction,
 ## negative = repulsion. Asymmetric on purpose (chasing / avoiding).
+## Pair examples:
+##   MOTE/ROD/SPORE mutually attract; SPORE chases PLATE while PLATE flees it;
+##   PLATE and CRYSTAL attract each other; CRYSTAL repels MOTE and SPORE.
 const FORCE_MATRIX := [
-	[0.5, 0.8, 0.7], # Mote acts on: Mote, Rod, Plate
-	[0.4, 0.5, 0.6], # Rod
-	[-0.3, 0.3, -0.2], # Plate
+	[0.5, 0.8, 0.7, 0.35, -0.2], # MOTE
+	[0.4, 0.5, 0.6, 0.85, 0.2], # ROD
+	[-0.3, 0.3, -0.2, 0.5, 0.6], # PLATE
+	[0.9, 0.65, -0.4, 0.25, -0.3], # SPORE
+	[-0.15, -0.15, 0.55, -0.25, 0.15], # CRYSTAL
+]
+
+# --- Contact exchange matrix ----------------------------------------------
+## Multiplier on the contact energy flow between two touching kinds.
+## Symmetric: 1.0 is the default sharing rate, >1 shares faster, <1 slower.
+const EXCHANGE_MATRIX := [
+	[1.0, 1.0, 1.0, 0.8, 0.5],
+	[1.0, 1.0, 1.0, 1.3, 0.6],
+	[1.0, 1.0, 1.0, 0.35, 1.25],
+	[0.8, 1.3, 0.35, 1.0, 0.4],
+	[0.5, 0.6, 1.25, 0.4, 1.0],
 ]
 
 # --- Seeding / brush -------------------------------------------------------

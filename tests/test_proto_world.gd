@@ -51,6 +51,16 @@ func _run() -> void:
 	_test_senescence_and_death()
 	_test_evolution_goal_and_stats()
 	_test_v03_determinism()
+	_test_v04_kind_tables()
+	_test_v04_spawn_traits()
+	_test_v04_kind_speed_caps()
+	_test_v04_nutrient_kind_scaling()
+	_test_v04_kind_consumption()
+	_test_v04_kind_charged_leak()
+	_test_v04_lifespan_and_cooldown()
+	_test_v04_force_matrix()
+	_test_v04_exchange_matrix()
+	_test_v04_death_return_scale()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -179,10 +189,10 @@ func _test_wrap_and_soft_wall() -> void:
 	s.step()
 	_check(_near(wall.pos.x, 1273.0), "soft wall clamps position to width - radius")
 	_check(_near(wall.vel.x, -100.0 * damp * 0.5, 0.001), "soft wall reflects with half speed")
-	var corner = s.spawn_unit(ProtoConfig.Kind.PLATE, Vector2(10, 10), 0.5)
+	var corner = s.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(5, 5), 0.5)
 	corner.vel = Vector2(-80, -80)
 	s.step()
-	_check(_near(corner.pos.x, 10.0) and _near(corner.pos.y, 10.0), "soft wall clamps top-left corner")
+	_check(_near(corner.pos.x, 7.0) and _near(corner.pos.y, 7.0), "soft wall clamps top-left corner")
 	_check(_near(corner.vel.x, 80.0 * damp * 0.5, 0.001) and _near(corner.vel.y, 80.0 * damp * 0.5, 0.001), "both wall components reflect")
 	# Moving away from a wall is not reflected.
 	var away = s.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(1273, 600), 0.5)
@@ -378,7 +388,7 @@ func _test_energy_rates_and_states() -> void:
 	# ACTIVE high ratio (>= 0.6): (0.24 - 0.04) * cap per second.
 	var act_hi = w.spawn_unit(ProtoConfig.Kind.ROD, Vector2(200, 100), 0.65, ProtoConfig.State.ACTIVE)
 	w.step()
-	_check(_near(act_hi.energy, 58.80, 0.0001), "ACTIVE high absorbs 24% and spends 4%")
+	_check(_near(act_hi.energy, 58.851, 0.0001), "ACTIVE high absorbs 24% * 1.15 and spends 4% * 1.05 on a rod")
 	_check(act_hi.state == ProtoConfig.State.ACTIVE, "ACTIVE high stays ACTIVE below 0.8")
 
 	# ACTIVE low ratio (< 0.6): (0.04 - 0.04) * cap per second.
@@ -390,7 +400,7 @@ func _test_energy_rates_and_states() -> void:
 	# CHARGED: leaks 3% * metabolism per second.
 	var charged = w.spawn_unit(ProtoConfig.Kind.PLATE, Vector2(400, 100), 0.75, ProtoConfig.State.CHARGED)
 	w.step()
-	_check(_near(charged.energy, 89.94, 0.0001), "CHARGED leaks 3% per second")
+	_check(_near(charged.energy, 89.952, 0.0001), "CHARGED leaks 3% * 0.8 per second on a plate")
 	_check(charged.state == ProtoConfig.State.CHARGED, "CHARGED stays CHARGED above 0.5")
 
 	# SPENT does not absorb light.
@@ -647,7 +657,7 @@ func _test_seed_random() -> void:
 	_check(w.time == 0.0 and w.step_count == 0, "seed resets time")
 	_check(w.goal_state == ProtoConfig.Goal.IN_PROGRESS, "seed resets goal")
 	_check(w.goal_timer == 0.0 and w.dormant_timer == 0.0, "seed resets goal timers")
-	var seen: Array = [false, false, false]
+	var seen: Array = [false, false, false, false, false]
 	var all_ok: bool = true
 	for u in w.units:
 		seen[u.kind] = true
@@ -661,7 +671,7 @@ func _test_seed_random() -> void:
 		if u.pos.y < u.radius - 1e-3 or u.pos.y > w.height - u.radius + 1e-3:
 			all_ok = false
 	_check(all_ok, "seeded units are REST with 0.2..0.45 energy inside the world")
-	_check(seen[0] and seen[1] and seen[2], "seeded population contains all three kinds")
+	_check(seen[0] and seen[1] and seen[2] and seen[3] and seen[4], "seeded population contains all five kinds")
 	_check(w.state_counts[ProtoConfig.State.REST] == ProtoConfig.MAX_UNITS, "all seeded units counted as REST")
 	_check(w.active_count == 0, "no seeded unit starts active")
 	_check(w.units[0].id == 1 and w.units[1].id == 2, "ids restart after seeding")
@@ -840,7 +850,7 @@ func _test_nutrient_modulates_absorption() -> void:
 	w4.set_nutrient_at(ah_pos, 0.5)
 	var ah = w4.spawn_unit(ProtoConfig.Kind.ROD, ah_pos, 0.65, ProtoConfig.State.ACTIVE)
 	w4.step()
-	_check(_near(ah.energy, 58.62, 0.0001), "ACTIVE high at q=0.5 absorbs half (got %.4f)" % ah.energy)
+	_check(_near(ah.energy, 58.6235588, 0.0001), "rod ACTIVE high at q=0.5 uses nutrient^1.15 (got %.4f)" % ah.energy)
 	var al_pos := Vector2(300, 100)
 	w4.set_nutrient_at(al_pos, 0.5)
 	var al = w4.spawn_unit(ProtoConfig.Kind.MOTE, al_pos, 0.3, ProtoConfig.State.ACTIVE)
@@ -856,7 +866,7 @@ func _test_nutrient_modulates_absorption() -> void:
 	var sp = w5.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 100), 0.5, ProtoConfig.State.SPENT)
 	w5.set_nutrient_at(Vector2(300, 100), 0.0)
 	w5.step()
-	_check(_near(ch.energy, 89.94, 0.0001), "CHARGED leakage ignores nutrient")
+	_check(_near(ch.energy, 89.952, 0.0001), "CHARGED leakage ignores nutrient")
 	_check(_near(sp.energy, 30.0, 0.0001), "SPENT is unaffected by nutrient")
 
 	# Metabolism scale still multiplies the nutrient-limited uptake.
@@ -913,8 +923,8 @@ func _test_nutrient_consumption() -> void:
 	var p4 := Vector2(420, 420)
 	w4.spawn_unit(ProtoConfig.Kind.ROD, p4, 0.65, ProtoConfig.State.ACTIVE)
 	w4.step()
-	var active_high_cost: float = (ProtoConfig.ABSORB_ACTIVE_HIGH * 90.0 / 60.0) / ProtoConfig.NUTRIENT_ENERGY_PER_CELL
-	_check(_near(w4.nutrient_at(p4), 1.0 - active_high_cost, 0.00005), "ACTIVE high consumes absorbed light energy / NUTRIENT_ENERGY_PER_CELL per step (got %.6f)" % w4.nutrient_at(p4))
+	var active_high_cost: float = (ProtoConfig.ABSORB_ACTIVE_HIGH * ProtoConfig.KIND_ABSORB_SCALE[ProtoConfig.Kind.ROD] * 90.0 / 60.0) / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.KIND_NUTRIENT_USE_SCALE[ProtoConfig.Kind.ROD]
+	_check(_near(w4.nutrient_at(p4), 1.0 - active_high_cost, 0.00005), "rod ACTIVE high consumes absorbed light energy / NUTRIENT_ENERGY_PER_CELL * 0.9 per step (got %.6f)" % w4.nutrient_at(p4))
 	var w5 := _nutrient_world()
 	var p5 := Vector2(420, 420)
 	w5.spawn_unit(ProtoConfig.Kind.MOTE, p5, 0.3, ProtoConfig.State.ACTIVE)
@@ -1212,7 +1222,7 @@ func _test_stress_bounds() -> void:
 				ok = false
 			if not (is_finite(u.pos.x) and is_finite(u.pos.y) and is_finite(u.vel.x) and is_finite(u.vel.y)):
 				ok = false
-			if u.vel.length() > ProtoConfig.MAX_SPEED * u.genes[ProtoConfig.Gene.MOTILITY] + 0.01:
+			if u.vel.length() > ProtoConfig.MAX_SPEED * u.genes[ProtoConfig.Gene.MOTILITY] * u.speed_scale + 0.01:
 				ok = false
 		var total: int = 0
 		for c in w.state_counts:
@@ -1613,6 +1623,185 @@ func _test_evolution_goal_and_stats() -> void:
 	var meta: Array = snap[1]
 	_check(meta[5] == snap_w.births and meta[6] == snap_w.deaths and meta[7] == snap_w.fusions, "snapshot stores birth, death and fusion counters")
 	_check(meta[8] == snap_w.max_generation and meta[9] == snap_w.living_lineages and meta[10] == snap_w.evolved_count, "snapshot stores generation, lineage and evolved statistics")
+
+
+func _test_v04_kind_tables() -> void:
+	_check(ProtoConfig.KIND_COUNT == 5 and ProtoConfig.KIND_NAMES.size() == 5, "five kinds are named")
+	var tables: Array = [
+		ProtoConfig.KIND_RADIUS, ProtoConfig.KIND_MASS, ProtoConfig.KIND_CAPACITY,
+		ProtoConfig.KIND_SPEED_SCALE, ProtoConfig.KIND_METABOLISM_SCALE,
+		ProtoConfig.KIND_ABSORB_SCALE, ProtoConfig.KIND_NUTRIENT_USE_SCALE,
+		ProtoConfig.KIND_NUTRIENT_EXPONENT, ProtoConfig.KIND_DEATH_RETURN_SCALE,
+		ProtoConfig.KIND_LIFESPAN_SCALE, ProtoConfig.KIND_DIVISION_COOLDOWN_SCALE,
+	]
+	for table in tables:
+		var ok: bool = table.size() == ProtoConfig.KIND_COUNT
+		for v in table:
+			ok = ok and is_finite(float(v)) and float(v) > 0.0
+		_check(ok, "kind table has five positive finite entries")
+	_check(ProtoConfig.FORCE_MATRIX.size() == ProtoConfig.KIND_COUNT and ProtoConfig.EXCHANGE_MATRIX.size() == ProtoConfig.KIND_COUNT, "matrices have one row per kind")
+	var dims_ok := true
+	var finite_ok := true
+	var symmetric := true
+	for a in ProtoConfig.KIND_COUNT:
+		if ProtoConfig.FORCE_MATRIX[a].size() != ProtoConfig.KIND_COUNT or ProtoConfig.EXCHANGE_MATRIX[a].size() != ProtoConfig.KIND_COUNT:
+			dims_ok = false
+			continue
+		for b in ProtoConfig.KIND_COUNT:
+			if not is_finite(ProtoConfig.FORCE_MATRIX[a][b]) or not is_finite(ProtoConfig.EXCHANGE_MATRIX[a][b]):
+				finite_ok = false
+			if not _near(ProtoConfig.EXCHANGE_MATRIX[a][b], ProtoConfig.EXCHANGE_MATRIX[b][a]):
+				symmetric = false
+	_check(dims_ok, "force and exchange matrices are 5x5")
+	_check(finite_ok, "matrix coefficients are finite")
+	_check(symmetric, "exchange matrix is symmetric")
+	_check(ProtoConfig.FORCE_MATRIX[ProtoConfig.Kind.SPORE][ProtoConfig.Kind.PLATE] < 0.0 and ProtoConfig.FORCE_MATRIX[ProtoConfig.Kind.PLATE][ProtoConfig.Kind.SPORE] > 0.0, "spore-plate force is asymmetric: spore chases, plate flees")
+	_check(ProtoConfig.FORCE_MATRIX[ProtoConfig.Kind.MOTE][ProtoConfig.Kind.CRYSTAL] < 0.0 and ProtoConfig.FORCE_MATRIX[ProtoConfig.Kind.CRYSTAL][ProtoConfig.Kind.MOTE] < 0.0, "crystal and mote repel each other")
+	_check(ProtoConfig.FORCE_MATRIX[ProtoConfig.Kind.PLATE][ProtoConfig.Kind.CRYSTAL] > 0.0 and ProtoConfig.FORCE_MATRIX[ProtoConfig.Kind.CRYSTAL][ProtoConfig.Kind.PLATE] > 0.0, "plate and crystal attract each other")
+	_check(ProtoConfig.EXCHANGE_MATRIX[ProtoConfig.Kind.ROD][ProtoConfig.Kind.SPORE] > 1.0 and ProtoConfig.EXCHANGE_MATRIX[ProtoConfig.Kind.PLATE][ProtoConfig.Kind.SPORE] < 1.0, "exchange matrix captures strong and weak sharing pairs")
+
+
+func _test_v04_spawn_traits() -> void:
+	var w: ProtoWorld = _quiet_world()
+	var props_ok := true
+	var traits_ok := true
+	var energy_ok := true
+	var count_before: int = w.unit_count()
+	for k in ProtoConfig.KIND_COUNT:
+		var u = w.spawn_unit(k, Vector2(200.0 + 150.0 * k, 300.0), 0.5)
+		if u == null:
+			props_ok = false
+			continue
+		props_ok = props_ok and u.kind == k and _near(u.radius, ProtoConfig.KIND_RADIUS[k]) and _near(u.mass, ProtoConfig.KIND_MASS[k]) and _near(u.capacity, ProtoConfig.KIND_CAPACITY[k])
+		traits_ok = traits_ok and _near(u.speed_scale, ProtoConfig.KIND_SPEED_SCALE[k]) and _near(u.kind_metabolism, ProtoConfig.KIND_METABOLISM_SCALE[k]) and _near(u.absorb_scale, ProtoConfig.KIND_ABSORB_SCALE[k]) and _near(u.nutrient_use_kind_scale, ProtoConfig.KIND_NUTRIENT_USE_SCALE[k]) and _near(u.nutrient_exponent, ProtoConfig.KIND_NUTRIENT_EXPONENT[k]) and _near(u.death_return_scale, ProtoConfig.KIND_DEATH_RETURN_SCALE[k]) and _near(u.lifespan_scale, ProtoConfig.KIND_LIFESPAN_SCALE[k]) and _near(u.division_scale, ProtoConfig.KIND_DIVISION_COOLDOWN_SCALE[k])
+		energy_ok = energy_ok and _near(u.energy, 0.5 * ProtoConfig.KIND_CAPACITY[k])
+	_check(w.unit_count() == count_before + ProtoConfig.KIND_COUNT, "each of the five kinds spawns")
+	_check(props_ok, "spawned units take radius, mass and capacity from their kind")
+	_check(traits_ok, "spawned units cache all kind trait scales")
+	_check(energy_ok, "spawn energy ratio uses the kind capacity")
+
+
+func _test_v04_kind_speed_caps() -> void:
+	for k in ProtoConfig.KIND_COUNT:
+		var w: ProtoWorld = _quiet_world()
+		var u = w.spawn_unit(k, Vector2(640, 400), 0.5)
+		u.vel = Vector2(1000, 0)
+		w.step()
+		var limit: float = ProtoConfig.MAX_SPEED * 1.0 * ProtoConfig.KIND_SPEED_SCALE[k]
+		_check(_near(u.vel.length(), limit, 0.01), "kind %d speed cap includes its speed scale" % k)
+
+
+func _test_v04_nutrient_kind_scaling() -> void:
+	for k in ProtoConfig.KIND_COUNT:
+		var capped_ok := true
+		for q in [0.5, 1.0]:
+			var w: ProtoWorld = _nutrient_world(0.0)
+			w.nutrient.fill(q)
+			var u = w.spawn_unit(k, Vector2(640, 400), 0.5, ProtoConfig.State.REST)
+			var cap: float = u.capacity
+			var q_eff: float = pow(q, ProtoConfig.KIND_NUTRIENT_EXPONENT[k])
+			var absorb: float = ProtoConfig.ABSORB_REST * q_eff * ProtoConfig.KIND_ABSORB_SCALE[k]
+			var mot_cost: float = (ProtoConfig.MOTILITY_COST_BASE + ProtoConfig.MOTILITY_COST_QUADRATIC) * ProtoConfig.KIND_METABOLISM_SCALE[k]
+			var expected: float = 0.5 * cap + (absorb - ProtoConfig.LEAK_REST * mot_cost) * cap * ProtoConfig.FIXED_DT
+			w.step()
+			capped_ok = capped_ok and _near(u.energy, expected, 0.0001)
+		_check(capped_ok, "kind %d REST absorption follows its exponent and absorb scale at q=0.5 and q=1" % k)
+
+
+func _test_v04_kind_consumption() -> void:
+	for k in ProtoConfig.KIND_COUNT:
+		var w: ProtoWorld = _nutrient_world(0.0)
+		w.nutrient.fill(1.0)
+		w.nutrient_use_scale = 1.0
+		var u = w.spawn_unit(k, Vector2(640, 400), 0.5, ProtoConfig.State.REST)
+		var cap: float = u.capacity
+		var absorb: float = ProtoConfig.ABSORB_REST * ProtoConfig.KIND_ABSORB_SCALE[k]
+		var expected_use: float = absorb * cap * ProtoConfig.FIXED_DT / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.KIND_NUTRIENT_USE_SCALE[k]
+		var cell: int = w.cell_index_at(Vector2(640, 400))
+		w.step()
+		_check(_near(w.nutrient[cell], 1.0 - expected_use, 0.0001), "kind %d nutrient consumption includes its use scale" % k)
+
+
+func _test_v04_kind_charged_leak() -> void:
+	for k in ProtoConfig.KIND_COUNT:
+		var w: ProtoWorld = _nutrient_world(0.0)
+		w.nutrient.fill(1.0)
+		var u = w.spawn_unit(k, Vector2(640, 400), 0.75, ProtoConfig.State.CHARGED)
+		var e0: float = u.energy
+		var cap: float = u.capacity
+		var mot_cost: float = (ProtoConfig.MOTILITY_COST_BASE + ProtoConfig.MOTILITY_COST_QUADRATIC) * ProtoConfig.KIND_METABOLISM_SCALE[k]
+		var expected: float = e0 - ProtoConfig.LEAK_CHARGED * mot_cost * cap * ProtoConfig.FIXED_DT
+		w.step()
+		_check(_near(u.energy, expected, 0.0001), "kind %d CHARGED leak follows its metabolism scale" % k)
+
+
+func _test_v04_lifespan_and_cooldown() -> void:
+	for k in ProtoConfig.KIND_COUNT:
+		var w: ProtoWorld = _quiet_world()
+		var u = w.spawn_unit(k, Vector2(300, 300), 0.5, ProtoConfig.State.REST, 0.0, _genes(1.0, 1.0, 1.2, 0.8))
+		var expected_life: float = ProtoConfig.BASE_LIFESPAN * 0.8 * ProtoConfig.KIND_LIFESPAN_SCALE[k]
+		var expected_cd: float = ProtoConfig.DIVISION_COOLDOWN / (0.5 + 0.5 * 1.2) * ProtoConfig.KIND_DIVISION_COOLDOWN_SCALE[k]
+		_check(_near(w._lifespan_of(u), expected_life, 0.0001), "kind %d lifespan includes its lifespan scale" % k)
+		_check(_near(w._division_cooldown_for(u), expected_cd, 0.0001), "kind %d division cooldown includes its cooldown scale" % k)
+
+
+func _v04_pair_velocities(actor_kind: int, receiver_kind: int) -> Array:
+	var w: ProtoWorld = _quiet_world()
+	w.force_strength = ProtoConfig.DEFAULT_FORCE_STRENGTH
+	var a = w.spawn_unit(actor_kind, Vector2(200, 400), 0.5)
+	var b = w.spawn_unit(receiver_kind, Vector2(260, 400), 0.5)
+	w.step()
+	return [a.vel, b.vel]
+
+
+func _test_v04_force_matrix() -> void:
+	var sp: Array = _v04_pair_velocities(ProtoConfig.Kind.SPORE, ProtoConfig.Kind.PLATE)
+	_check(sp[0].x > 0.0 and sp[1].x > 0.0, "spore chases plate while plate flees (spore on the left)")
+	var ps: Array = _v04_pair_velocities(ProtoConfig.Kind.PLATE, ProtoConfig.Kind.SPORE)
+	_check(ps[0].x < 0.0 and ps[1].x < 0.0, "spore chases plate while plate flees (plate on the left)")
+	var cm: Array = _v04_pair_velocities(ProtoConfig.Kind.CRYSTAL, ProtoConfig.Kind.MOTE)
+	_check(cm[0].x < 0.0 and cm[1].x > 0.0, "mote and crystal separate")
+	var pc: Array = _v04_pair_velocities(ProtoConfig.Kind.PLATE, ProtoConfig.Kind.CRYSTAL)
+	_check(pc[0].x > 0.0 and pc[1].x < 0.0, "plate and crystal approach each other")
+	var rs: Array = _v04_pair_velocities(ProtoConfig.Kind.ROD, ProtoConfig.Kind.SPORE)
+	_check(rs[0].x > 0.0 and rs[1].x < 0.0, "rod and spore attract each other")
+
+
+func _test_v04_exchange_matrix() -> void:
+	var pairs: Array = [[ProtoConfig.Kind.ROD, ProtoConfig.Kind.SPORE, 10.0], [ProtoConfig.Kind.PLATE, ProtoConfig.Kind.CRYSTAL, 15.0]]
+	for p in pairs:
+		var ak: int = p[0]
+		var bk: int = p[1]
+		var dist: float = p[2]
+		var w: ProtoWorld = _nutrient_world(0.0)
+		w.force_strength = 0.0
+		w.exchange_rate = ProtoConfig.DEFAULT_EXCHANGE_RATE
+		w.metabolism_scale = 0.0
+		var a = w.spawn_unit(ak, Vector2(600, 400), 0.8, ProtoConfig.State.REST)
+		var b = w.spawn_unit(bk, Vector2(600.0 + dist, 400), 0.2, ProtoConfig.State.REST)
+		var diff: float = 0.8 - 0.2
+		var flow: float = ProtoConfig.DEFAULT_EXCHANGE_RATE * diff * ProtoConfig.FIXED_DT * 0.5 * (a.capacity + b.capacity) * ProtoConfig.EXCHANGE_MATRIX[ak][bk]
+		var ea0: float = a.energy
+		var eb0: float = b.energy
+		w.step()
+		_check(_near(a.energy, ea0 - flow, 0.0001) and _near(b.energy, eb0 + flow, 0.0001), "exchange between kinds %d and %d follows the matrix factor" % [ak, bk])
+
+
+func _test_v04_death_return_scale() -> void:
+	for k in ProtoConfig.KIND_COUNT:
+		var w: ProtoWorld = _quiet_world()
+		w.metabolism_scale = 0.0
+		var q0: float = 0.1
+		var cell_target: int = w.cell_index_at(Vector2(600, 400))
+		w.nutrient.fill(0.0)
+		w.nutrient[cell_target] = q0
+		var u = w.spawn_unit(k, Vector2(600, 400), 0.5)
+		u.age = 1000.0
+		var energy0: float = u.energy
+		var expected_return: float = energy0 / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.DEATH_NUTRIENT_RETURN * ProtoConfig.KIND_DEATH_RETURN_SCALE[k]
+		w.step()
+		_check(w.unit_count() == 0, "kind %d old unit dies at its lifespan" % k)
+		_check(_near(w.nutrient[cell_target], q0 + expected_return, 0.0001), "kind %d death returns nutrient scaled by its return scale" % k)
 
 
 func _test_v03_determinism() -> void:

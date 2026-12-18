@@ -2,11 +2,13 @@ extends RefCounted
 ## Proto-Life simulation core.
 ##
 ## A continuous 2D petri dish of units that have a shape (kind), a state, an
-## energy store and a velocity. Units attract/repel each other through a
-## kind matrix, repel on contact, exchange energy on contact and cycle
-## through four states as their energy rises and falls under light,
-## metabolism and leakage. The core has no rendering dependency and never
-## uses randomness while stepping, so a seeded run is fully deterministic.
+## energy store and a velocity. Each kind has its own physical, energetic and
+## environmental traits, and kinds attract/repel each other through a kind
+## matrix. Units repel on contact, exchange energy on contact at a pair-specific
+## rate and cycle through four states as their energy rises and falls under
+## light, metabolism and leakage. The core has no rendering dependency and
+## never uses randomness while stepping, so a seeded run is fully
+## deterministic.
 
 const ProtoConfig := preload("res://scripts/proto/proto_config.gd")
 
@@ -24,6 +26,14 @@ class Unit:
 	var radius: float = 0.0
 	var mass: float = 1.0
 	var capacity: float = 1.0
+	var speed_scale: float = 1.0
+	var kind_metabolism: float = 1.0
+	var absorb_scale: float = 1.0
+	var nutrient_use_kind_scale: float = 1.0
+	var nutrient_exponent: float = 1.0
+	var death_return_scale: float = 1.0
+	var lifespan_scale: float = 1.0
+	var division_scale: float = 1.0
 	# Genetics and lifecycle.
 	var genes: PackedFloat32Array = PackedFloat32Array()
 	var age: float = 0.0
@@ -111,6 +121,14 @@ func spawn_unit(kind: int, pos: Vector2, energy_ratio: float = ProtoConfig.PLANT
 	unit.radius = ProtoConfig.KIND_RADIUS[kind]
 	unit.mass = ProtoConfig.KIND_MASS[kind]
 	unit.capacity = ProtoConfig.KIND_CAPACITY[kind]
+	unit.speed_scale = ProtoConfig.KIND_SPEED_SCALE[kind]
+	unit.kind_metabolism = ProtoConfig.KIND_METABOLISM_SCALE[kind]
+	unit.absorb_scale = ProtoConfig.KIND_ABSORB_SCALE[kind]
+	unit.nutrient_use_kind_scale = ProtoConfig.KIND_NUTRIENT_USE_SCALE[kind]
+	unit.nutrient_exponent = ProtoConfig.KIND_NUTRIENT_EXPONENT[kind]
+	unit.death_return_scale = ProtoConfig.KIND_DEATH_RETURN_SCALE[kind]
+	unit.lifespan_scale = ProtoConfig.KIND_LIFESPAN_SCALE[kind]
+	unit.division_scale = ProtoConfig.KIND_DIVISION_COOLDOWN_SCALE[kind]
 	if genes.size() == ProtoConfig.GENE_COUNT:
 		unit.genes = PackedFloat32Array(genes)
 	else:
@@ -353,7 +371,7 @@ func step() -> void:
 		unit.vel += accel[i] * dt
 		unit.vel *= damping
 		var speed := unit.vel.length()
-		var speed_limit := ProtoConfig.MAX_SPEED * clampf(unit.genes[ProtoConfig.Gene.MOTILITY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX)
+		var speed_limit := ProtoConfig.MAX_SPEED * clampf(unit.genes[ProtoConfig.Gene.MOTILITY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX) * unit.speed_scale
 		if speed > speed_limit:
 			unit.vel = unit.vel / speed * speed_limit
 		unit.pos += unit.vel * dt
@@ -370,20 +388,22 @@ func step() -> void:
 		var met := metabolism_scale
 		var eff := clampf(unit.genes[ProtoConfig.Gene.EFFICIENCY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX)
 		var motility := clampf(unit.genes[ProtoConfig.Gene.MOTILITY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX)
-		var mot_cost := ProtoConfig.MOTILITY_COST_BASE + ProtoConfig.MOTILITY_COST_QUADRATIC * motility * motility
+		var mot_cost := (ProtoConfig.MOTILITY_COST_BASE + ProtoConfig.MOTILITY_COST_QUADRATIC * motility * motility) * unit.kind_metabolism
 		var cell := cell_index_at(unit.pos)
 		var q := nutrient[cell]
+		var q_eff := q if unit.nutrient_exponent == 1.0 else pow(q, unit.nutrient_exponent)
+		var absorb_kind := unit.absorb_scale * eff
 		var light_gain := 0.0
 		match unit.state:
 			ProtoConfig.State.REST:
-				var absorb_rest := ProtoConfig.ABSORB_REST * light * q * eff
+				var absorb_rest := ProtoConfig.ABSORB_REST * light * q_eff * absorb_kind
 				light_gain = absorb_rest * met * cap * dt
 				unit.energy += (absorb_rest - ProtoConfig.LEAK_REST * mot_cost) * met * cap * dt
 			ProtoConfig.State.ACTIVE:
 				var absorb := ProtoConfig.ABSORB_ACTIVE_LOW
 				if ratio >= ProtoConfig.REST_TO_ACTIVE:
 					absorb = ProtoConfig.ABSORB_ACTIVE_HIGH
-				var absorb_active := absorb * light * q * eff
+				var absorb_active := absorb * light * q_eff * absorb_kind
 				light_gain = absorb_active * met * cap * dt
 				unit.energy += (absorb_active - ProtoConfig.METABOLIC_ACTIVE * mot_cost) * met * cap * dt
 			ProtoConfig.State.CHARGED:
@@ -391,7 +411,7 @@ func step() -> void:
 			ProtoConfig.State.SPENT:
 				pass
 		if light_gain > 0.0:
-			_consumption[cell] += light_gain / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * nutrient_use_scale
+			_consumption[cell] += light_gain / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * nutrient_use_scale * unit.nutrient_use_kind_scale
 		unit.energy = clampf(unit.energy, 0.0, cap)
 
 	# Apply this step's nutrient consumption, then light-driven regrowth.
@@ -486,7 +506,8 @@ func _process_pair(i: int, j: int, accel: Array, sep: Array, ignite: Array, dt: 
 		if a.state != ProtoConfig.State.SPENT and b.state != ProtoConfig.State.SPENT:
 			var diff := a.energy / a.capacity - b.energy / b.capacity
 			if absf(diff) > 0.000001:
-				var flow := exchange_rate * diff * dt * 0.5 * (a.capacity + b.capacity)
+				var pair_exchange: float = ProtoConfig.EXCHANGE_MATRIX[a.kind][b.kind]
+				var flow := exchange_rate * diff * dt * 0.5 * (a.capacity + b.capacity) * pair_exchange
 				# Never overshoot the equal-ratio equilibrium in one step.
 				var max_flow := diff * (a.capacity * b.capacity) / (a.capacity + b.capacity)
 				flow = clampf(flow, -absf(max_flow), absf(max_flow))
@@ -566,12 +587,12 @@ func _mutate_gene(value: float) -> float:
 
 func _division_cooldown_for(unit: Unit) -> float:
 	var fecundity := clampf(unit.genes[ProtoConfig.Gene.FECUNDITY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX)
-	return ProtoConfig.DIVISION_COOLDOWN / (0.5 + 0.5 * fecundity)
+	return ProtoConfig.DIVISION_COOLDOWN / (0.5 + 0.5 * fecundity) * unit.division_scale
 
 
 func _lifespan_of(unit: Unit) -> float:
 	var longevity := clampf(unit.genes[ProtoConfig.Gene.LONGEVITY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX)
-	return ProtoConfig.BASE_LIFESPAN * longevity
+	return ProtoConfig.BASE_LIFESPAN * longevity * unit.lifespan_scale
 
 
 func _pair_less(a: Array, b: Array) -> bool:
@@ -590,7 +611,7 @@ func _apply_senescence(dt: float, dead: Array) -> void:
 			dead[i] = true
 			deaths += 1
 			var cell := cell_index_at(unit.pos)
-			var returned := unit.energy / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.DEATH_NUTRIENT_RETURN
+			var returned := unit.energy / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.DEATH_NUTRIENT_RETURN * unit.death_return_scale
 			nutrient[cell] = clampf(nutrient[cell] + returned, 0.0, 1.0)
 
 
