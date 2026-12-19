@@ -79,6 +79,8 @@ func _run() -> void:
 	_test_v02_oasis(main)
 	await _test_v03_evolution(main)
 	await _test_v03_layout(main)
+	_test_v05_medium_controls(main)
+	await _test_v05_layout(main)
 
 	main.queue_free()
 	await process_frame
@@ -1056,6 +1058,76 @@ func _test_v03_layout(main) -> void:
 		await process_frame
 	_check(not main._params_panel.visible and not main._evolution_panel.visible, "both panels hide again")
 	_check(view.size.y >= 260.0 - 0.5, "board regains usable height after closing panels")
+
+
+func _test_v05_medium_controls(main) -> void:
+	_check(main._show_medium_button.button_pressed == true and main._view.show_medium == true, "medium overlay is shown by default")
+	main._show_nutrient_button.button_pressed = false
+	_check(main._view.show_nutrient == false and main._view.show_medium == true, "nutrient and medium overlays toggle independently")
+	main._show_medium_button.button_pressed = false
+	_check(main._view.show_medium == false, "medium button hides the medium overlay")
+	main._show_medium_button.button_pressed = true
+	main._show_nutrient_button.button_pressed = true
+	_check(main._view.show_medium == true and main._view.show_nutrient == true, "both overlays can be enabled together")
+	_check(main._show_medium_button.tooltip_text.contains("密度") and main._show_medium_button.tooltip_text.contains("流"), "medium toggle tooltip explains density and flow")
+	main._params_button.button_pressed = true
+	_check(main._params_panel.visible, "params panel opens for v05 controls")
+	_check(_near(main._medium_drag_slider.value, ProtoConfig.MEDIUM_DRAG_DEFAULT) and main._medium_drag_value.text == "1.00", "medium drag slider default")
+	_check(_near(main._medium_stiffness_slider.value, ProtoConfig.MEDIUM_STIFFNESS_DEFAULT) and main._medium_stiffness_value.text == "120", "medium stiffness slider default")
+	_check(_near(main._nutrient_diffusion_slider.value, ProtoConfig.NUTRIENT_DIFFUSION_DEFAULT) and main._nutrient_diffusion_value.text == "0.05", "nutrient diffusion slider default")
+	_check(_near(main._world.medium_drag, 1.0) and _near(main._world.medium_stiffness, 120.0) and _near(main._world.nutrient_diffusion, 0.05), "world medium defaults match the sliders")
+	_check(_near(main._medium_drag_slider.min_value, ProtoConfig.MEDIUM_DRAG_MIN) and _near(main._medium_drag_slider.max_value, ProtoConfig.MEDIUM_DRAG_MAX), "medium drag slider uses its configured range")
+	_check(_near(main._medium_stiffness_slider.min_value, ProtoConfig.MEDIUM_STIFFNESS_MIN) and _near(main._medium_stiffness_slider.max_value, ProtoConfig.MEDIUM_STIFFNESS_MAX), "medium stiffness slider uses its configured range")
+	_check(_near(main._nutrient_diffusion_slider.min_value, ProtoConfig.NUTRIENT_DIFFUSION_MIN) and _near(main._nutrient_diffusion_slider.max_value, ProtoConfig.NUTRIENT_DIFFUSION_MAX), "nutrient diffusion slider uses its configured range")
+	main._medium_drag_slider.value = 2.5
+	main._medium_stiffness_slider.value = 240.0
+	main._nutrient_diffusion_slider.value = 0.30
+	_check(_near(main._world.medium_drag, 2.5) and main._medium_drag_value.text == "2.50", "medium drag slider updates the world and label")
+	_check(_near(main._world.medium_stiffness, 240.0) and main._medium_stiffness_value.text == "240", "medium stiffness slider updates the world and label")
+	_check(_near(main._world.nutrient_diffusion, 0.30) and main._nutrient_diffusion_value.text == "0.30", "nutrient diffusion slider updates the world and label")
+	main._medium_drag_slider.value = 0.0
+	main._medium_stiffness_slider.value = 0.0
+	main._nutrient_diffusion_slider.value = 0.0
+	_check(main._world.medium_drag == 0.0 and main._world.medium_stiffness == 0.0 and main._world.nutrient_diffusion == 0.0, "medium sliders can be zeroed")
+	_check(main._medium_drag_slider.tooltip_text.contains("阻力") and main._medium_stiffness_slider.tooltip_text.contains("压力") and main._nutrient_diffusion_slider.tooltip_text.contains("扩散"), "medium sliders carry explanatory tooltips")
+	var tips_ok := true
+	for i in 5:
+		var tip: String = main._kind_buttons[i].tooltip_text
+		if not tip.contains("介质") or not (tip.contains("吸引") or tip.contains("排斥")) or tip.contains("追逐") or tip.contains("逃离"):
+			tips_ok = false
+	_check(tips_ok, "kind tooltips describe LJ affinity and medium effects without chase/flee wording")
+	main._medium_drag_slider.value = ProtoConfig.MEDIUM_DRAG_DEFAULT
+	main._medium_stiffness_slider.value = ProtoConfig.MEDIUM_STIFFNESS_DEFAULT
+	main._nutrient_diffusion_slider.value = ProtoConfig.NUTRIENT_DIFFUSION_DEFAULT
+	main._params_button.button_pressed = false
+	_check(not main._params_panel.visible, "v05 params panel closes after slider checks")
+
+
+func _test_v05_layout(main) -> void:
+	main._params_button.button_pressed = true
+	for i in 4:
+		await process_frame
+	var view = main._view
+	for win_size in [Vector2i(1080, 700), Vector2i(1280, 800)]:
+		root.size = win_size
+		for i in 4:
+			await process_frame
+		var panel_rect: Rect2 = main._params_panel.get_global_rect()
+		_check(panel_rect.position.x >= 0.0 and panel_rect.end.x <= main.size.x + 0.5 and panel_rect.end.y <= main.size.y + 0.5, "v05 params panel stays inside the window at %dx%d" % [win_size.x, win_size.y])
+		var view_rect: Rect2 = view.get_global_rect()
+		_check(not panel_rect.intersects(view_rect), "v05 params panel does not overlap the view at %dx%d" % [win_size.x, win_size.y])
+		for slider in [main._medium_drag_slider, main._medium_stiffness_slider, main._nutrient_diffusion_slider]:
+			var slider_rect: Rect2 = slider.get_global_rect()
+			_check(slider_rect.size.x > 10.0 and slider_rect.size.y > 5.0 and _inside(slider_rect, panel_rect), "v05 medium slider stays inside the params panel at %dx%d" % [win_size.x, win_size.y])
+		_check(view.size.x >= 480.0 - 0.5 and view.size.y >= 260.0 - 0.5, "v05 board keeps usable size beside the taller panel at %dx%d" % [win_size.x, win_size.y])
+		var world_rect: Rect2 = view.world_rect()
+		_check(_inside(world_rect, Rect2(Vector2.ZERO, view.size)), "v05 world rect fits its view at %dx%d" % [win_size.x, win_size.y])
+		_check(_near(world_rect.size.x / world_rect.size.y, 1.6, 0.02), "v05 world aspect stays 1280:800 at %dx%d" % [win_size.x, win_size.y])
+	main._params_button.button_pressed = false
+	root.size = Vector2i(1280, 800)
+	for i in 4:
+		await process_frame
+	_check(not main._params_panel.visible, "v05 params panel hides again")
 
 
 func _inside(inner: Rect2, outer: Rect2) -> bool:

@@ -3,10 +3,12 @@ extends RefCounted
 ##
 ## A continuous 2D petri dish of units that have a shape (kind), a state, an
 ## energy store and a velocity. Each kind has its own physical, energetic and
-## environmental traits, and kinds attract/repel each other through a kind
-## matrix. Units repel on contact, exchange energy on contact at a pair-specific
-## rate and cycle through four states as their energy rises and falls under
-## light, metabolism and leakage. The core has no rendering dependency and
+## environmental traits. Pairs interact through a symmetric Lennard-Jones
+## potential whose equilibrium distance is the sum of the two radii, and all
+## units live in a water-like continuous medium field (mass, velocity, pressure,
+## free volume). Units exchange energy on contact at a pair-specific rate and
+## cycle through four states as their energy rises and falls under light,
+## metabolism and leakage. The core has no rendering dependency and
 ## never uses randomness while stepping, so a seeded run is fully
 ## deterministic.
 
@@ -58,6 +60,9 @@ var exchange_rate: float = ProtoConfig.DEFAULT_EXCHANGE_RATE
 var metabolism_scale: float = ProtoConfig.DEFAULT_METABOLISM_SCALE
 var nutrient_regrow_rate: float = ProtoConfig.NUTRIENT_REGROW_DEFAULT
 var nutrient_use_scale: float = ProtoConfig.NUTRIENT_USE_DEFAULT
+var medium_drag: float = ProtoConfig.MEDIUM_DRAG_DEFAULT
+var medium_stiffness: float = ProtoConfig.MEDIUM_STIFFNESS_DEFAULT
+var nutrient_diffusion: float = ProtoConfig.NUTRIENT_DIFFUSION_DEFAULT
 
 # Statistics.
 var time: float = 0.0
@@ -80,6 +85,16 @@ var evolved_count: int = 0
 var nutrient := PackedFloat32Array()
 var _consumption := PackedFloat32Array()
 
+# Medium field on the same 32x20 grid as nutrient.
+var medium_mass := PackedFloat32Array()
+var medium_velocity := PackedVector2Array()
+var solid_fraction := PackedFloat32Array()
+var free_volume := PackedFloat32Array()
+var medium_density := PackedFloat32Array()
+var medium_pressure := PackedFloat32Array()
+var _pressure_accel := PackedVector2Array()
+var _solid_dirty := true
+
 # Goals: Petri dish challenge or Oasis challenge.
 var goal_mode: int = ProtoConfig.GoalMode.PETRI_DISH
 var goal_state: int = ProtoConfig.Goal.IN_PROGRESS
@@ -93,6 +108,7 @@ var _next_id: int = 1
 
 func _init() -> void:
 	reset_nutrient()
+	reset_medium()
 
 
 # --- Units and seeding -----------------------------------------------------
@@ -145,6 +161,7 @@ func spawn_unit(kind: int, pos: Vector2, energy_ratio: float = ProtoConfig.PLANT
 		)
 	unit.heading = heading
 	units.append(unit)
+	_solid_dirty = true
 	_recount()
 	return unit
 
@@ -158,6 +175,7 @@ func seed_random(seed_value: int, count: int = ProtoConfig.SEED_UNIT_COUNT) -> v
 	rng.seed = seed_value
 	reset_goal()
 	reset_nutrient()
+	reset_medium()
 	reset_evolution_stats()
 	count = clampi(count, 0, ProtoConfig.MAX_UNITS)
 	for _i in count:
@@ -185,6 +203,7 @@ func remove_units_within(center: Vector2, radius: float) -> int:
 			units.remove_at(i)
 			removed += 1
 	if removed > 0:
+		_solid_dirty = true
 		_recount()
 	return removed
 
@@ -194,6 +213,7 @@ func clear() -> void:
 	_next_id = 1
 	reset_goal()
 	reset_nutrient()
+	reset_medium()
 	reset_evolution_stats()
 	_recount()
 
@@ -301,14 +321,345 @@ func _regenerate_nutrient(dt: float) -> void:
 			nutrient[i] = clampf(value + gain * (1.0 - value), 0.0, 1.0)
 
 
+
+# --- Medium field ----------------------------------------------------------
+
+func _cell_area() -> float:
+	return (width / float(ProtoConfig.ENV_COLS)) * (height / float(ProtoConfig.ENV_ROWS))
+
+
+## Resets the medium to uniform rest density and zero velocity.
+func reset_medium() -> void:
+	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	medium_mass.resize(total)
+	medium_mass.fill(ProtoConfig.MEDIUM_REST_DENSITY * _cell_area())
+	medium_velocity.resize(total)
+	medium_velocity.fill(Vector2.ZERO)
+	solid_fraction.resize(total)
+	solid_fraction.fill(0.0)
+	free_volume.resize(total)
+	free_volume.fill(_cell_area())
+	medium_density.resize(total)
+	medium_density.fill(ProtoConfig.MEDIUM_REST_DENSITY)
+	medium_pressure.resize(total)
+	medium_pressure.fill(0.0)
+	_pressure_accel.resize(total)
+	_pressure_accel.fill(Vector2.ZERO)
+	_solid_dirty = true
+	_update_medium_fields()
+
+
+## Recomputes per-cell solid fraction, free volume, density, pressure and
+## pressure gradient from the current units and medium mass.
+func _update_medium_fields() -> void:
+	_compute_solid_fraction()
+	_solid_dirty = false
+	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	var cell_area := _cell_area()
+	var rest := ProtoConfig.MEDIUM_REST_DENSITY
+	for i in total:
+		var fv := cell_area * (1.0 - solid_fraction[i])
+		free_volume[i] = fv
+		var rho := medium_mass[i] / maxf(fv, cell_area * 0.0001)
+		medium_density[i] = rho
+		medium_pressure[i] = medium_stiffness * (rho / rest - 1.0)
+	_compute_pressure_accel()
+
+
+func _compute_solid_fraction() -> void:
+	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	if solid_fraction.size() != total:
+		solid_fraction.resize(total)
+	solid_fraction.fill(0.0)
+	var cell_area := _cell_area()
+	for unit in units:
+		var idx := cell_index_at(unit.pos)
+		solid_fraction[idx] += PI * unit.radius * unit.radius / cell_area
+	for i in total:
+		solid_fraction[i] = clampf(solid_fraction[i], 0.0, ProtoConfig.MEDIUM_MAX_SOLID_FRACTION)
+
+
+func _medium_index(col: int, row: int) -> int:
+	if wrap:
+		col = posmod(col, ProtoConfig.ENV_COLS)
+		row = posmod(row, ProtoConfig.ENV_ROWS)
+	else:
+		col = clampi(col, 0, ProtoConfig.ENV_COLS - 1)
+		row = clampi(row, 0, ProtoConfig.ENV_ROWS - 1)
+	return row * ProtoConfig.ENV_COLS + col
+
+
+func _compute_pressure_accel() -> void:
+	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	if _pressure_accel.size() != total:
+		_pressure_accel.resize(total)
+	if medium_stiffness <= 0.0:
+		_pressure_accel.fill(Vector2.ZERO)
+		return
+	var cell_w := width / float(ProtoConfig.ENV_COLS)
+	var cell_h := height / float(ProtoConfig.ENV_ROWS)
+	for row in ProtoConfig.ENV_ROWS:
+		for col in ProtoConfig.ENV_COLS:
+			var idx := row * ProtoConfig.ENV_COLS + col
+			var gx := 0.0
+			if wrap or col == 0:
+				gx = (medium_pressure[_medium_index(col + 1, row)] - medium_pressure[idx]) / cell_w
+			elif col == ProtoConfig.ENV_COLS - 1:
+				gx = (medium_pressure[idx] - medium_pressure[_medium_index(col - 1, row)]) / cell_w
+			else:
+				gx = (medium_pressure[_medium_index(col + 1, row)] - medium_pressure[_medium_index(col - 1, row)]) / (2.0 * cell_w)
+			if wrap:
+				gx = (medium_pressure[_medium_index(col + 1, row)] - medium_pressure[_medium_index(col - 1, row)]) / (2.0 * cell_w)
+			var gy := 0.0
+			if wrap or row == 0:
+				gy = (medium_pressure[_medium_index(col, row + 1)] - medium_pressure[idx]) / cell_h
+			elif row == ProtoConfig.ENV_ROWS - 1:
+				gy = (medium_pressure[idx] - medium_pressure[_medium_index(col, row - 1)]) / cell_h
+			else:
+				gy = (medium_pressure[_medium_index(col, row + 1)] - medium_pressure[_medium_index(col, row - 1)]) / (2.0 * cell_h)
+			if wrap:
+				gy = (medium_pressure[_medium_index(col, row + 1)] - medium_pressure[_medium_index(col, row - 1)]) / (2.0 * cell_h)
+			var rho := maxf(medium_density[idx], 0.1)
+			_pressure_accel[idx] = -Vector2(gx, gy) / rho
+
+
+## Fraction of the cell's volume not occupied by units, in [0.05, 1].
+func medium_availability_at(pos: Vector2) -> float:
+	if _solid_dirty:
+		_compute_solid_fraction()
+		_solid_dirty = false
+	return 1.0 - solid_fraction[cell_index_at(pos)]
+
+
+func medium_free_fraction_at(pos: Vector2) -> float:
+	return medium_availability_at(pos)
+
+
+func cell_solid_fraction_at(pos: Vector2) -> float:
+	if _solid_dirty:
+		_compute_solid_fraction()
+		_solid_dirty = false
+	return solid_fraction[cell_index_at(pos)]
+
+
+func medium_density_at(pos: Vector2) -> float:
+	if _solid_dirty:
+		_update_medium_fields()
+	return medium_density[cell_index_at(pos)]
+
+
+func medium_pressure_at(pos: Vector2) -> float:
+	if _solid_dirty:
+		_update_medium_fields()
+	return medium_pressure[cell_index_at(pos)]
+
+
+func total_medium_mass() -> float:
+	var total := 0.0
+	for value in medium_mass:
+		total += value
+	return total
+
+
+func _sample_scalar(field: PackedFloat32Array, x: float, y: float) -> float:
+	var cell_w := width / float(ProtoConfig.ENV_COLS)
+	var cell_h := height / float(ProtoConfig.ENV_ROWS)
+	var gx := x / cell_w - 0.5
+	var gy := y / cell_h - 0.5
+	var x0 := int(floor(gx))
+	var y0 := int(floor(gy))
+	var tx: float = gx - floor(gx)
+	var ty: float = gy - floor(gy)
+	var v00 := field[_medium_index(x0, y0)]
+	var v10 := field[_medium_index(x0 + 1, y0)]
+	var v01 := field[_medium_index(x0, y0 + 1)]
+	var v11 := field[_medium_index(x0 + 1, y0 + 1)]
+	return lerpf(lerpf(v00, v10, tx), lerpf(v01, v11, tx), ty)
+
+
+func _sample_vector(field: PackedVector2Array, x: float, y: float) -> Vector2:
+	var cell_w := width / float(ProtoConfig.ENV_COLS)
+	var cell_h := height / float(ProtoConfig.ENV_ROWS)
+	var gx := x / cell_w - 0.5
+	var gy := y / cell_h - 0.5
+	var x0 := int(floor(gx))
+	var y0 := int(floor(gy))
+	var tx: float = gx - floor(gx)
+	var ty: float = gy - floor(gy)
+	var v00 := field[_medium_index(x0, y0)]
+	var v10 := field[_medium_index(x0 + 1, y0)]
+	var v01 := field[_medium_index(x0, y0 + 1)]
+	var v11 := field[_medium_index(x0 + 1, y0 + 1)]
+	return v00.lerp(v10, tx).lerp(v01.lerp(v11, tx), ty)
+
+
+func _has_medium_flow() -> bool:
+	for v in medium_velocity:
+		if v.length_squared() > 0.000000000001:
+			return true
+	return false
+
+
+## Advances the medium: pressure acceleration, viscosity, flow damping, then
+## semi-Lagrangian advection of mass and velocity with total-mass renormalization.
+func _evolve_medium(dt: float) -> void:
+	if medium_stiffness <= 0.0 and not _has_medium_flow():
+		return
+	var cols := ProtoConfig.ENV_COLS
+	var rows := ProtoConfig.ENV_ROWS
+	var total := cols * rows
+	var cell_w := width / float(cols)
+	var cell_h := height / float(rows)
+	var viscosity := ProtoConfig.MEDIUM_VISCOSITY
+	var damp := exp(-ProtoConfig.MEDIUM_FLOW_DAMPING * dt)
+	var new_vel := PackedVector2Array()
+	new_vel.resize(total)
+	for row in rows:
+		for col in cols:
+			var idx := row * cols + col
+			var v := medium_velocity[idx] + _pressure_accel[idx] * dt
+			var avg := (medium_velocity[_medium_index(col - 1, row)] + medium_velocity[_medium_index(col + 1, row)] + medium_velocity[_medium_index(col, row - 1)] + medium_velocity[_medium_index(col, row + 1)]) * 0.25
+			v += (avg - v) * minf(1.0, viscosity * dt)
+			v *= damp
+			if v.length() > ProtoConfig.MEDIUM_MAX_SPEED:
+				v = v.normalized() * ProtoConfig.MEDIUM_MAX_SPEED
+			new_vel[idx] = v
+	# Finite-volume upwind advection of mass from cell-centred velocities: a
+	# face velocity is the average of its two cells, so pressure around an
+	# occupied cell pushes mass out across its faces instead of stalling.
+	var old_mass := medium_mass.duplicate()
+	var total_before := total_medium_mass()
+	var new_mass := PackedFloat32Array()
+	new_mass.resize(total)
+	for row in rows:
+		for col in cols:
+			var idx := row * cols + col
+			var m := old_mass[idx]
+			var vx := new_vel[idx].x
+			var vy := new_vel[idx].y
+			var delta := 0.0
+			if wrap or col > 0:
+				var li := row * cols + posmod(col - 1, cols)
+				var ul := 0.5 * (vx + new_vel[li].x)
+				if ul > 0.0:
+					delta += ul * old_mass[li] * dt / cell_w
+				else:
+					delta += ul * m * dt / cell_w
+			if wrap or col < cols - 1:
+				var ri := row * cols + posmod(col + 1, cols)
+				var ur := 0.5 * (vx + new_vel[ri].x)
+				if ur > 0.0:
+					delta -= ur * m * dt / cell_w
+				else:
+					delta -= ur * old_mass[ri] * dt / cell_w
+			if wrap or row > 0:
+				var ti := posmod(row - 1, rows) * cols + col
+				var ut := 0.5 * (vy + new_vel[ti].y)
+				if ut > 0.0:
+					delta += ut * old_mass[ti] * dt / cell_h
+				else:
+					delta += ut * m * dt / cell_h
+			if wrap or row < rows - 1:
+				var bi := posmod(row + 1, rows) * cols + col
+				var ub := 0.5 * (vy + new_vel[bi].y)
+				if ub > 0.0:
+					delta -= ub * m * dt / cell_h
+				else:
+					delta -= ub * old_mass[bi] * dt / cell_h
+			new_mass[idx] = maxf(0.0, m + delta)
+	var total_after := 0.0
+	var heaviest := 0
+	for i in total:
+		total_after += new_mass[i]
+		if new_mass[i] > new_mass[heaviest]:
+			heaviest = i
+	if total_after > 0.000001 and total_before > 0.0:
+		# Put the tiny float32 rounding residual on one cell instead of
+		# rescaling every cell, which would round all 640 masses each step.
+		new_mass[heaviest] = maxf(0.0, new_mass[heaviest] + total_before - total_after)
+	medium_mass = new_mass
+	medium_velocity = new_vel
+
+
+## Upwind advection of nutrient by the medium, followed by explicit diffusion,
+## clamped to [0, 1].
+func _evolve_nutrient(dt: float) -> void:
+	var has_flow := _has_medium_flow()
+	if nutrient_diffusion <= 0.0 and not has_flow:
+		return
+	var cols := ProtoConfig.ENV_COLS
+	var rows := ProtoConfig.ENV_ROWS
+	var total := cols * rows
+	var cell_w := width / float(cols)
+	var cell_h := height / float(rows)
+	var old := nutrient.duplicate()
+	var advected := PackedFloat32Array()
+	advected.resize(total)
+	if has_flow:
+		for row in rows:
+			for col in cols:
+				var idx := row * cols + col
+				var q := old[idx]
+				var vx := medium_velocity[idx].x
+				var vy := medium_velocity[idx].y
+				var delta := 0.0
+				if wrap or col > 0:
+					var li := row * cols + posmod(col - 1, cols)
+					var ul := 0.5 * (vx + medium_velocity[li].x)
+					if ul > 0.0:
+						delta += ul * old[li] * dt / cell_w
+					else:
+						delta += ul * q * dt / cell_w
+				if wrap or col < cols - 1:
+					var ri := row * cols + posmod(col + 1, cols)
+					var ur := 0.5 * (vx + medium_velocity[ri].x)
+					if ur > 0.0:
+						delta -= ur * q * dt / cell_w
+					else:
+						delta -= ur * old[ri] * dt / cell_w
+				if wrap or row > 0:
+					var ti := posmod(row - 1, rows) * cols + col
+					var ut := 0.5 * (vy + medium_velocity[ti].y)
+					if ut > 0.0:
+						delta += ut * old[ti] * dt / cell_h
+					else:
+						delta += ut * q * dt / cell_h
+				if wrap or row < rows - 1:
+					var bi := posmod(row + 1, rows) * cols + col
+					var ub := 0.5 * (vy + medium_velocity[bi].y)
+					if ub > 0.0:
+						delta -= ub * q * dt / cell_h
+					else:
+						delta -= ub * old[bi] * dt / cell_h
+				advected[idx] = clampf(q + delta, 0.0, 1.0)
+	else:
+		advected = old
+	if nutrient_diffusion > 0.0:
+		var coeff := minf(1.0, nutrient_diffusion * dt)
+		var diff := advected.duplicate()
+		for row in rows:
+			for col in cols:
+				var idx := row * cols + col
+				var avg := (advected[_medium_index(col - 1, row)] + advected[_medium_index(col + 1, row)] + advected[_medium_index(col, row - 1)] + advected[_medium_index(col, row + 1)]) * 0.25
+				diff[idx] = clampf(advected[idx] + coeff * (avg - advected[idx]), 0.0, 1.0)
+		nutrient = diff
+	else:
+		nutrient = advected
+
+
 # --- Simulation step -------------------------------------------------------
+
 
 ## Advances the world by one fixed step of [constant ProtoConfig.FIXED_DT].
 func step() -> void:
 	var dt: float = ProtoConfig.FIXED_DT
+	_update_medium_fields()
 	var n := units.size()
 	if n == 0:
+		_evolve_medium(dt)
+		_evolve_nutrient(dt)
 		_regenerate_nutrient(dt)
+		_update_medium_fields()
 		time += dt
 		step_count += 1
 		_recount()
@@ -316,15 +667,12 @@ func step() -> void:
 		return
 
 	var accel: Array = []
-	var sep: Array = []
 	var ignite: Array = []
 	var fusion_candidates: Array = []
 	accel.resize(n)
-	sep.resize(n)
 	ignite.resize(n)
 	for i in n:
 		accel[i] = Vector2.ZERO
-		sep[i] = Vector2.ZERO
 		ignite[i] = false
 
 	# 1. Rebuild the uniform-grid spatial hash (cell size = effect range).
@@ -360,16 +708,25 @@ func step() -> void:
 				for j in buckets[key]:
 					if j <= i:
 						continue
-					_process_pair(i, j, accel, sep, ignite, dt, fusion_candidates)
+					_process_pair(i, j, accel, ignite, dt, fusion_candidates)
 
-	# 3. Integrate motion (semi-implicit Euler), damping, speed cap and bounds.
-	var damping := exp(-ProtoConfig.DAMPING * dt)
+	# 3. Integrate motion: LJ + pressure acceleration, medium drag, speed cap.
 	var heading_blend := 1.0 - exp(-ProtoConfig.HEADING_TURN_RATE * dt)
 	for i in n:
 		var unit: Unit = units[i]
-		unit.pos += sep[i]
-		unit.vel += accel[i] * dt
-		unit.vel *= damping
+		var a_vec: Vector2 = accel[i]
+		if a_vec.length() > ProtoConfig.LJ_MAX_ACCEL:
+			a_vec = a_vec.normalized() * ProtoConfig.LJ_MAX_ACCEL
+		var cell := cell_index_at(unit.pos)
+		var unit_area := PI * unit.radius * unit.radius
+		var p_accel: Vector2 = _pressure_accel[cell] * (unit_area / unit.mass) * ProtoConfig.MEDIUM_PRESSURE_FORCE_SCALE
+		if p_accel.length() > ProtoConfig.MEDIUM_PRESSURE_ACCEL_MAX:
+			p_accel = p_accel.normalized() * ProtoConfig.MEDIUM_PRESSURE_ACCEL_MAX
+		unit.vel += (a_vec + p_accel) * dt
+		var med_v := medium_velocity[cell]
+		var rho_ratio := medium_density[cell] / ProtoConfig.MEDIUM_REST_DENSITY
+		var drag_factor := exp(-medium_drag * rho_ratio * dt)
+		unit.vel = med_v + (unit.vel - med_v) * drag_factor
 		var speed := unit.vel.length()
 		var speed_limit := ProtoConfig.MAX_SPEED * clampf(unit.genes[ProtoConfig.Gene.MOTILITY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX) * unit.speed_scale
 		if speed > speed_limit:
@@ -378,6 +735,9 @@ func step() -> void:
 		_apply_boundary(unit)
 		if unit.kind == ProtoConfig.Kind.ROD and unit.vel.length_squared() > ProtoConfig.HEADING_MIN_SPEED * ProtoConfig.HEADING_MIN_SPEED:
 			unit.heading = lerp_angle(unit.heading, unit.vel.angle(), heading_blend)
+
+	# Recompute fields at the new positions: free volume limits nutrient uptake.
+	_update_medium_fields()
 
 	# 4. Energy uptake, metabolism, leakage and nutrient consumption.
 	_consumption.fill(0.0)
@@ -391,7 +751,9 @@ func step() -> void:
 		var mot_cost := (ProtoConfig.MOTILITY_COST_BASE + ProtoConfig.MOTILITY_COST_QUADRATIC * motility * motility) * unit.kind_metabolism
 		var cell := cell_index_at(unit.pos)
 		var q := nutrient[cell]
-		var q_eff := q if unit.nutrient_exponent == 1.0 else pow(q, unit.nutrient_exponent)
+		var availability := 1.0 - solid_fraction[cell]
+		var q_base := q if unit.nutrient_exponent == 1.0 else pow(q, unit.nutrient_exponent)
+		var q_eff := q_base * availability
 		var absorb_kind := unit.absorb_scale * eff
 		var light_gain := 0.0
 		match unit.state:
@@ -414,9 +776,11 @@ func step() -> void:
 			_consumption[cell] += light_gain / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * nutrient_use_scale * unit.nutrient_use_kind_scale
 		unit.energy = clampf(unit.energy, 0.0, cap)
 
-	# Apply this step's nutrient consumption, then light-driven regrowth.
+	# Apply this step's nutrient consumption, medium/nutrient transport, regrowth.
 	for i in nutrient.size():
 		nutrient[i] = clampf(nutrient[i] - _consumption[i], 0.0, 1.0)
+	_evolve_medium(dt)
+	_evolve_nutrient(dt)
 	_regenerate_nutrient(dt)
 
 	# 5. State machine and state timers.
@@ -472,6 +836,7 @@ func step() -> void:
 
 	# 8. Divisions in original order; children are appended at the end.
 	_apply_divisions(rebuilt_fused)
+	_update_medium_fields()
 
 	# 9. Statistics and goal tracking.
 	time += dt
@@ -480,13 +845,39 @@ func step() -> void:
 	_update_goal(dt)
 
 
-func _process_pair(i: int, j: int, accel: Array, sep: Array, ignite: Array, dt: float, fusion_candidates: Array) -> void:
+func lj_force_scalar(kind_a: int, kind_b: int, dist: float) -> float:
+	var rc := maxf(1.0, effect_range)
+	if force_strength == 0.0 or dist >= rc:
+		return 0.0
+	var r_eq: float = ProtoConfig.KIND_RADIUS[kind_a] + ProtoConfig.KIND_RADIUS[kind_b]
+	var soft: float = ProtoConfig.LJ_SOFTENING * r_eq
+	var sigma := sqrt(r_eq * r_eq + soft * soft) / pow(2.0, 1.0 / 6.0)
+	var r_eff := sqrt(dist * dist + soft * soft)
+	if r_eff < 0.0001:
+		r_eff = 0.0001
+	var sr := sigma / r_eff
+	var s6 := pow(sr, 6.0)
+	var s12 := s6 * s6
+	var well: float = ProtoConfig.PAIR_WELL_MATRIX[kind_a][kind_b]
+	var force := 0.0
+	if well <= 0.0:
+		force = (24.0 * force_strength * sigma / r_eff) * (2.0 * s12)
+	else:
+		var eps := force_strength * well * sigma
+		force = (24.0 * eps / r_eff) * (2.0 * s12 - s6)
+	var r_switch := rc * ProtoConfig.LJ_SWITCH_FRACTION
+	if dist > r_switch:
+		var t := clampf((dist - r_switch) / maxf(0.0001, rc - r_switch), 0.0, 1.0)
+		force *= 1.0 - t * t * (3.0 - 2.0 * t)
+	return force
+
+
+func _process_pair(i: int, j: int, accel: Array, ignite: Array, dt: float, fusion_candidates: Array) -> void:
 	var a: Unit = units[i]
 	var b: Unit = units[j]
 	var offset := _delta(a.pos, b.pos)
 	var dist := offset.length()
 	if dist < 0.0001:
-		# Deterministic direction for perfectly coincident units.
 		offset = Vector2(1.0, 0.0).rotated(float((a.id * 7 + b.id * 13) % 628) * 0.01)
 		dist = 0.0001
 	var dir := offset / dist
@@ -494,21 +885,12 @@ func _process_pair(i: int, j: int, accel: Array, sep: Array, ignite: Array, dt: 
 	if dist < reach:
 		if a.state == ProtoConfig.State.CHARGED and b.state == ProtoConfig.State.CHARGED and a.fusion_cooldown <= 0.0 and b.fusion_cooldown <= 0.0:
 			fusion_candidates.append([i, j])
-		# Contact: soft positional separation and strong repulsion.
-		var overlap := reach - dist
-		var sum_mass := a.mass + b.mass
-		sep[i] -= dir * overlap * 0.5 * (b.mass / sum_mass)
-		sep[j] += dir * overlap * 0.5 * (a.mass / sum_mass)
-		accel[i] -= dir * (ProtoConfig.CONTACT_ACCEL * overlap / a.mass)
-		accel[j] += dir * (ProtoConfig.CONTACT_ACCEL * overlap / b.mass)
-
 		# Contact energy exchange (SPENT units are inert to energy exchange).
 		if a.state != ProtoConfig.State.SPENT and b.state != ProtoConfig.State.SPENT:
 			var diff := a.energy / a.capacity - b.energy / b.capacity
 			if absf(diff) > 0.000001:
 				var pair_exchange: float = ProtoConfig.EXCHANGE_MATRIX[a.kind][b.kind]
 				var flow := exchange_rate * diff * dt * 0.5 * (a.capacity + b.capacity) * pair_exchange
-				# Never overshoot the equal-ratio equilibrium in one step.
 				var max_flow := diff * (a.capacity * b.capacity) / (a.capacity + b.capacity)
 				flow = clampf(flow, -absf(max_flow), absf(max_flow))
 				if flow > 0.0:
@@ -517,19 +899,14 @@ func _process_pair(i: int, j: int, accel: Array, sep: Array, ignite: Array, dt: 
 					flow = maxf(flow, -b.energy)
 				a.energy -= flow
 				b.energy += flow
-				# Ignition: REST receives net energy from an adjacent CHARGED.
 				if a.state == ProtoConfig.State.REST and b.state == ProtoConfig.State.CHARGED and diff < 0.0:
 					ignite[i] = true
 				elif b.state == ProtoConfig.State.REST and a.state == ProtoConfig.State.CHARGED and diff > 0.0:
 					ignite[j] = true
-	elif dist < effect_range:
-		# Medium-range kind force: triangular weight, max at mid-range.
-		var weight := 1.0 - absf(2.0 * dist / effect_range - 1.0)
-		var a_from_b: float = force_strength * ProtoConfig.FORCE_MATRIX[b.kind][a.kind] * weight
-		var b_from_a: float = force_strength * ProtoConfig.FORCE_MATRIX[a.kind][b.kind] * weight
-		accel[i] += dir * (a_from_b / a.mass)
-		accel[j] -= dir * (b_from_a / b.mass)
-
+	var pair_force := lj_force_scalar(a.kind, b.kind, dist)
+	if pair_force != 0.0:
+		accel[i] -= dir * (pair_force / a.mass)
+		accel[j] += dir * (pair_force / b.mass)
 
 func _apply_boundary(unit: Unit) -> void:
 	if wrap:
@@ -817,10 +1194,11 @@ func snapshot() -> Array:
 			unit.age, unit.generation, unit.lineage_id, unit.parent_id,
 			unit.division_cooldown, unit.fusion_cooldown,
 		])
-	# Final entry: environment, evolution stats and goal state.
+	# Final entry: environment, evolution stats, medium state and goal state.
 	out.append([
 		goal_mode, quadrant_active.duplicate(),
 		nutrient.duplicate(), nutrient_regrow_rate, nutrient_use_scale,
 		births, deaths, fusions, max_generation, living_lineages, evolved_count,
+		medium_mass.duplicate(), Array(medium_velocity), medium_drag, medium_stiffness, nutrient_diffusion,
 	])
 	return out

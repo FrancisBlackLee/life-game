@@ -33,6 +33,7 @@ var _tool_group: ButtonGroup
 var _speed_slider: HSlider
 var _speed_value: Label
 var _show_nutrient_button: CheckButton
+var _show_medium_button: CheckButton
 var _wrap_button: CheckButton
 var _params_button: Button
 var _evolution_button: Button
@@ -57,6 +58,12 @@ var _nutrient_regrow_slider: HSlider
 var _nutrient_regrow_value: Label
 var _nutrient_use_slider: HSlider
 var _nutrient_use_value: Label
+var _medium_drag_slider: HSlider
+var _medium_drag_value: Label
+var _medium_stiffness_slider: HSlider
+var _medium_stiffness_value: Label
+var _nutrient_diffusion_slider: HSlider
+var _nutrient_diffusion_value: Label
 
 # Evolution statistics panel (collapsed by default).
 var _evolution_panel: PanelContainer
@@ -79,6 +86,7 @@ func _ready() -> void:
 	_build_ui()
 	_view.set_world(_world)
 	_view.set_show_nutrient(_show_nutrient_button.button_pressed)
+	_view.set_show_medium(_show_medium_button.button_pressed)
 	_select_kind(ProtoConfig.Kind.MOTE)
 	_randomize()
 
@@ -218,11 +226,11 @@ func _build_toolbar() -> PanelContainer:
 	row2.add_child(_make_caption("形态"))
 	_kind_group = ButtonGroup.new()
 	var kind_tips: Array = [
-		"球粒（中性基线）：轻重均衡，吸光/代谢/耗养取默认值；与杆体、孢子互相吸引，与晶粒互相排斥，被片体追逐。快捷键 %d",
-		"杆体（追光者）：吸光 +15%%、耗养 -10%%，偏好高养分格（吸光随养分^1.15）；与球粒、片体、孢子互相吸引，被晶粒追逐。快捷键 %d",
-		"片体（储能箱）：移动慢、代谢低、耐贫养、死亡归还 +30%%；与杆体、晶粒互相吸引；追逐球粒、逃离孢子。快捷键 %d",
-		"孢子（速生者）：移动快、吸光强、代谢高、寿命短、繁殖冷却短；与球粒、杆体互相吸引；追逐片体；与晶粒互相排斥。快捷键 %d",
-		"晶粒（回收者）：移动最慢、代谢低、寿命长、死亡归还 +50%%；与片体互相吸引；追逐杆体；与球粒、孢子互相排斥。快捷键 %d",
+		"球粒（中性基线）：轻重均衡，吸光/代谢/耗养取默认值；与球粒、杆体、孢子强吸引，与片体弱吸引，与晶粒仅短程排斥；受介质阻力与压力影响。快捷键 %d",
+		"杆体（追光者）：吸光 +15%%、耗养 -10%%，偏好高养分格（吸光随养分^1.15）；与球粒、孢子强吸引，与片体中等吸引，与晶粒仅短程排斥；受介质阻力与压力影响。快捷键 %d",
+		"片体（储能箱）：移动慢、代谢低、耐贫养、死亡归还 +30%%；与同形态强吸引，与晶粒/杆体等中等或弱吸引，与孢子弱吸引；受介质阻力与压力影响。快捷键 %d",
+		"孢子（速生者）：移动快、吸光强、代谢高、寿命短、繁殖冷却短；与杆体/球粒强吸引，与同形态较强吸引，与片体弱吸引，与晶粒仅短程排斥；受介质阻力与压力影响。快捷键 %d",
+		"晶粒（回收者）：移动最慢、代谢低、寿命长、死亡归还 +50%%；与同形态、片体吸引，与球粒、杆体、孢子仅短程排斥；受介质阻力与压力影响。快捷键 %d",
 	]
 	for i in ProtoConfig.KIND_COUNT:
 		var kind_button := _make_button(ProtoConfig.KIND_NAMES[i])
@@ -280,6 +288,15 @@ func _build_toolbar() -> PanelContainer:
 	_show_nutrient_button.toggled.connect(_on_show_nutrient_toggled)
 	row2.add_child(_show_nutrient_button)
 
+	_show_medium_button = CheckButton.new()
+	_show_medium_button.text = "显示介质"
+	_show_medium_button.button_pressed = true
+	_show_medium_button.tooltip_text = "显示或隐藏介质叠层：蓝色越深密度越高，亮线表示流向"
+	_show_medium_button.focus_mode = Control.FOCUS_NONE
+	_show_medium_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_show_medium_button.toggled.connect(_on_show_medium_toggled)
+	row2.add_child(_show_medium_button)
+
 	_wrap_button = CheckButton.new()
 	_wrap_button.text = "边界环绕"
 	_wrap_button.tooltip_text = "开启后，越过边界的单元从对边绕回（环形培养皿）"
@@ -296,7 +313,7 @@ func _build_toolbar() -> PanelContainer:
 
 	_params_button = _make_button("参数面板")
 	_params_button.toggle_mode = true
-	_params_button.tooltip_text = "展开或收起画布右侧的 7 个环境与能量参数"
+	_params_button.tooltip_text = "展开或收起画布右侧的环境、能量与介质参数"
 	_params_button.toggled.connect(_on_params_toggled)
 	row2.add_child(_params_button)
 
@@ -355,6 +372,24 @@ func _build_params_panel() -> PanelContainer:
 	_nutrient_use_value = use_col[1]
 	_nutrient_use_slider.tooltip_text = "缩放吸光造成的养分消耗，不影响吸光本身"
 	_nutrient_use_slider.value_changed.connect(_on_nutrient_use_changed)
+
+	var drag_col := _make_param_column(grid, "介质阻力", ProtoConfig.MEDIUM_DRAG_MIN, ProtoConfig.MEDIUM_DRAG_MAX, 0.1, ProtoConfig.MEDIUM_DRAG_DEFAULT, "%.2f")
+	_medium_drag_slider = drag_col[0]
+	_medium_drag_value = drag_col[1]
+	_medium_drag_slider.tooltip_text = "单元与介质相对速度受到的阻力倍率（按局部介质密度缩放）"
+	_medium_drag_slider.value_changed.connect(_on_medium_drag_changed)
+
+	var stiffness_col := _make_param_column(grid, "介质刚度", ProtoConfig.MEDIUM_STIFFNESS_MIN, ProtoConfig.MEDIUM_STIFFNESS_MAX, 5.0, ProtoConfig.MEDIUM_STIFFNESS_DEFAULT, "%.0f")
+	_medium_stiffness_slider = stiffness_col[0]
+	_medium_stiffness_value = stiffness_col[1]
+	_medium_stiffness_slider.tooltip_text = "介质被单元占据体积压缩后产生压力的刚度；0 表示关闭压力流动"
+	_medium_stiffness_slider.value_changed.connect(_on_medium_stiffness_changed)
+
+	var diffusion_col := _make_param_column(grid, "养分扩散", ProtoConfig.NUTRIENT_DIFFUSION_MIN, ProtoConfig.NUTRIENT_DIFFUSION_MAX, 0.01, ProtoConfig.NUTRIENT_DIFFUSION_DEFAULT, "%.2f")
+	_nutrient_diffusion_slider = diffusion_col[0]
+	_nutrient_diffusion_value = diffusion_col[1]
+	_nutrient_diffusion_slider.tooltip_text = "溶解在介质中的养分向邻近格扩散的速率"
+	_nutrient_diffusion_slider.value_changed.connect(_on_nutrient_diffusion_changed)
 
 	return panel
 
@@ -832,6 +867,25 @@ func _on_nutrient_use_changed(value: float) -> void:
 
 func _on_show_nutrient_toggled(enabled: bool) -> void:
 	_view.set_show_nutrient(enabled)
+
+
+func _on_show_medium_toggled(enabled: bool) -> void:
+	_view.set_show_medium(enabled)
+
+
+func _on_medium_drag_changed(value: float) -> void:
+	_world.medium_drag = value
+	_medium_drag_value.text = "%.2f" % value
+
+
+func _on_medium_stiffness_changed(value: float) -> void:
+	_world.medium_stiffness = value
+	_medium_stiffness_value.text = "%.0f" % value
+
+
+func _on_nutrient_diffusion_changed(value: float) -> void:
+	_world.nutrient_diffusion = value
+	_nutrient_diffusion_value.text = "%.2f" % value
 
 
 func _on_goal_mode_selected(index: int) -> void:

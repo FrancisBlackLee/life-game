@@ -1,6 +1,7 @@
 extends RefCounted
 ## Read-only configuration for the Proto-Life simulation: kinds, states,
-## energy rates, thresholds, default parameters, force matrix and palette.
+## energy rates, thresholds, default parameters, pair potential, medium field
+## parameters and palette.
 ## Both the simulation core (proto_world.gd) and the UI read from here.
 
 # --- World -----------------------------------------------------------------
@@ -33,9 +34,13 @@ const DEFAULT_SPEED := 60
 const MAX_STEPS_PER_FRAME := 4
 
 # --- Motion ----------------------------------------------------------------
-const DAMPING := 1.0
 const MAX_SPEED := 140.0
-const CONTACT_ACCEL := 900.0
+## Lennard-Jones short-range softening (fraction of equilibrium distance).
+const LJ_SOFTENING := 0.35
+## Hard per-unit acceleration cap for LJ + medium pressure forces.
+const LJ_MAX_ACCEL := 3000.0
+## Fraction of effect_range at which the LJ force starts switching off.
+const LJ_SWITCH_FRACTION := 0.85
 const HEADING_TURN_RATE := 8.0
 const HEADING_MIN_SPEED := 5.0
 
@@ -101,18 +106,17 @@ const METABOLIC_ACTIVE := 0.04
 const LEAK_CHARGED := 0.03
 const LEAK_REST := 0.01
 
-# --- Force matrix ----------------------------------------------------------
-## Row = acting kind, column = receiving kind. Positive = attraction,
-## negative = repulsion. Asymmetric on purpose (chasing / avoiding).
-## Pair examples:
-##   MOTE/ROD/SPORE mutually attract; SPORE chases PLATE while PLATE flees it;
-##   PLATE and CRYSTAL attract each other; CRYSTAL repels MOTE and SPORE.
-const FORCE_MATRIX := [
-	[0.5, 0.8, 0.7, 0.35, -0.2], # MOTE
-	[0.4, 0.5, 0.6, 0.85, 0.2], # ROD
-	[-0.3, 0.3, -0.2, 0.5, 0.6], # PLATE
-	[0.9, 0.65, -0.4, 0.25, -0.3], # SPORE
-	[-0.15, -0.15, 0.55, -0.25, 0.15], # CRYSTAL
+# --- Lennard-Jones pair potential -----------------------------------------
+## Symmetric kind-pair affinity matrix (rows/cols follow Kind): 1.0 = full
+## LJ well depth, (0, 1) = weaker attraction, 0.0 = short-range repulsion only.
+## Equilibrium distance of a pair is r_i + r_j; below it the pair repels, above
+## it the pair attracts until the effect_range cutoff.
+const PAIR_WELL_MATRIX := [
+	[1.0, 0.7, 0.4, 0.7, 0.0], # MOTE
+	[0.7, 1.0, 0.5, 0.8, 0.0], # ROD
+	[0.4, 0.5, 1.0, 0.2, 0.7], # PLATE
+	[0.7, 0.8, 0.2, 1.0, 0.0], # SPORE
+	[0.0, 0.0, 0.7, 0.0, 1.0], # CRYSTAL
 ]
 
 # --- Contact exchange matrix ----------------------------------------------
@@ -152,6 +156,28 @@ const NUTRIENT_USE_DEFAULT := 1.0
 const NUTRIENT_BRUSH_RADIUS := 40.0
 const NUTRIENT_BRUSH_AMOUNT := 0.25
 const NUTRIENT_PAINT_SPACING := 18.0
+
+# --- Medium field (water-like continuous medium) ---------------------------
+## Shares the nutrient grid (32x20). Each cell stores medium mass and velocity;
+## solid fraction / free volume / density / pressure are derived every step.
+const MEDIUM_REST_DENSITY := 1.0
+const MEDIUM_MAX_SOLID_FRACTION := 0.95
+const MEDIUM_DRAG_MIN := 0.0
+const MEDIUM_DRAG_MAX := 6.0
+const MEDIUM_DRAG_DEFAULT := 1.0
+const MEDIUM_STIFFNESS_MIN := 0.0
+const MEDIUM_STIFFNESS_MAX := 400.0
+const MEDIUM_STIFFNESS_DEFAULT := 120.0
+## Unit pressure force = -grad(p) * unit_area / unit_mass * this scale.
+const MEDIUM_PRESSURE_FORCE_SCALE := 0.1
+const MEDIUM_PRESSURE_ACCEL_MAX := 800.0
+## Medium velocity diffusion (viscosity) and flow damping, per second.
+const MEDIUM_VISCOSITY := 1.0
+const MEDIUM_FLOW_DAMPING := 0.5
+const MEDIUM_MAX_SPEED := 80.0
+const NUTRIENT_DIFFUSION_MIN := 0.0
+const NUTRIENT_DIFFUSION_MAX := 1.0
+const NUTRIENT_DIFFUSION_DEFAULT := 0.05
 
 
 # --- Genetics and evolution ------------------------------------------------
@@ -204,5 +230,8 @@ const COLOR_WORLD_EDGE := Color("2b4c5f")
 const COLOR_PLATE_GRID := Color(1.0, 1.0, 1.0, 0.025)
 const COLOR_NUTRIENT_LOW := Color("141d24")
 const COLOR_NUTRIENT_HIGH := Color("1b3b31")
+const COLOR_MEDIUM_LOW := Color("0c1f2c")
+const COLOR_MEDIUM_HIGH := Color("24607e")
+const COLOR_MEDIUM_FLOW := Color("9fdcff")
 const COLOR_BRUSH_FERTILIZE := Color("9ff5d6")
 const COLOR_BRUSH_DEPLETE := Color("e8a35c")

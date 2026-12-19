@@ -19,6 +19,7 @@ var world: ProtoWorld = null
 var brush_kind: int = ProtoConfig.Kind.MOTE
 var tool: int = ProtoConfig.Tool.SEED
 var show_nutrient: bool = true
+var show_medium: bool = true
 
 var _scale: float = 1.0
 var _origin := Vector2.ZERO
@@ -56,6 +57,11 @@ func set_tool(new_tool: int) -> void:
 
 func set_show_nutrient(enabled: bool) -> void:
 	show_nutrient = enabled
+	queue_redraw()
+
+
+func set_show_medium(enabled: bool) -> void:
+	show_medium = enabled
 	queue_redraw()
 
 
@@ -120,6 +126,12 @@ func _draw() -> void:
 	if show_nutrient:
 		_draw_nutrient_field(rect)
 
+	# Medium overlay: density tint and flow streaks, drawn under the units so
+	# unit state colours remain readable. Nutrient and medium layers toggle
+	# independently.
+	if show_medium:
+		_draw_medium_field(rect)
+
 	# Faint reference grid every 160 logical pixels, so motion is readable.
 	var grid_step := 160.0
 	var gx := grid_step
@@ -183,6 +195,40 @@ func _draw_nutrient_field(rect: Rect2) -> void:
 			var color := ProtoConfig.COLOR_NUTRIENT_LOW.lerp(ProtoConfig.COLOR_NUTRIENT_HIGH, clampf(q, 0.0, 1.0))
 			var pos := rect.position + Vector2(col * col_w, row * row_h) * _scale
 			draw_rect(Rect2(pos, cell_size), color)
+
+
+func _draw_medium_field(rect: Rect2) -> void:
+	if world.medium_density.is_empty():
+		return
+	var col_w: float = world.width / float(ProtoConfig.ENV_COLS)
+	var row_h: float = world.height / float(ProtoConfig.ENV_ROWS)
+	var cell_size := Vector2(col_w, row_h) * _scale
+	var tint_alpha := 0.34 if show_nutrient else 0.62
+	var rest: float = ProtoConfig.MEDIUM_REST_DENSITY
+	for row in ProtoConfig.ENV_ROWS:
+		for col in ProtoConfig.ENV_COLS:
+			var idx := row * ProtoConfig.ENV_COLS + col
+			var ratio: float = world.medium_density[idx] / rest
+			var t := clampf((ratio - 0.45) / 1.55, 0.0, 1.0)
+			var color: Color = ProtoConfig.COLOR_MEDIUM_LOW.lerp(ProtoConfig.COLOR_MEDIUM_HIGH, t)
+			color.a = tint_alpha
+			var pos := rect.position + Vector2(col * col_w, row * row_h) * _scale
+			draw_rect(Rect2(pos, cell_size), color)
+	# Flow streaks, brighter and longer as speed rises.
+	var flow_color: Color = ProtoConfig.COLOR_MEDIUM_FLOW
+	for row in ProtoConfig.ENV_ROWS:
+		for col in ProtoConfig.ENV_COLS:
+			var idx := row * ProtoConfig.ENV_COLS + col
+			var v: Vector2 = world.medium_velocity[idx]
+			var speed := v.length()
+			if speed < 0.005:
+				continue
+			var norm := clampf(speed / ProtoConfig.MEDIUM_MAX_SPEED, 0.0, 1.0)
+			var dir := v / speed
+			var center := rect.position + Vector2((col + 0.5) * col_w, (row + 0.5) * row_h) * _scale
+			var length_px := (3.0 + 13.0 * sqrt(norm)) * _scale
+			var half := dir * length_px * 0.5
+			draw_line(center - half, center + half, Color(flow_color.r, flow_color.g, flow_color.b, 0.35 + 0.45 * norm), maxf(1.0, 1.3 * _scale), true)
 
 
 func _draw_brush_preview(hp: Vector2) -> void:

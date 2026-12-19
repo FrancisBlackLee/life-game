@@ -22,6 +22,9 @@ func _run() -> void:
 	ok = _bench("600 units x 120 (stress params)", 600, 120, {
 		"light": 3.0, "force_strength": 120.0, "effect_range": 160.0,
 		"exchange_rate": 12.0, "metabolism_scale": ProtoConfig.METABOLISM_SCALE_MAX,
+		"medium_drag": ProtoConfig.MEDIUM_DRAG_MAX,
+		"medium_stiffness": ProtoConfig.MEDIUM_STIFFNESS_MAX,
+		"nutrient_diffusion": ProtoConfig.NUTRIENT_DIFFUSION_MAX,
 	}, false) and ok
 	if ok:
 		print("All Proto-Life benchmark targets passed.")

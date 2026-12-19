@@ -2,7 +2,7 @@
 
 # Life · Proto-Life (Godot Edition)
 
-A Godot 4 project based on Conway's Game of Life. The main version, **Proto-Life v0.4**, replaces the binary live/dead grid with a continuous 2D "petri dish": units have different shapes, states, energy, and heritable genes, and are driven by light, metabolism, contact exchange, and a spatial nutrient field; they move and self-organize under a force matrix, reproduce, mutate, and evolve. v0.4 expands the base unit kinds from three to five (adding Spore and Crystal), gives each kind distinct physical, environmental, and interaction traits, and docks the parameter panel on the right side of the dish. The classic Conway's Game of Life is still available as a separate scene.
+A Godot 4 project based on Conway's Game of Life. The main version, **Proto-Life v0.5**, replaces the binary live/dead grid with a continuous 2D "petri dish": units have different shapes, states, energy, and heritable genes, and are driven by light, metabolism, contact exchange, a spatial nutrient field, and a continuous medium field; they move, self-organize, reproduce, mutate, and evolve under a reciprocal Lennard-Jones-style distance potential. v0.5 replaces the old asymmetric force matrix and contact positional correction with a symmetric distance-dependent potential, introduces a water-like continuous medium field (units displace medium by their volume, while medium pressure and drag push back on units), and dissolves nutrients in the medium so they advect and diffuse with its flow; the right-side parameter panel gains medium parameters and the toolbar gains a "Show medium" toggle. The classic Conway's Game of Life is still available as a separate scene.
 
 ![Proto-Life screenshot](docs/screenshot.png)
 
@@ -89,31 +89,37 @@ Every unit carries 4 heritable traits (genes) with values in `0.5..1.5`; manuall
 - **Lineage statistics**: the world tracks `births`, `deaths`, `fusions`, historical highest generation `max_generation`, the number of living lineages `living_lineages`, the mean genes of living units `mean_genes`, the dominant lineage (the lineage with the most living units; ties go to the smaller ID) with its mean generation and mean genes, and `evolved_count`, the number of living units at generation 3 or higher. Clearing and random seeding reset historical statistics; switching goal modes resets only goal state and timing, keeping units, nutrients, and statistics.
 - All mutations and offspring position directions use only the world's own random number generator, so with the same seed and parameters the simulation and snapshots are fully reproducible.
 
-### Environment and Nutrient Field
+### Environment, Nutrient, and Medium Field
 
-- The dish carries a 32×20 nutrient field (40×40 logical pixels per cell, 640 cells total); each cell holds a value 0..1 and starts at 1.0.
-- Unit absorption = base absorption rate × light × `q^nutrient exponent` × absorption multiplier × efficiency, where the exponent, absorption multiplier, and efficiency come from the kind and genes; at `q=0` no light is absorbed.
-- Light absorption consumes local nutrient: `consumption = absorbed light energy / 80 × nutrient-use multiplier × kind nutrient-use multiplier` (one full nutrient cell corresponds to about 80 energy); consumption from multiple units in the same cell is summed, and nutrient is clamped to 0..1.
-- After consumption, each step regenerates nutrient logistically: `q ← clamp(q + nutrient regeneration rate × light × (1 − q) × dt, 0, 1)`; default 0.04/s, and regeneration stops when light is 0.
-- The nutrient overlay is drawn between the background and the units (depleted `#141d24` to full `#1b3b31`); the top stats bar shows average nutrient percentage, and the "Show nutrients" toolbar toggle hides the overlay.
+- The dish carries a 32×20 nutrient field and medium field (40×40 logical pixels per cell, 640 cells total); both share the same grid.
+- Each medium cell stores medium mass and velocity, initially density 1.0 and zero velocity. Units add their solid fraction `πr² / cell area` to the cell containing their centre (capped at 0.95); free volume `V_free = cell area × (1 − solid fraction)`, density `ρ = mass / max(V_free, epsilon)`, and pressure `p = stiffness × (ρ / rest density − 1)`. So even when several units crowd into one cell, some medium remains in its pores.
+- Each simulation step: first compute pressure acceleration `−∇p / ρ` from the pressure gradient; update medium velocity by `pressure acceleration × dt`, relax it toward the average of the four neighbour velocities with viscosity (`min(1, 1.0 × dt)`), damp it by `exp(−0.5 × dt)`, and cap it at 80 px/s. Medium mass is then transported by finite-volume upwind face flux using face velocities averaged from the two adjacent cells (wrap connects across edges, otherwise no flux out of bounds); the step's floating-point rounding residual is added to the heaviest cell to keep total mass conserved.
+- A unit's pressure acceleration is `−∇p / ρ × (unit area / mass) × 0.1` (capped at 800 px/s²); its velocity is also relaxed toward the cell's medium velocity by drag: `v ← v_medium + (v − v_medium) × exp(−drag × ρ/rest density × dt)`, then speed-capped. Default medium drag is 1.0; raising it makes the medium carry or slow units more strongly.
+- Nutrient (0..1) is defined as a substance dissolved in the medium: each step it is consumed by light absorption, advected by finite-volume upwind flux using the medium velocity, then explicitly diffused to the four neighbours at the "Nutrient diffusion" coefficient (default 0.05/s, clamped to 0..1); finally it regenerates logistically `q ← clamp(q + nutrient regeneration rate × light × (1 − q) × dt, 0, 1)`.
+- Unit absorption = base absorption rate × light × `q^nutrient exponent × available volume fraction` × absorption multiplier × efficiency, where available volume fraction = `1 − solid fraction`; a cell almost filled with units cannot absorb nutrient from the medium. Light absorption consumes local nutrient: `consumption = absorbed light energy / 80 × nutrient-use multiplier × kind nutrient-use multiplier`.
+- Display layers are separate: the nutrient overlay is controlled by the "Show nutrients" toggle (depleted `#141d24` to full `#1b3b31`); the medium overlay is controlled by "Show medium", using dark-to-light blue for density and light streaks for flow, drawn between the background and the units without covering unit state colours. The top stats bar shows average nutrient percentage.
 
 ### Movement and Interactions
 
-- Units move in a continuous space of logical size 1280×800, with maximum speed `140 × motility gene × kind speed-limit multiplier` and damping; with "Wrap edges" enabled, units crossing an edge return from the opposite side.
-- Two touching units get strong repulsive acceleration and positional separation to avoid stacking together; contact energy exchange is also multiplied by a per-kind-pair factor (see the table below).
-- When the distance is between the sum of the two radii and the effect range, the pair is influenced by the kind-to-kind force matrix (row = acting kind, column = receiving kind; positive = attraction, negative = repulsion), with the resulting acceleration divided by mass; the matrix is deliberately asymmetric, which produces emergent chasing and avoiding behaviors.
+- Units move in a continuous space of logical size 1280×800, with maximum speed `140 × motility gene × kind speed-limit multiplier`, affected by medium drag and pressure; with "Wrap edges" enabled, units crossing an edge return from the opposite side, and the medium/nutrient boundaries connect accordingly.
+- Every pair of units interacts through a reciprocal Lennard-Jones-style potential (both kinds receive equal-magnitude, opposite forces, scaled by mass into acceleration):
+  - Equilibrium distance `r_eq = r_i + r_j`: pairs repel when closer than `r_eq` and attract when farther apart.
+  - For short-range stability a softening kernel is used: `soft = 0.35 × r_eq`, `σ = sqrt(r_eq² + soft²) / 2^(1/6)`, `r_eff = sqrt(r² + soft²)`; the cutoff radius is the "Effect range" slider (at least 1 px), with the force tapered smoothly to zero by smoothstep between `0.85 × cutoff` and the cutoff.
+  - If the kind-pair affinity `A_ij = 0`, only short-range repulsion exists: `F = (24 × force strength × σ / r_eff) × 2 × (σ / r_eff)^12`; otherwise the well depth is `ε = force strength × A_ij × σ` and the force is `F = (24 × ε / r_eff) × (2 × (σ / r_eff)^12 − (σ / r_eff)^6)`. Along the line of action a positive scalar is repulsive and a negative one attractive; the "Force strength" slider is the global multiplier.
+  - Each step, the total acceleration of a unit (LJ force + medium pressure) is capped at `LJ_MAX_ACCEL = 3000 px/s²`; coincident positions use a deterministic direction derived from unit IDs to avoid NaNs. The old direct positional overlap correction and asymmetric triangular force matrix are removed and replaced by LJ short-range repulsion.
+- When the centre distance between two units is at most the sum of their radii, contact energy exchange and fusion still trigger (separate from the LJ force). Contact energy exchange is scaled by the kind-pair multiplier (table below), computed from the difference in energy ratios without overshooting the single-step equilibrium, keeping total energy conserved.
 
-**Kind-to-kind force matrix**:
+**Kind-pair affinity matrix** (symmetric, used as `A_ij` in the LJ well depth):
 
-| Acting kind＼Receiving kind | Mote | Rod | Plate | Spore | Crystal |
-| --- | --- | --- | --- | --- | --- |
-| Mote | 0.5 | 0.8 | 0.7 | 0.35 | -0.2 |
-| Rod | 0.4 | 0.5 | 0.6 | 0.85 | 0.2 |
-| Plate | -0.3 | 0.3 | -0.2 | 0.5 | 0.6 |
-| Spore | 0.9 | 0.65 | -0.4 | 0.25 | -0.3 |
-| Crystal | -0.15 | -0.15 | 0.55 | -0.25 | 0.15 |
+| Kind | Mote | Rod | Plate | Spore | Crystal |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mote | 1.0 | 0.7 | 0.4 | 0.7 | 0.0 |
+| Rod | 0.7 | 1.0 | 0.5 | 0.8 | 0.0 |
+| Plate | 0.4 | 0.5 | 1.0 | 0.2 | 0.7 |
+| Spore | 0.7 | 0.8 | 0.2 | 1.0 | 0.0 |
+| Crystal | 0.0 | 0.0 | 0.7 | 0.0 | 1.0 |
 
-For example, the Spore-Plate coefficients are asymmetric (Spore on Plate -0.4, Plate on Spore +0.5), which in practice means Spores chase Plates while Plates flee Spores; Plates and Crystals attract each other; Crystals repel Motes and Spores; Rods attract Crystals yet are chased by them. The force-strength slider is an overall multiplier on the matrix coefficients.
+1.0 is the full well depth, values between 0 and 1 are weaker attraction, and 0 means short-range repulsion only (e.g. Crystal with Mote, Rod, and Spore, and Mote with Crystal). Because the forces are reciprocal there is no longer any built-in "chasing" or "fleeing" directionality; the matrix expresses which kinds attract each other and how strongly.
 
 **Contact energy exchange matrix** (symmetric multipliers, 1.0 is the default rate; >1 exchanges faster, <1 slower):
 
@@ -129,7 +135,7 @@ For example, Rods and Spores exchange fastest (1.3×), Plates and Spores slowest
 
 ### Parameter Panel
 
-Click the "Parameter panel" button on the right of the toolbar to expand/collapse 7 live-adjustable sliders docked on the right side of the dish (arranged in a two-column grid). When the panel is open, the dish narrows to make room horizontally while keeping its aspect ratio and minimum usable size; everything remains usable at the minimum 1080×700 window.
+Click the "Parameter panel" button on the right of the toolbar to expand/collapse 10 live-adjustable sliders docked on the right side of the dish (arranged in a two-column grid). When the panel is open, the dish narrows to make room horizontally while keeping its aspect ratio and minimum usable size; everything remains usable at the minimum 1080×700 window.
 
 | Parameter | Range | Default |
 | --- | --- | --- |
@@ -140,8 +146,11 @@ Click the "Parameter panel" button on the right of the toolbar to expand/collaps
 | Metabolism multiplier | 0.25..2.0 | 1 |
 | Nutrient regeneration | 0..0.2 /s, step 0.01 | 0.04 /s |
 | Nutrient-use multiplier | 0.25..2.0, step 0.05 | 1.00× |
+| Medium drag | 0..6, step 0.1 | 1.00 |
+| Medium stiffness | 0..400, step 5 | 120 |
+| Nutrient diffusion | 0..1, step 0.01 | 0.05 |
 
-Nutrient regeneration and nutrient-use multiplier only affect the environment layer: the former does not scale unit metabolism, and the latter only scales nutrient deduction from light absorption without changing the absorbed amount.
+Nutrient regeneration and nutrient-use multiplier only affect the environment layer: the former does not scale unit metabolism, and the latter only scales nutrient deduction from light absorption without changing the absorbed amount. Medium drag controls how strongly units are carried or damped by the medium; medium stiffness determines the pressure produced by density changes (0 disables pressure while the medium keeps its mass and velocity); nutrient diffusion only controls nutrient spreading in the medium, and 0 leaves only advection with the medium.
 
 ### Challenge Goals
 
@@ -152,8 +161,10 @@ The dropdown on the left of the goal bar switches between three modes; switching
 - **Evolution Challenge**: have at least 5 living units at generation 3 or higher for 5 consecutive seconds; while waiting for seeding it shows "等待播种 · 世代≥3 0/5", in progress it shows "世代≥3 X/5 · 连续维持 T/5.0 s", and on success it shows "演化形成 ✓ · 可继续自由观察".
 - **Failure** (shared by all three modes): the board is emptied (extinction), or no ACTIVE/CHARGED unit exists for 10 consecutive seconds (dormancy); after failure, press "Random seeding" to retry.
 - Random seeding clears the dish and uniformly places 80 units (an equal-probability mix of the five kinds; initial energy 0.2..0.45×capacity, each gene sampled uniformly in 0.75..1.25), restores the nutrient field to full, zeros evolution statistics, then pauses.
-- Measured with default parameters (20 random seeds, 60 seconds each): Petri Dish Challenge 20/20 achieved in 8.25–9.43 s (median 8.73 s), with 85–106 units per seed at 60 s; Oasis Challenge 20/20 achieved in 8.78–14.98 s (median 9.46 s), with 88–113 units at 60 s.
-- Measured with default parameters (20 random seeds, up to 120 seconds each, wrap edges on): the Evolution Challenge is achieved by 13/20 seeds in 23.6–112.1 s (median 77.00 s); at success or at the 120 s mark, peak population is 95–124 units, highest generation is 7, and the 600-unit cap is never reached. The other 7 seeds are still in progress at 120 s, neither extinct nor dormant, reflecting ecological divergence among the five kinds over longer runs — Crystals and Plates usually dominate, Spores tend to be scarce, and in some seeds Spores or Rods fall to 0. With light set to 0, energy runs out, the system goes dormant, and the goal fails — showing that energy flow is still part of the causal chain that keeps the system active.
+- Measured with default parameters (v0.5, 20 random seeds, wrap edges off):
+  - Petri Dish Challenge 20/20 achieved in 8.92–10.17 s (median 9.53 s).
+  - Oasis Challenge 20/20 achieved in 9.57–15.03 s (median 10.41 s).
+  - Evolution Challenge 20/20 achieved in 61.6–105.4 s (median 78.35 s); the reciprocal potential and medium field make evolution take longer than in v0.3, but every seed succeeds within 120 s with no extinction, dormancy, or numerical instability.
 
 ### UI and Statistics
 
@@ -176,8 +187,9 @@ The dropdown on the left of the goal bar switches between three modes; switching
 | Tool buttons, Q / E | Select the Seed / Fertilize / Deplete brush (Q fertilize, E deplete) |
 | Speed slider | 1–60 steps/s, default 60 |
 | Show nutrients | Toggle the nutrient field overlay (on by default) |
+| Show medium | Toggle the medium field overlay (on by default): blue depth shows density, light streaks show flow |
 | Wrap edges | When enabled, left/right and top/bottom edges connect |
-| Parameter panel | Expand/collapse the 7 force, energy, and environment parameters docked on the right side of the dish |
+| Parameter panel | Expand/collapse the 10 force, energy, environment, and medium parameters docked on the right side of the dish |
 | Evolution panel | Expand/collapse births/deaths/fusions, mean genes, and dominant lineage information |
 | Goal selector | Switch between Petri Dish Challenge, Oasis Challenge, and Evolution Challenge (resets timing, keeps units, nutrients, and evolution statistics) |
 
@@ -191,24 +203,24 @@ The entry scene is `scenes/main.tscn` and keeps the original features: adjustabl
 project.godot              Project config (entry scene: scenes/proto.tscn)
 scenes/proto.tscn          Proto-Life main scene: a Control root node with proto_main.gd attached
 scenes/main.tscn           Classic Conway mode scene
-scripts/proto/proto_config.gd  Constants: five kinds, kind-trait multipliers, force/exchange matrices, states/thresholds/energy rates/palette/environment/tools/goal/genes and lifecycle
-scripts/proto/proto_world.gd   Proto-Life simulation core (no rendering dependency, runs headless; includes kind traits, nutrient field, goal modes, genes, and evolution)
-scripts/proto/proto_view.gd    Dish rendering, nutrient overlay, tool brushes, canvas interaction
-scripts/proto/proto_main.gd    UI construction, controls (tools/sliders/goal selector/evolution panel/right-side parameter panel), shortcuts, objective status bar
+scripts/proto/proto_config.gd  Constants: five kinds, kind-trait multipliers, affinity/exchange matrices, LJ potential and softening/cutoff, states/thresholds/energy rates/palette/environment/tools/goal/genes/medium and nutrient transport
+scripts/proto/proto_world.gd   Proto-Life simulation core (no rendering dependency, runs headless; includes kind traits, nutrient and medium fields, LJ potential, goal modes, genes, and evolution)
+scripts/proto/proto_view.gd    Dish rendering, nutrient and medium overlays, tool brushes, canvas interaction
+scripts/proto/proto_main.gd    UI construction, controls (tools/sliders/goal selector/evolution panel/right-side parameter panel/show-medium toggle), shortcuts, objective status bar
 scripts/life_grid.gd       Classic mode: grid size, evolution, wrapping, pattern placement
 scripts/board_view.gd      Classic mode: board rendering and mouse interaction
 scripts/main.gd            Classic mode: UI, stats, speed, and shortcuts
-tests/test_proto_world.gd  Simulation core tests (462 assertions)
-tests/test_proto_ui.gd     Proto-Life UI integration tests (392 assertions)
+tests/test_proto_world.gd  Simulation core tests (546 assertions)
+tests/test_proto_ui.gd     Proto-Life UI integration tests (429 assertions)
 tests/test_life_grid.gd    Classic mode grid-logic tests (91 assertions)
 tests/test_ui.gd           Classic mode UI integration tests (63 assertions)
 tests/bench_proto_world.gd Simulation core performance benchmark
-docs/screenshot.png        Proto-Life v0.4 screenshot
+docs/screenshot.png        Proto-Life v0.5 screenshot
 docs/plans/minimal-playable.md      Proto-Life v0.1 design and milestones (English version: .en.md)
 docs/plans/v0.2-ecology.md          Proto-Life v0.2 environment and ecology plan and measurements (English version: .en.md)
 docs/plans/v0.3-genetics.md         Proto-Life v0.3 genetics and evolution plan and measurements (English version: .en.md)
 docs/plans/v0.4-kinds.md            Proto-Life v0.4 five kinds and interactions design (English version: .en.md)
-docs/plans/v0.5-medium.md           Proto-Life v0.5 distance-dependent potential and medium field plan (English version: .en.md)
+docs/plans/v0.5-medium.md           Proto-Life v0.5 distance-dependent potential and medium field plan and measurements (English version: .en.md)
 ```
 
 ## Tests and Benchmark
@@ -223,14 +235,14 @@ Godot_v4.7.2-stable_win64_console.exe --headless --path . --script res://tests/t
 Godot_v4.7.2-stable_win64_console.exe --headless --path . --script res://tests/bench_proto_world.gd
 ```
 
-Benchmark results on the development machine (headless, including five-kinds and lifecycle statistics):
+Benchmark results on the development machine (headless, including five kinds, lifecycle statistics, LJ potential, nutrient, and medium fields):
 
 | Case | Time/step | Speed | Relative to real time (60 steps/s) |
 | --- | --- | --- | --- |
-| 80 units × 600 steps (default params) | 1.098 ms | ~911 steps/s | 15.2× |
-| 300 units × 300 steps (default params) | 5.987 ms | ~167 steps/s | 2.8× |
-| 600 units × 120 steps (default params) | 18.460 ms | ~54 steps/s | 0.9× |
-| 600 units × 120 steps (all parameters extreme) | 40.211 ms | ~25 steps/s | 0.4× |
+| 80 units × 600 steps (default params) | 5.582 ms | ~179 steps/s | 3.0× |
+| 300 units × 300 steps (default params) | 11.724 ms | ~85 steps/s | 1.4× |
+| 600 units × 120 steps (default params) | 27.459 ms | ~36 steps/s | 0.6× |
+| 600 units × 120 steps (all parameters extreme, including extreme medium params) | 55.225 ms | ~18 steps/s | 0.3× |
 
 The benchmark script exits non-zero if 300 units fail to reach 60 steps/s. If the `.godot` cache is missing on first run, execute `--import` once first.
 

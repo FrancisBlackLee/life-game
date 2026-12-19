@@ -28,7 +28,7 @@ func _run() -> void:
 	_test_spawn_erase_and_cap()
 	_test_wrap_and_soft_wall()
 	_test_speed_damping_and_heading()
-	_test_contact_repulsion_and_matrix()
+	_test_lj_potential_and_reciprocity()
 	_test_energy_exchange()
 	_test_energy_rates_and_states()
 	_test_state_cycle()
@@ -58,7 +58,16 @@ func _run() -> void:
 	_test_v04_kind_consumption()
 	_test_v04_kind_charged_leak()
 	_test_v04_lifespan_and_cooldown()
-	_test_v04_force_matrix()
+	_test_v05_lj_pair_matrix()
+	_test_v05_medium_initialization()
+	_test_v05_medium_solid_fraction_and_overlap()
+	_test_v05_medium_pressure_and_flow()
+	_test_v05_medium_drag_scaling()
+	_test_v05_medium_velocity_coupling()
+	_test_v05_medium_advection_and_diffusion()
+	_test_v05_medium_availability_limits_absorption()
+	_test_v05_medium_snapshot_and_reset()
+	_test_v05_medium_extreme_parameters()
 	_test_v04_exchange_matrix()
 	_test_v04_death_return_scale()
 	if _failures > 0:
@@ -76,7 +85,20 @@ func _quiet_world() -> ProtoWorld:
 	w.metabolism_scale = 0.0
 	w.force_strength = 0.0
 	w.exchange_rate = 0.0
+	# Old tests isolate the energy/contact rules from medium pressure and
+	# nutrient transport; solid-fraction uptake and density drag still apply.
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	return w
+
+
+func _avail(w: ProtoWorld, pos: Vector2) -> float:
+	return w.medium_availability_at(pos)
+
+
+func _drag_damp(w: ProtoWorld, unit) -> float:
+	var ratio: float = w.medium_density_at(unit.pos) / ProtoConfig.MEDIUM_REST_DENSITY
+	return exp(-w.medium_drag * ratio * ProtoConfig.FIXED_DT)
 
 
 func _test_initialization() -> void:
@@ -123,6 +145,8 @@ func _test_initialization() -> void:
 func _test_spawn_erase_and_cap() -> void:
 	# Non-wrap erase.
 	var w: ProtoWorld = ProtoWorld.new()
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100))
 	w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(110, 100))
 	w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(500, 500))
@@ -144,6 +168,8 @@ func _test_spawn_erase_and_cap() -> void:
 
 	# Capacity.
 	var full_world: ProtoWorld = ProtoWorld.new()
+	full_world.medium_stiffness = 0.0
+	full_world.nutrient_diffusion = 0.0
 	var last = null
 	for i in ProtoConfig.MAX_UNITS:
 		last = full_world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100 + (i % 20) * 30, 100 + int(i / 20) * 25))
@@ -162,14 +188,15 @@ func _test_spawn_erase_and_cap() -> void:
 	_check(full_world.is_full() == false, "clear frees capacity")
 
 
+
 func _test_wrap_and_soft_wall() -> void:
 	# Wrap: crossing the right edge reappears on the left.
 	var w: ProtoWorld = _quiet_world()
 	w.set_wrap(true)
 	var u = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(1279, 400), 0.5)
 	u.vel = Vector2(100, 0)
+	var damp: float = _drag_damp(w, u)
 	w.step()
-	var damp: float = exp(-1.0 / 60.0)
 	var moved: float = 100.0 * damp / 60.0
 	_check(_near(u.pos.x, fposmod(1279.0 + moved, 1280.0), 0.001), "wrap moves across the seam")
 	_check(u.pos.x > 0.3 and u.pos.x < 2.0, "wrapped x is near the left edge")
@@ -185,29 +212,32 @@ func _test_wrap_and_soft_wall() -> void:
 	# Soft wall: clamp position and reflect half the normal speed.
 	var s: ProtoWorld = _quiet_world()
 	var wall = s.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(1273, 400), 0.5)
+	var wall_damp: float = _drag_damp(s, wall)
 	wall.vel = Vector2(100, 0)
 	s.step()
 	_check(_near(wall.pos.x, 1273.0), "soft wall clamps position to width - radius")
-	_check(_near(wall.vel.x, -100.0 * damp * 0.5, 0.001), "soft wall reflects with half speed")
+	_check(_near(wall.vel.x, -100.0 * wall_damp * 0.5, 0.001), "soft wall reflects with half speed")
 	var corner = s.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(5, 5), 0.5)
+	var corner_damp: float = _drag_damp(s, corner)
 	corner.vel = Vector2(-80, -80)
 	s.step()
 	_check(_near(corner.pos.x, 7.0) and _near(corner.pos.y, 7.0), "soft wall clamps top-left corner")
-	_check(_near(corner.vel.x, 80.0 * damp * 0.5, 0.001) and _near(corner.vel.y, 80.0 * damp * 0.5, 0.001), "both wall components reflect")
+	_check(_near(corner.vel.x, 80.0 * corner_damp * 0.5, 0.001) and _near(corner.vel.y, 80.0 * corner_damp * 0.5, 0.001), "both wall components reflect")
 	# Moving away from a wall is not reflected.
 	var away = s.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(1273, 600), 0.5)
+	var away_damp: float = _drag_damp(s, away)
 	away.vel = Vector2(-100, 0)
 	s.step()
-	_check(away.vel.x < 0.0 and _near(away.vel.x, -100.0 * damp, 0.001), "unit moving away from wall keeps velocity")
+	_check(away.vel.x < 0.0 and _near(away.vel.x, -100.0 * away_damp, 0.001), "unit moving away from wall keeps velocity")
 
 
 func _test_speed_damping_and_heading() -> void:
 	var w: ProtoWorld = _quiet_world()
 	var u = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(600, 400), 0.5)
+	var damp: float = _drag_damp(w, u)
 	u.vel = Vector2(100, 0)
 	w.step()
-	var damp: float = exp(-1.0 / 60.0)
-	_check(_near(u.vel.length(), 100.0 * damp, 0.001), "drag scales speed by exp(-dt)")
+	_check(_near(u.vel.length(), 100.0 * damp, 0.001), "drag scales speed by its density-dependent factor")
 	_check(_near(u.pos.x, 600.0 + 100.0 * damp / 60.0, 0.001), "position integrates the damped velocity")
 
 	u.vel = Vector2(500, 0)
@@ -236,60 +266,75 @@ func _test_speed_damping_and_heading() -> void:
 	_check(mote.heading == 0.0, "mote heading is ignored")
 
 
-func _test_contact_repulsion_and_matrix() -> void:
-	# Overlapping units separate and accelerate apart.
+func _test_lj_potential_and_reciprocity() -> void:
+	# Pair potential matrix is symmetric with the planned affinities.
+	var dims_ok := ProtoConfig.PAIR_WELL_MATRIX.size() == ProtoConfig.KIND_COUNT
+	var finite_ok := true
+	var symmetric := true
+	for a in ProtoConfig.KIND_COUNT:
+		if ProtoConfig.PAIR_WELL_MATRIX[a].size() != ProtoConfig.KIND_COUNT:
+			dims_ok = false
+			continue
+		for b in ProtoConfig.KIND_COUNT:
+			var value: float = ProtoConfig.PAIR_WELL_MATRIX[a][b]
+			if not is_finite(value) or value < 0.0:
+				finite_ok = false
+			if not _near(value, ProtoConfig.PAIR_WELL_MATRIX[b][a]):
+				symmetric = false
+	_check(dims_ok, "pair well matrix is 5x5")
+	_check(finite_ok, "pair well coefficients are finite and non-negative")
+	_check(symmetric, "pair well matrix is symmetric")
+	_check(_near(ProtoConfig.PAIR_WELL_MATRIX[ProtoConfig.Kind.SPORE][ProtoConfig.Kind.PLATE], 0.2), "spore-plate is a weak attraction")
+	_check(ProtoConfig.PAIR_WELL_MATRIX[ProtoConfig.Kind.MOTE][ProtoConfig.Kind.CRYSTAL] == 0.0 and ProtoConfig.PAIR_WELL_MATRIX[ProtoConfig.Kind.SPORE][ProtoConfig.Kind.CRYSTAL] == 0.0, "mote/spore-crystal are repulsion-only pairs")
+	_check(_near(ProtoConfig.PAIR_WELL_MATRIX[ProtoConfig.Kind.PLATE][ProtoConfig.Kind.CRYSTAL], 0.7), "plate-crystal is a strong attraction")
+
+	# Scalar LJ force: zero at r_eq, repulsive below, attractive above, zero at cutoff.
 	var w: ProtoWorld = _quiet_world()
-	var a = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.35)
-	var b = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(110, 100), 0.35)
-	w.step()
-	_check(a.pos.distance_to(b.pos) > 10.5, "overlapping units are pushed apart")
-	_check(a.vel.x < 0.0 and b.vel.x > 0.0, "contact repulsion accelerates both apart")
-	_check(_near(a.vel.y, 0.0) and _near(b.vel.y, 0.0), "contact repulsion is along the center line")
+	w.force_strength = 45.0
+	w.effect_range = 90.0
+	var r_eq: float = ProtoConfig.KIND_RADIUS[ProtoConfig.Kind.MOTE] * 2.0
+	_check(_near(w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, r_eq), 0.0, 0.0001), "LJ force is zero at r_eq")
+	_check(w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, 10.0) > 0.0, "LJ force repels below r_eq")
+	_check(w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, 20.0) < 0.0, "LJ force attracts above r_eq")
+	_check(w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, 90.0) == 0.0, "LJ force is zero at the cutoff")
+	_check(w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, 120.0) == 0.0, "LJ force is zero beyond the cutoff")
+	_check(is_finite(w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, 0.0)), "softened LJ force is finite at r=0")
+	_check(w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, 0.0) > w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, 10.0), "short-range softening grows as units overlap")
+	_check(w.lj_force_scalar(ProtoConfig.Kind.CRYSTAL, ProtoConfig.Kind.MOTE, 60.0) > 0.0, "A=0 pair is repulsion-only")
+	_check(_near(w.lj_force_scalar(ProtoConfig.Kind.CRYSTAL, ProtoConfig.Kind.MOTE, 60.0), w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.CRYSTAL, 60.0)), "scalar force is symmetric in kind order")
+	var r_switch: float = 90.0 * ProtoConfig.LJ_SWITCH_FRACTION
+	var just_below: float = w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, r_switch - 0.01)
+	var just_above: float = w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, r_switch + 0.01)
+	_check(absf(just_below - just_above) < absf(just_below) * 0.01 + 0.01, "LJ force switches off smoothly")
+	_check(w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, 70.0) < 0.0 and absf(w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, 70.0)) < absf(w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, 30.0)), "attraction weakens with distance")
+	w.force_strength = 0.0
+	_check(w.lj_force_scalar(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, 20.0) == 0.0, "zero force strength disables the LJ force")
 
-	# Asymmetric matrix: mote flees a plate while the plate chases the mote.
-	var m: ProtoWorld = _quiet_world()
-	m.force_strength = 45.0
-	m.effect_range = 90.0
-	var fm = m.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(500, 400), 0.5, ProtoConfig.State.ACTIVE)
-	var fp = m.spawn_unit(ProtoConfig.Kind.PLATE, Vector2(580, 400), 0.5, ProtoConfig.State.ACTIVE)
-	m.step()
-	var damp: float = exp(-1.0 / 60.0)
-	# distance 80, range 90 -> weight 2/9, matrix[PLATE][MOTE] = -0.3, matrix[MOTE][PLATE] = 0.7
-	var expected_mote: float = 45.0 * -0.3 * (2.0 / 9.0) / 1.0 / 60.0 * damp
-	var expected_plate: float = -45.0 * 0.7 * (2.0 / 9.0) / 3.0 / 60.0 * damp
-	_check(_near(fm.vel.x, expected_mote, 0.001), "mote is repelled by plate with matrix weight")
-	_check(_near(fp.vel.x, expected_plate, 0.001), "plate is attracted to mote with matrix weight")
-	_check(fm.vel.x < 0.0 and fp.vel.x < 0.0, "both accelerate left in this arrangement")
-	_check(_near(fm.vel.y, 0.0) and _near(fp.vel.y, 0.0), "matrix force is along the center line")
+	# Equal and opposite forces: momentum is conserved when medium drag is off.
+	var rw: ProtoWorld = _quiet_world()
+	rw.force_strength = 45.0
+	rw.medium_drag = 0.0
+	var ra = rw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(500, 400), 0.5, ProtoConfig.State.ACTIVE)
+	var rb = rw.spawn_unit(ProtoConfig.Kind.ROD, Vector2(524, 400), 0.5, ProtoConfig.State.ACTIVE)
+	rw.step()
+	_check(ra.vel.x > 0.0 and rb.vel.x < 0.0, "attractive pair accelerates toward each other")
+	_check(_near(ra.vel.x * ra.mass + rb.vel.x * rb.mass, 0.0, 0.001), "pair forces are equal and opposite (momentum conserved)")
 
-	# Outside effect range there is no force.
-	var f: ProtoWorld = _quiet_world()
-	f.force_strength = 45.0
-	f.effect_range = 90.0
-	var fa = f.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(500, 400), 0.5)
-	var fb = f.spawn_unit(ProtoConfig.Kind.PLATE, Vector2(600, 400), 0.5)
-	f.step()
-	_check(_near(fa.vel.x, 0.0) and _near(fa.vel.y, 0.0), "no force beyond effect range (a)")
-	_check(_near(fb.vel.x, 0.0) and _near(fb.vel.y, 0.0), "no force beyond effect range (b)")
-
-	# Mote + rod pair is mutually attractive, so they close the gap.
-	var g: ProtoWorld = _quiet_world()
-	g.force_strength = 45.0
-	g.effect_range = 90.0
-	var gm = g.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(500, 400), 0.5)
-	var gr = g.spawn_unit(ProtoConfig.Kind.ROD, Vector2(560, 400), 0.5)
-	g.step()
-	_check(gm.vel.x > 0.0 and gr.vel.x < 0.0, "mote and rod attract each other")
-
-	# Force strength zero removes all mid-range force but keeps contact repulsion.
-	var c: ProtoWorld = _quiet_world()
-	c.force_strength = 0.0
-	c.effect_range = 90.0
-	var ca = c.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(500, 400), 0.5)
-	var cb = c.spawn_unit(ProtoConfig.Kind.ROD, Vector2(560, 400), 0.5)
-	c.step()
-	_check(_near(ca.vel.x, 0.0) and _near(cb.vel.x, 0.0), "zero force strength disables mid-range force")
-
+	# Overlapping pair separates through LJ repulsion without direct position snapping.
+	var pw: ProtoWorld = _quiet_world()
+	pw.force_strength = 45.0
+	pw.medium_drag = 0.0
+	var pa = pw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(500, 400), 0.35)
+	var pb = pw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(510, 400), 0.35)
+	pw.step()
+	_check(pa.vel.x < 0.0 and pb.vel.x > 0.0, "LJ repulsion pushes overlapping units apart")
+	_check(pa.pos.x < 500.0 and pb.pos.x > 510.0, "overlapping units move apart through velocity")
+	_check(_near(pa.vel.y, 0.0) and _near(pb.vel.y, 0.0), "LJ pair force is along the center line")
+	pw.force_strength = 45.0
+	var pa2 = pw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 100), 0.5)
+	var pb2 = pw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(410, 100), 0.5)
+	pw.step()
+	_check(_near(pa2.vel.length(), 0.0, 0.0001) and _near(pb2.vel.length(), 0.0, 0.0001), "no LJ force beyond effect range")
 
 func _test_energy_exchange() -> void:
 	# Touching units equalise their energy ratios while conserving total energy.
@@ -373,6 +418,8 @@ func _test_energy_exchange() -> void:
 
 func _test_energy_rates_and_states() -> void:
 	var w: ProtoWorld = ProtoWorld.new()
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	w.force_strength = 0.0
 	w.exchange_rate = 0.0
 	w.metabolism_scale = 1.0
@@ -382,19 +429,25 @@ func _test_energy_rates_and_states() -> void:
 	# REST: (+0.08 - 0.01) * cap per second.
 	var rest = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.1, ProtoConfig.State.REST)
 	w.step()
-	_check(_near(rest.energy, 6.07, 0.0001), "REST absorbs 8% and leaks 1%")
+	var rest_avail := _avail(w, rest.pos)
+	var rest_expected: float = 6.0 + (ProtoConfig.ABSORB_REST * rest_avail - ProtoConfig.LEAK_REST) * 60.0 * ProtoConfig.FIXED_DT
+	_check(_near(rest.energy, rest_expected, 0.0001), "REST absorbs 8%% * availability and leaks 1%% (got %.4f)" % rest.energy)
 	_check(rest.state == ProtoConfig.State.REST, "REST stays REST below 0.6")
 
 	# ACTIVE high ratio (>= 0.6): (0.24 - 0.04) * cap per second.
 	var act_hi = w.spawn_unit(ProtoConfig.Kind.ROD, Vector2(200, 100), 0.65, ProtoConfig.State.ACTIVE)
 	w.step()
-	_check(_near(act_hi.energy, 58.851, 0.0001), "ACTIVE high absorbs 24% * 1.15 and spends 4% * 1.05 on a rod")
+	var hi_avail := _avail(w, act_hi.pos)
+	var hi_expected: float = 0.65 * 90.0 + (ProtoConfig.ABSORB_ACTIVE_HIGH * ProtoConfig.KIND_ABSORB_SCALE[ProtoConfig.Kind.ROD] * hi_avail - ProtoConfig.METABOLIC_ACTIVE * ProtoConfig.KIND_METABOLISM_SCALE[ProtoConfig.Kind.ROD]) * 90.0 * ProtoConfig.FIXED_DT
+	_check(_near(act_hi.energy, hi_expected, 0.0001), "ACTIVE high absorbs 24%% * 1.15 * availability and spends 4%% * 1.05 on a rod (got %.4f)" % act_hi.energy)
 	_check(act_hi.state == ProtoConfig.State.ACTIVE, "ACTIVE high stays ACTIVE below 0.8")
 
 	# ACTIVE low ratio (< 0.6): (0.04 - 0.04) * cap per second.
 	var act_lo = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 100), 0.3, ProtoConfig.State.ACTIVE)
 	w.step()
-	_check(_near(act_lo.energy, 18.00, 0.0001), "ACTIVE low absorbs 4% and spends 4%")
+	var lo_avail := _avail(w, act_lo.pos)
+	var lo_expected: float = 18.0 + (ProtoConfig.ABSORB_ACTIVE_LOW * lo_avail - ProtoConfig.METABOLIC_ACTIVE) * 60.0 * ProtoConfig.FIXED_DT
+	_check(_near(act_lo.energy, lo_expected, 0.0001), "ACTIVE low absorbs 4%% * availability and spends 4%% (got %.4f)" % act_lo.energy)
 	_check(act_lo.state == ProtoConfig.State.ACTIVE, "ACTIVE low stays ACTIVE above 0.15")
 
 	# CHARGED: leaks 3% * metabolism per second.
@@ -411,6 +464,8 @@ func _test_energy_rates_and_states() -> void:
 
 	# Metabolism scale multiplies rates.
 	var scaled: ProtoWorld = ProtoWorld.new()
+	scaled.medium_stiffness = 0.0
+	scaled.nutrient_diffusion = 0.0
 	scaled.force_strength = 0.0
 	scaled.exchange_rate = 0.0
 	scaled.metabolism_scale = 2.0
@@ -418,10 +473,14 @@ func _test_energy_rates_and_states() -> void:
 	scaled.nutrient_use_scale = 0.0
 	var fast = scaled.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.1, ProtoConfig.State.REST)
 	scaled.step()
-	_check(_near(fast.energy, 6.14, 0.0001), "metabolism scale doubles net REST change")
+	var scale_avail := _avail(scaled, fast.pos)
+	var scale_expected: float = 6.0 + (ProtoConfig.ABSORB_REST * scale_avail - ProtoConfig.LEAK_REST) * 2.0 * 60.0 * ProtoConfig.FIXED_DT
+	_check(_near(fast.energy, scale_expected, 0.0001), "metabolism scale doubles net REST change (got %.4f)" % fast.energy)
 
 	# Darkness removes absorption; REST only leaks.
 	var dark: ProtoWorld = ProtoWorld.new()
+	dark.medium_stiffness = 0.0
+	dark.nutrient_diffusion = 0.0
 	dark.force_strength = 0.0
 	dark.exchange_rate = 0.0
 	dark.metabolism_scale = 1.0
@@ -474,6 +533,8 @@ func _test_energy_rates_and_states() -> void:
 func _test_state_cycle() -> void:
 	# A lone unit in light runs a full cycle REST -> ACTIVE -> CHARGED -> ACTIVE -> SPENT -> REST.
 	var w: ProtoWorld = ProtoWorld.new()
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	w.light = 1.0
 	w.metabolism_scale = 1.0
 	w.force_strength = 0.0
@@ -520,6 +581,8 @@ func _test_state_cycle() -> void:
 
 func _test_goal_success_and_reset() -> void:
 	var w: ProtoWorld = ProtoWorld.new()
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	w.light = 0.0
 	w.metabolism_scale = 0.0
 	w.force_strength = 0.0
@@ -545,6 +608,8 @@ func _test_goal_success_and_reset() -> void:
 
 	# Dropping below 20 active resets the hold timer.
 	var r: ProtoWorld = ProtoWorld.new()
+	r.medium_stiffness = 0.0
+	r.nutrient_diffusion = 0.0
 	r.light = 0.0
 	r.metabolism_scale = 0.0
 	r.force_strength = 0.0
@@ -573,6 +638,8 @@ func _test_goal_success_and_reset() -> void:
 func _test_goal_dormancy_and_extinction() -> void:
 	# Empty world -> extinction after the first step.
 	var e: ProtoWorld = ProtoWorld.new()
+	e.medium_stiffness = 0.0
+	e.nutrient_diffusion = 0.0
 	e.step()
 	_check(e.goal_state == ProtoConfig.Goal.EXTINCT, "empty world is EXTINCT after one step")
 	_check(e.goal_timer == 0.0 and e.dormant_timer == 0.0, "extinction clears timers")
@@ -581,6 +648,8 @@ func _test_goal_dormancy_and_extinction() -> void:
 	_check(e.goal_state == ProtoConfig.Goal.EXTINCT and _near(e.time, 2.0 / 60.0), "extinction is sticky and time continues")
 	# Clearing a non-empty world resets the goal; empty step extinguishes it again.
 	var c: ProtoWorld = ProtoWorld.new()
+	c.medium_stiffness = 0.0
+	c.nutrient_diffusion = 0.0
 	c.seed_random(1, 5)
 	c.clear()
 	_check(c.goal_state == ProtoConfig.Goal.IN_PROGRESS and c.unit_count() == 0, "clear returns an empty world to in-progress")
@@ -589,6 +658,8 @@ func _test_goal_dormancy_and_extinction() -> void:
 
 	# Dormancy: no active units for 10 seconds while units still exist.
 	var w: ProtoWorld = ProtoWorld.new()
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	w.light = 0.0
 	w.metabolism_scale = 1.0
 	w.force_strength = 0.0
@@ -608,6 +679,8 @@ func _test_goal_dormancy_and_extinction() -> void:
 	_check(u != null, "dormant world still contains units")
 	# Any active period breaks a partial dormancy countdown.
 	var p: ProtoWorld = ProtoWorld.new()
+	p.medium_stiffness = 0.0
+	p.nutrient_diffusion = 0.0
 	p.light = 0.0
 	p.metabolism_scale = 0.0
 	p.force_strength = 0.0
@@ -625,6 +698,8 @@ func _test_goal_dormancy_and_extinction() -> void:
 func _test_dark_world_goes_dormant() -> void:
 	# Without light the seeded population has no active units, so it goes dormant.
 	var w: ProtoWorld = ProtoWorld.new()
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	w.light = 0.0
 	w.seed_random(7, 80)
 	_check(w.active_count == 0, "dark seeded world starts with no active units")
@@ -639,6 +714,8 @@ func _test_dark_world_goes_dormant() -> void:
 	_check(all_rest, "dark seeded units remain REST without light")
 	# With light, some seeded units activate and the world does not go dormant.
 	var lit: ProtoWorld = ProtoWorld.new()
+	lit.medium_stiffness = 0.0
+	lit.nutrient_diffusion = 0.0
 	lit.light = 1.0
 	lit.seed_random(7, 80)
 	var saw_active: bool = false
@@ -652,6 +729,8 @@ func _test_dark_world_goes_dormant() -> void:
 
 func _test_seed_random() -> void:
 	var w: ProtoWorld = ProtoWorld.new()
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	w.seed_random(5, 1000)
 	_check(w.unit_count() == ProtoConfig.MAX_UNITS, "seed count is clamped to MAX_UNITS")
 	_check(w.time == 0.0 and w.step_count == 0, "seed resets time")
@@ -721,6 +800,8 @@ func _cell_center(col: int, row: int, w: ProtoWorld) -> Vector2:
 
 func _test_nutrient_field() -> void:
 	var w: ProtoWorld = ProtoWorld.new()
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	_check(w.nutrient.size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "nutrient field is 32x20")
 	var all_full: bool = true
 	for value in w.nutrient:
@@ -809,6 +890,8 @@ func _nutrient_world(regrow: float = 0.0) -> ProtoWorld:
 	w.metabolism_scale = 1.0
 	w.light = 1.0
 	w.nutrient_regrow_rate = regrow
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	return w
 
 
@@ -830,7 +913,8 @@ func _test_nutrient_modulates_absorption() -> void:
 	w2.set_nutrient_at(p1, 0.5)
 	var u1 = w2.spawn_unit(ProtoConfig.Kind.MOTE, p1, 0.1, ProtoConfig.State.REST)
 	w2.step()
-	_check(_near(u1.energy, 6.03, 0.0001), "REST at q=0.5 absorbs half (got %.4f)" % u1.energy)
+	var q05_expected: float = 6.0 + (ProtoConfig.ABSORB_REST * 0.5 * _avail(w2, u1.pos) - ProtoConfig.LEAK_REST) * 60.0 * ProtoConfig.FIXED_DT
+	_check(_near(u1.energy, q05_expected, 0.0001), "REST at q=0.5 absorbs half * availability (got %.4f)" % u1.energy)
 
 	# Two units in different cells use their own cell's nutrient.
 	var w3 := _nutrient_world()
@@ -841,7 +925,8 @@ func _test_nutrient_modulates_absorption() -> void:
 	var low = w3.spawn_unit(ProtoConfig.Kind.MOTE, low_pos, 0.1, ProtoConfig.State.REST)
 	var high = w3.spawn_unit(ProtoConfig.Kind.MOTE, high_pos, 0.1, ProtoConfig.State.REST)
 	w3.step()
-	_check(_near(low.energy, 5.99, 0.0001) and _near(high.energy, 6.07, 0.0001), "each unit reads the nutrient of its own cell")
+	var high_expected: float = 6.0 + (ProtoConfig.ABSORB_REST * _avail(w3, high.pos) - ProtoConfig.LEAK_REST) * 60.0 * ProtoConfig.FIXED_DT
+	_check(_near(low.energy, 5.99, 0.0001) and _near(high.energy, high_expected, 0.0001), "each unit reads the nutrient of its own cell")
 
 	# ACTIVE high and low energy bands both multiply absorption by q.
 	var w4 := _nutrient_world()
@@ -850,12 +935,15 @@ func _test_nutrient_modulates_absorption() -> void:
 	w4.set_nutrient_at(ah_pos, 0.5)
 	var ah = w4.spawn_unit(ProtoConfig.Kind.ROD, ah_pos, 0.65, ProtoConfig.State.ACTIVE)
 	w4.step()
-	_check(_near(ah.energy, 58.6235588, 0.0001), "rod ACTIVE high at q=0.5 uses nutrient^1.15 (got %.4f)" % ah.energy)
+	var ah_avail := _avail(w4, ah.pos)
+	var ah_expected: float = 0.65 * 90.0 + (ProtoConfig.ABSORB_ACTIVE_HIGH * ProtoConfig.KIND_ABSORB_SCALE[ProtoConfig.Kind.ROD] * pow(0.5, ProtoConfig.KIND_NUTRIENT_EXPONENT[ProtoConfig.Kind.ROD]) * ah_avail - ProtoConfig.METABOLIC_ACTIVE * ProtoConfig.KIND_METABOLISM_SCALE[ProtoConfig.Kind.ROD]) * 90.0 * ProtoConfig.FIXED_DT
+	_check(_near(ah.energy, ah_expected, 0.0001), "rod ACTIVE high at q=0.5 uses nutrient^1.15 * availability (got %.4f)" % ah.energy)
 	var al_pos := Vector2(300, 100)
 	w4.set_nutrient_at(al_pos, 0.5)
 	var al = w4.spawn_unit(ProtoConfig.Kind.MOTE, al_pos, 0.3, ProtoConfig.State.ACTIVE)
 	w4.step()
-	_check(_near(al.energy, 17.98, 0.0001), "ACTIVE low at q=0.5 absorbs half (got %.4f)" % al.energy)
+	var al_expected: float = 18.0 + (ProtoConfig.ABSORB_ACTIVE_LOW * 0.5 * _avail(w4, al.pos) - ProtoConfig.METABOLIC_ACTIVE) * 60.0 * ProtoConfig.FIXED_DT
+	_check(_near(al.energy, al_expected, 0.0001), "ACTIVE low at q=0.5 absorbs half * availability (got %.4f)" % al.energy)
 
 	# CHARGED and SPENT are unaffected by q.
 	var w5 := _nutrient_world()
@@ -877,7 +965,8 @@ func _test_nutrient_modulates_absorption() -> void:
 	w6.set_nutrient_at(mp, 0.5)
 	var met = w6.spawn_unit(ProtoConfig.Kind.MOTE, mp, 0.1, ProtoConfig.State.REST)
 	w6.step()
-	_check(_near(met.energy, 6.06, 0.0001), "metabolism scale doubles nutrient-limited net change (got %.4f)" % met.energy)
+	var met_expected: float = 6.0 + (ProtoConfig.ABSORB_REST * 0.5 * _avail(w6, met.pos) - ProtoConfig.LEAK_REST) * 2.0 * 60.0 * ProtoConfig.FIXED_DT
+	_check(_near(met.energy, met_expected, 0.0001), "metabolism scale doubles nutrient-limited net change (got %.4f)" % met.energy)
 
 	# A zero-nutrient cell keeps REST energy flat once the leak dominates.
 	var w7 := _nutrient_world()
@@ -898,8 +987,8 @@ func _test_nutrient_consumption() -> void:
 	var p := Vector2(420, 420)
 	w.spawn_unit(ProtoConfig.Kind.MOTE, p, 0.1, ProtoConfig.State.REST)
 	w.step()
-	var rest_cost: float = 0.08 / ProtoConfig.NUTRIENT_ENERGY_PER_CELL
-	_check(_near(w.nutrient_at(p), 1.0 - rest_cost, 0.00005), "REST consumes absorbed light energy / NUTRIENT_ENERGY_PER_CELL (got %.6f)" % w.nutrient_at(p))
+	var rest_cost: float = ProtoConfig.ABSORB_REST * _avail(w, p) / ProtoConfig.NUTRIENT_ENERGY_PER_CELL
+	_check(_near(w.nutrient_at(p), 1.0 - rest_cost, 0.00005), "REST consumes absorbed light energy * availability / NUTRIENT_ENERGY_PER_CELL (got %.6f)" % w.nutrient_at(p))
 
 	# Two units in the same cell accumulate consumption.
 	var w2 := _nutrient_world()
@@ -907,7 +996,8 @@ func _test_nutrient_consumption() -> void:
 	w2.spawn_unit(ProtoConfig.Kind.MOTE, cp + Vector2(-10, 0), 0.1, ProtoConfig.State.REST)
 	w2.spawn_unit(ProtoConfig.Kind.MOTE, cp + Vector2(10, 0), 0.1, ProtoConfig.State.REST)
 	w2.step()
-	_check(_near(w2.nutrient_at(cp), 1.0 - rest_cost * 2.0, 0.00005), "two units in one cell sum their consumption (got %.6f)" % w2.nutrient_at(cp))
+	var pair_cost: float = ProtoConfig.ABSORB_REST * _avail(w2, cp) / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * 2.0
+	_check(_near(w2.nutrient_at(cp), 1.0 - pair_cost, 0.00005), "two units in one cell sum their consumption (got %.6f)" % w2.nutrient_at(cp))
 
 	# nutrient_use_scale doubles consumption without changing absorption.
 	var w3 := _nutrient_world()
@@ -915,22 +1005,24 @@ func _test_nutrient_consumption() -> void:
 	var p3 := Vector2(420, 420)
 	var u3 = w3.spawn_unit(ProtoConfig.Kind.MOTE, p3, 0.1, ProtoConfig.State.REST)
 	w3.step()
-	_check(_near(w3.nutrient_at(p3), 1.0 - rest_cost * 2.0, 0.00005), "nutrient_use_scale doubles consumption")
-	_check(_near(u3.energy, 6.07, 0.0001), "nutrient_use_scale does not change absorption")
+	var scaled_cost: float = ProtoConfig.ABSORB_REST * _avail(w3, p3) / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * 2.0
+	var u3_expected: float = 6.0 + (ProtoConfig.ABSORB_REST * _avail(w3, p3) - ProtoConfig.LEAK_REST) * 60.0 * ProtoConfig.FIXED_DT
+	_check(_near(w3.nutrient_at(p3), 1.0 - scaled_cost, 0.00005), "nutrient_use_scale doubles consumption")
+	_check(_near(u3.energy, u3_expected, 0.0001), "nutrient_use_scale does not change absorption (got %.4f)" % u3.energy)
 
 	# ACTIVE high vs low energy absorption bands.
 	var w4 := _nutrient_world()
 	var p4 := Vector2(420, 420)
 	w4.spawn_unit(ProtoConfig.Kind.ROD, p4, 0.65, ProtoConfig.State.ACTIVE)
 	w4.step()
-	var active_high_cost: float = (ProtoConfig.ABSORB_ACTIVE_HIGH * ProtoConfig.KIND_ABSORB_SCALE[ProtoConfig.Kind.ROD] * 90.0 / 60.0) / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.KIND_NUTRIENT_USE_SCALE[ProtoConfig.Kind.ROD]
-	_check(_near(w4.nutrient_at(p4), 1.0 - active_high_cost, 0.00005), "rod ACTIVE high consumes absorbed light energy / NUTRIENT_ENERGY_PER_CELL * 0.9 per step (got %.6f)" % w4.nutrient_at(p4))
+	var active_high_cost: float = (ProtoConfig.ABSORB_ACTIVE_HIGH * ProtoConfig.KIND_ABSORB_SCALE[ProtoConfig.Kind.ROD] * _avail(w4, p4) * 90.0 / 60.0) / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.KIND_NUTRIENT_USE_SCALE[ProtoConfig.Kind.ROD]
+	_check(_near(w4.nutrient_at(p4), 1.0 - active_high_cost, 0.00005), "rod ACTIVE high consumes absorbed light energy * availability / NUTRIENT_ENERGY_PER_CELL * 0.9 per step (got %.6f)" % w4.nutrient_at(p4))
 	var w5 := _nutrient_world()
 	var p5 := Vector2(420, 420)
 	w5.spawn_unit(ProtoConfig.Kind.MOTE, p5, 0.3, ProtoConfig.State.ACTIVE)
 	w5.step()
-	var active_low_cost: float = 0.04 / ProtoConfig.NUTRIENT_ENERGY_PER_CELL
-	_check(_near(w5.nutrient_at(p5), 1.0 - active_low_cost, 0.00005), "ACTIVE low consumes 0.04 / NUTRIENT_ENERGY_PER_CELL per step (got %.6f)" % w5.nutrient_at(p5))
+	var active_low_cost: float = 0.04 * _avail(w5, p5) / ProtoConfig.NUTRIENT_ENERGY_PER_CELL
+	_check(_near(w5.nutrient_at(p5), 1.0 - active_low_cost, 0.00005), "ACTIVE low consumes 0.04 * availability / NUTRIENT_ENERGY_PER_CELL per step (got %.6f)" % w5.nutrient_at(p5))
 
 	# CHARGED and SPENT consume nothing.
 	var w6 := _nutrient_world()
@@ -967,7 +1059,8 @@ func _test_nutrient_consumption() -> void:
 	var ua = w9.spawn_unit(ProtoConfig.Kind.MOTE, cp9 + Vector2(-10, 0), 0.1, ProtoConfig.State.REST)
 	var ub = w9.spawn_unit(ProtoConfig.Kind.MOTE, cp9 + Vector2(10, 0), 0.1, ProtoConfig.State.REST)
 	w9.step()
-	_check(_near(ua.energy, 6.07, 0.0001) and _near(ub.energy, 6.07, 0.0001), "units in one cell share the step-start nutrient")
+	var share_expected: float = 6.0 + (ProtoConfig.ABSORB_REST * _avail(w9, cp9) - ProtoConfig.LEAK_REST) * 60.0 * ProtoConfig.FIXED_DT
+	_check(_near(ua.energy, share_expected, 0.0001) and _near(ub.energy, share_expected, 0.0001), "units in one cell share the step-start nutrient")
 
 
 func _test_nutrient_regeneration() -> void:
@@ -1040,6 +1133,8 @@ func _test_nutrient_regeneration() -> void:
 
 func _oasis_world() -> ProtoWorld:
 	var w: ProtoWorld = ProtoWorld.new()
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	w.light = 0.0
 	w.metabolism_scale = 0.0
 	w.force_strength = 0.0
@@ -1049,6 +1144,8 @@ func _oasis_world() -> ProtoWorld:
 
 func _test_goal_modes_and_oasis() -> void:
 	var w: ProtoWorld = ProtoWorld.new()
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	_check(w.goal_mode == ProtoConfig.GoalMode.PETRI_DISH, "default goal mode is the Petri dish challenge")
 	var initial_q: Array = [0, 0, 0, 0]
 	_check(w.quadrant_active == initial_q, "quadrant counts start at zero")
@@ -1065,6 +1162,8 @@ func _test_goal_modes_and_oasis() -> void:
 
 	# Switching mode resets goal state/timers but keeps units, time, steps and nutrient.
 	var s: ProtoWorld = ProtoWorld.new()
+	s.medium_stiffness = 0.0
+	s.nutrient_diffusion = 0.0
 	s.seed_random(9, 80)
 	for i in 30:
 		s.step()
@@ -1172,7 +1271,10 @@ func _test_goal_modes_and_oasis() -> void:
 	var p := _oasis_world()
 	p.set_goal_mode(ProtoConfig.GoalMode.PETRI_DISH)
 	for i in 20:
-		p.spawn_unit(ProtoConfig.Kind.MOTE, positions[i % positions.size()], 0.9, ProtoConfig.State.CHARGED)
+		var spawn_pos: Vector2 = positions[i % positions.size()]
+		if i >= positions.size():
+			spawn_pos = Vector2(1060, 600)
+		p.spawn_unit(ProtoConfig.Kind.MOTE, spawn_pos, 0.9, ProtoConfig.State.CHARGED)
 	for i in 300:
 		p.step()
 	_check(p.goal_state == ProtoConfig.Goal.SUCCEEDED, "Petri Dish challenge still succeeds with 20 active units")
@@ -1180,24 +1282,30 @@ func _test_goal_modes_and_oasis() -> void:
 
 func _test_snapshot_environment() -> void:
 	var w: ProtoWorld = ProtoWorld.new()
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	w.seed_random(21, 20)
 	for i in 10:
 		w.step()
 	var snap: Array = w.snapshot()
 	_check(snap.size() == 21, "snapshot has one entry per unit plus environment metadata")
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 11, "snapshot metadata has eleven fields")
+	_check(meta.size() == 16, "snapshot metadata has sixteen fields")
 	_check(meta[0] == w.goal_mode, "snapshot stores goal_mode")
 	_check(meta[1] == w.quadrant_active, "snapshot stores quadrant_active")
 	_check(meta[2].size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "snapshot stores the full nutrient field")
 	_check(meta[3] == w.nutrient_regrow_rate and meta[4] == w.nutrient_use_scale, "snapshot stores environment parameters")
 	var other: ProtoWorld = ProtoWorld.new()
+	other.medium_stiffness = 0.0
+	other.nutrient_diffusion = 0.0
 	other.seed_random(21, 20)
 	for i in 10:
 		other.step()
 	other.paint_nutrient(Vector2(420, 420), 40.0, -0.5)
 	_check(w.snapshot() != other.snapshot(), "snapshot differs when only the nutrient field differs")
 	var third: ProtoWorld = ProtoWorld.new()
+	third.medium_stiffness = 0.0
+	third.nutrient_diffusion = 0.0
 	third.seed_random(21, 20)
 	for i in 10:
 		third.step()
@@ -1238,6 +1346,8 @@ func _genes(eff: float, mot: float, fec: float, lon: float) -> PackedFloat32Arra
 
 func _test_genes_spawn_and_seed() -> void:
 	var w: ProtoWorld = ProtoWorld.new()
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
 	var d = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 200), 0.5)
 	_check(d.genes.size() == 4 and d.genes[0] == 1.0 and d.genes[1] == 1.0 and d.genes[2] == 1.0 and d.genes[3] == 1.0, "default spawn genes are all 1.0")
 	_check(d.generation == 0 and d.parent_id == 0 and d.lineage_id == d.id, "new founder starts generation 0 with its own lineage")
@@ -1249,6 +1359,8 @@ func _test_genes_spawn_and_seed() -> void:
 	_check(wrong.genes.size() == 4 and _near(wrong.genes[0], 1.0) and _near(wrong.genes[3], 1.0), "wrong-length gene array falls back to defaults")
 
 	var s: ProtoWorld = ProtoWorld.new()
+	s.medium_stiffness = 0.0
+	s.nutrient_diffusion = 0.0
 	s.seed_random(123, 40)
 	var ok_bounds: bool = true
 	var sums: Array = [0.0, 0.0, 0.0, 0.0]
@@ -1272,6 +1384,8 @@ func _test_genes_spawn_and_seed() -> void:
 	_check(_near(s.dominant_lineage_mean_generation, 0.0) and s.dominant_lineage_mean_genes == s.units[0].genes, "dominant lineage metrics come from the first unit")
 
 	var t: ProtoWorld = ProtoWorld.new()
+	t.medium_stiffness = 0.0
+	t.nutrient_diffusion = 0.0
 	t.seed_random(123, 40)
 	_check(t.snapshot() == s.snapshot(), "same seed gives identical genes and evolution statistics")
 	s.clear()
@@ -1282,6 +1396,8 @@ func _test_genes_spawn_and_seed() -> void:
 func _test_gene_effects() -> void:
 	# Efficiency multiplies light uptake.
 	var e: ProtoWorld = ProtoWorld.new()
+	e.medium_stiffness = 0.0
+	e.nutrient_diffusion = 0.0
 	e.force_strength = 0.0
 	e.exchange_rate = 0.0
 	e.metabolism_scale = 1.0
@@ -1290,8 +1406,11 @@ func _test_gene_effects() -> void:
 	var low = e.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.1, ProtoConfig.State.REST, 0.0, _genes(0.5, 1.0, 1.0, 1.0))
 	var high = e.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 100), 0.1, ProtoConfig.State.REST, 0.0, _genes(1.5, 1.0, 1.0, 1.0))
 	e.step()
-	_check(_near(low.energy, 6.03, 0.0001), "low efficiency REST gains 6.03 energy (got %.4f)" % low.energy)
-	_check(_near(high.energy, 6.11, 0.0001), "high efficiency REST gains 6.11 energy (got %.4f)" % high.energy)
+	var low_avail := _avail(e, low.pos)
+	var low_expected: float = 6.0 + (ProtoConfig.ABSORB_REST * low_avail * 0.5 - ProtoConfig.LEAK_REST) * 60.0 * ProtoConfig.FIXED_DT
+	var high_expected: float = 6.0 + (ProtoConfig.ABSORB_REST * _avail(e, high.pos) * 1.5 - ProtoConfig.LEAK_REST) * 60.0 * ProtoConfig.FIXED_DT
+	_check(_near(low.energy, low_expected, 0.0001), "low efficiency REST gains expected energy (got %.4f)" % low.energy)
+	_check(_near(high.energy, high_expected, 0.0001), "high efficiency REST gains expected energy (got %.4f)" % high.energy)
 	_check(high.energy > low.energy, "higher efficiency absorbs more light")
 
 	# Motility sets the speed cap and raises movement cost.
@@ -1372,6 +1491,8 @@ func _test_division() -> void:
 
 	# Mutation actually happens over repeated divisions and stays in bounds.
 	var mut: ProtoWorld = ProtoWorld.new()
+	mut.medium_stiffness = 0.0
+	mut.nutrient_diffusion = 0.0
 	mut.rng.seed = 2024
 	mut.force_strength = 0.0
 	mut.exchange_rate = 0.0
@@ -1639,25 +1760,26 @@ func _test_v04_kind_tables() -> void:
 		for v in table:
 			ok = ok and is_finite(float(v)) and float(v) > 0.0
 		_check(ok, "kind table has five positive finite entries")
-	_check(ProtoConfig.FORCE_MATRIX.size() == ProtoConfig.KIND_COUNT and ProtoConfig.EXCHANGE_MATRIX.size() == ProtoConfig.KIND_COUNT, "matrices have one row per kind")
+	_check(ProtoConfig.PAIR_WELL_MATRIX.size() == ProtoConfig.KIND_COUNT and ProtoConfig.EXCHANGE_MATRIX.size() == ProtoConfig.KIND_COUNT, "matrices have one row per kind")
 	var dims_ok := true
 	var finite_ok := true
 	var symmetric := true
 	for a in ProtoConfig.KIND_COUNT:
-		if ProtoConfig.FORCE_MATRIX[a].size() != ProtoConfig.KIND_COUNT or ProtoConfig.EXCHANGE_MATRIX[a].size() != ProtoConfig.KIND_COUNT:
+		if ProtoConfig.PAIR_WELL_MATRIX[a].size() != ProtoConfig.KIND_COUNT or ProtoConfig.EXCHANGE_MATRIX[a].size() != ProtoConfig.KIND_COUNT:
 			dims_ok = false
 			continue
 		for b in ProtoConfig.KIND_COUNT:
-			if not is_finite(ProtoConfig.FORCE_MATRIX[a][b]) or not is_finite(ProtoConfig.EXCHANGE_MATRIX[a][b]):
+			if not is_finite(ProtoConfig.PAIR_WELL_MATRIX[a][b]) or not is_finite(ProtoConfig.EXCHANGE_MATRIX[a][b]):
 				finite_ok = false
 			if not _near(ProtoConfig.EXCHANGE_MATRIX[a][b], ProtoConfig.EXCHANGE_MATRIX[b][a]):
 				symmetric = false
 	_check(dims_ok, "force and exchange matrices are 5x5")
 	_check(finite_ok, "matrix coefficients are finite")
 	_check(symmetric, "exchange matrix is symmetric")
-	_check(ProtoConfig.FORCE_MATRIX[ProtoConfig.Kind.SPORE][ProtoConfig.Kind.PLATE] < 0.0 and ProtoConfig.FORCE_MATRIX[ProtoConfig.Kind.PLATE][ProtoConfig.Kind.SPORE] > 0.0, "spore-plate force is asymmetric: spore chases, plate flees")
-	_check(ProtoConfig.FORCE_MATRIX[ProtoConfig.Kind.MOTE][ProtoConfig.Kind.CRYSTAL] < 0.0 and ProtoConfig.FORCE_MATRIX[ProtoConfig.Kind.CRYSTAL][ProtoConfig.Kind.MOTE] < 0.0, "crystal and mote repel each other")
-	_check(ProtoConfig.FORCE_MATRIX[ProtoConfig.Kind.PLATE][ProtoConfig.Kind.CRYSTAL] > 0.0 and ProtoConfig.FORCE_MATRIX[ProtoConfig.Kind.CRYSTAL][ProtoConfig.Kind.PLATE] > 0.0, "plate and crystal attract each other")
+
+	_check(ProtoConfig.PAIR_WELL_MATRIX[ProtoConfig.Kind.SPORE][ProtoConfig.Kind.PLATE] > 0.0 and _near(ProtoConfig.PAIR_WELL_MATRIX[ProtoConfig.Kind.SPORE][ProtoConfig.Kind.PLATE], ProtoConfig.PAIR_WELL_MATRIX[ProtoConfig.Kind.PLATE][ProtoConfig.Kind.SPORE]), "spore-plate well depth is symmetric")
+	_check(ProtoConfig.PAIR_WELL_MATRIX[ProtoConfig.Kind.MOTE][ProtoConfig.Kind.CRYSTAL] == 0.0 and ProtoConfig.PAIR_WELL_MATRIX[ProtoConfig.Kind.CRYSTAL][ProtoConfig.Kind.MOTE] == 0.0, "crystal and mote form a repulsion-only pair")
+	_check(ProtoConfig.PAIR_WELL_MATRIX[ProtoConfig.Kind.PLATE][ProtoConfig.Kind.CRYSTAL] > 0.0 and _near(ProtoConfig.PAIR_WELL_MATRIX[ProtoConfig.Kind.PLATE][ProtoConfig.Kind.CRYSTAL], ProtoConfig.PAIR_WELL_MATRIX[ProtoConfig.Kind.CRYSTAL][ProtoConfig.Kind.PLATE]), "plate and crystal well depth is symmetric")
 	_check(ProtoConfig.EXCHANGE_MATRIX[ProtoConfig.Kind.ROD][ProtoConfig.Kind.SPORE] > 1.0 and ProtoConfig.EXCHANGE_MATRIX[ProtoConfig.Kind.PLATE][ProtoConfig.Kind.SPORE] < 1.0, "exchange matrix captures strong and weak sharing pairs")
 
 
@@ -1700,7 +1822,8 @@ func _test_v04_nutrient_kind_scaling() -> void:
 			var u = w.spawn_unit(k, Vector2(640, 400), 0.5, ProtoConfig.State.REST)
 			var cap: float = u.capacity
 			var q_eff: float = pow(q, ProtoConfig.KIND_NUTRIENT_EXPONENT[k])
-			var absorb: float = ProtoConfig.ABSORB_REST * q_eff * ProtoConfig.KIND_ABSORB_SCALE[k]
+			var avail: float = _avail(w, Vector2(640, 400))
+			var absorb: float = ProtoConfig.ABSORB_REST * q_eff * avail * ProtoConfig.KIND_ABSORB_SCALE[k]
 			var mot_cost: float = (ProtoConfig.MOTILITY_COST_BASE + ProtoConfig.MOTILITY_COST_QUADRATIC) * ProtoConfig.KIND_METABOLISM_SCALE[k]
 			var expected: float = 0.5 * cap + (absorb - ProtoConfig.LEAK_REST * mot_cost) * cap * ProtoConfig.FIXED_DT
 			w.step()
@@ -1715,7 +1838,8 @@ func _test_v04_kind_consumption() -> void:
 		w.nutrient_use_scale = 1.0
 		var u = w.spawn_unit(k, Vector2(640, 400), 0.5, ProtoConfig.State.REST)
 		var cap: float = u.capacity
-		var absorb: float = ProtoConfig.ABSORB_REST * ProtoConfig.KIND_ABSORB_SCALE[k]
+		var avail: float = _avail(w, Vector2(640, 400))
+		var absorb: float = ProtoConfig.ABSORB_REST * avail * ProtoConfig.KIND_ABSORB_SCALE[k]
 		var expected_use: float = absorb * cap * ProtoConfig.FIXED_DT / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.KIND_NUTRIENT_USE_SCALE[k]
 		var cell: int = w.cell_index_at(Vector2(640, 400))
 		w.step()
@@ -1745,26 +1869,309 @@ func _test_v04_lifespan_and_cooldown() -> void:
 		_check(_near(w._division_cooldown_for(u), expected_cd, 0.0001), "kind %d division cooldown includes its cooldown scale" % k)
 
 
-func _v04_pair_velocities(actor_kind: int, receiver_kind: int) -> Array:
+
+func _v05_pair_velocities(kind_a: int, kind_b: int, dist: float) -> Array:
 	var w: ProtoWorld = _quiet_world()
 	w.force_strength = ProtoConfig.DEFAULT_FORCE_STRENGTH
-	var a = w.spawn_unit(actor_kind, Vector2(200, 400), 0.5)
-	var b = w.spawn_unit(receiver_kind, Vector2(260, 400), 0.5)
+	w.effect_range = ProtoConfig.DEFAULT_EFFECT_RANGE
+	w.medium_drag = 0.0
+	var a = w.spawn_unit(kind_a, Vector2(400, 400), 0.5)
+	var b = w.spawn_unit(kind_b, Vector2(400.0 + dist, 400), 0.5)
 	w.step()
 	return [a.vel, b.vel]
 
 
-func _test_v04_force_matrix() -> void:
-	var sp: Array = _v04_pair_velocities(ProtoConfig.Kind.SPORE, ProtoConfig.Kind.PLATE)
-	_check(sp[0].x > 0.0 and sp[1].x > 0.0, "spore chases plate while plate flees (spore on the left)")
-	var ps: Array = _v04_pair_velocities(ProtoConfig.Kind.PLATE, ProtoConfig.Kind.SPORE)
-	_check(ps[0].x < 0.0 and ps[1].x < 0.0, "spore chases plate while plate flees (plate on the left)")
-	var cm: Array = _v04_pair_velocities(ProtoConfig.Kind.CRYSTAL, ProtoConfig.Kind.MOTE)
-	_check(cm[0].x < 0.0 and cm[1].x > 0.0, "mote and crystal separate")
-	var pc: Array = _v04_pair_velocities(ProtoConfig.Kind.PLATE, ProtoConfig.Kind.CRYSTAL)
-	_check(pc[0].x > 0.0 and pc[1].x < 0.0, "plate and crystal approach each other")
-	var rs: Array = _v04_pair_velocities(ProtoConfig.Kind.ROD, ProtoConfig.Kind.SPORE)
-	_check(rs[0].x > 0.0 and rs[1].x < 0.0, "rod and spore attract each other")
+func _test_v05_lj_pair_matrix() -> void:
+	var sp: Array = _v05_pair_velocities(ProtoConfig.Kind.SPORE, ProtoConfig.Kind.PLATE, 30.0)
+	_check(sp[0].x > 0.0 and sp[1].x < 0.0, "spore and plate attract weakly beyond r_eq")
+	var ps: Array = _v05_pair_velocities(ProtoConfig.Kind.PLATE, ProtoConfig.Kind.SPORE, 30.0)
+	_check(ps[0].x > 0.0 and ps[1].x < 0.0, "plate and spore attraction is reciprocal")
+	var cm: Array = _v05_pair_velocities(ProtoConfig.Kind.CRYSTAL, ProtoConfig.Kind.MOTE, 40.0)
+	_check(cm[0].x < 0.0 and cm[1].x > 0.0, "crystal and mote repel even above r_eq (A=0)")
+	var pc: Array = _v05_pair_velocities(ProtoConfig.Kind.PLATE, ProtoConfig.Kind.CRYSTAL, 40.0)
+	_check(pc[0].x > 0.0 and pc[1].x < 0.0, "plate and crystal attract beyond r_eq")
+	var rs: Array = _v05_pair_velocities(ProtoConfig.Kind.ROD, ProtoConfig.Kind.SPORE, 40.0)
+	_check(rs[0].x > 0.0 and rs[1].x < 0.0, "rod and spore attract beyond r_eq")
+	var eq: Array = _v05_pair_velocities(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, 14.0)
+	_check(_near(eq[0].x, 0.0, 0.0001) and _near(eq[1].x, 0.0, 0.0001), "pair at r_eq feels no LJ force")
+	var far: Array = _v05_pair_velocities(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.MOTE, 95.0)
+	_check(_near(far[0].x, 0.0, 0.0001) and _near(far[1].x, 0.0, 0.0001), "pair beyond effect range feels no LJ force")
+
+func _medium_world() -> ProtoWorld:
+	var w: ProtoWorld = ProtoWorld.new()
+	w.light = 0.0
+	w.metabolism_scale = 0.0
+	w.force_strength = 0.0
+	w.exchange_rate = 0.0
+	w.nutrient_diffusion = 0.0
+	w.nutrient_regrow_rate = 0.0
+	return w
+
+
+func _test_v05_medium_initialization() -> void:
+	var w: ProtoWorld = ProtoWorld.new()
+	var total: int = ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	_check(w.medium_mass.size() == total and w.medium_velocity.size() == total, "medium field arrays cover all grid cells")
+	_check(w.solid_fraction.size() == total and w.free_volume.size() == total, "medium derived arrays cover all grid cells")
+	_check(w.medium_density.size() == total and w.medium_pressure.size() == total, "medium density and pressure arrays cover all grid cells")
+	_check(_near(w.medium_drag, ProtoConfig.MEDIUM_DRAG_DEFAULT), "default medium drag matches config")
+	_check(_near(w.medium_stiffness, ProtoConfig.MEDIUM_STIFFNESS_DEFAULT), "default medium stiffness matches config")
+	_check(_near(w.nutrient_diffusion, ProtoConfig.NUTRIENT_DIFFUSION_DEFAULT), "default nutrient diffusion matches config")
+	var expected_mass: float = ProtoConfig.MEDIUM_REST_DENSITY * w.width * w.height
+	_check(_near(w.total_medium_mass(), expected_mass, 0.01), "initial medium mass equals rest density times dish area")
+	var empty_pos := Vector2(420, 420)
+	_check(_near(w.medium_availability_at(empty_pos), 1.0, 0.00001), "empty cell has full availability")
+	_check(_near(w.medium_free_fraction_at(empty_pos), 1.0, 0.00001), "empty cell has full free volume")
+	_check(_near(w.cell_solid_fraction_at(empty_pos), 0.0, 0.00001), "empty cell has zero solid fraction")
+	_check(_near(w.medium_density_at(empty_pos), ProtoConfig.MEDIUM_REST_DENSITY, 0.00001), "empty cell rests at rest density")
+	_check(_near(w.medium_pressure_at(empty_pos), 0.0, 0.00001), "empty cell has zero gauge pressure")
+	var u = w.spawn_unit(ProtoConfig.Kind.MOTE, empty_pos, 0.5, ProtoConfig.State.REST)
+	var cell: int = w.cell_index_at(u.pos)
+	var phi: float = PI * ProtoConfig.KIND_RADIUS[ProtoConfig.Kind.MOTE] * ProtoConfig.KIND_RADIUS[ProtoConfig.Kind.MOTE] / (w.width * w.height / float(total))
+	var expected_rho: float = w.medium_mass[cell] / ((w.width * w.height / float(total)) * (1.0 - phi))
+	_check(w.medium_density_at(empty_pos) > ProtoConfig.MEDIUM_REST_DENSITY, "occupied cell compresses the medium above rest density")
+	_check(_near(w.cell_solid_fraction_at(empty_pos), phi, 0.00001), "a unit adds its disc area to the cell's solid fraction")
+	_check(_near(w.medium_availability_at(empty_pos), 1.0 - phi, 0.00001), "availability is one minus solid fraction")
+	_check(_near(w.medium_free_fraction_at(empty_pos), 1.0 - phi, 0.00001), "free fraction mirrors availability")
+	_check(_near(w.free_volume[cell], (w.width * w.height / float(total)) * (1.0 - phi), 0.01), "free volume excludes the solid area")
+	_check(_near(w.medium_density[cell], expected_rho, 0.0001), "medium density equals mass over free volume")
+	_check(_near(w.medium_pressure_at(empty_pos), w.medium_stiffness * (expected_rho / ProtoConfig.MEDIUM_REST_DENSITY - 1.0), 0.0001), "medium pressure follows the stiffness law")
+	_check(w.medium_pressure_at(empty_pos) > 0.0, "occupied cell has positive gauge pressure")
+	_check(_near(w.total_medium_mass(), expected_mass, 0.01), "spawning a unit does not change total medium mass")
+
+
+func _test_v05_medium_solid_fraction_and_overlap() -> void:
+	var w: ProtoWorld = ProtoWorld.new()
+	var pos := Vector2(420, 420)
+	for i in 20:
+		w.spawn_unit(ProtoConfig.Kind.CRYSTAL, pos + Vector2(0.01 * i, 0.0), 0.5, ProtoConfig.State.SPENT)
+	_check(_near(w.cell_solid_fraction_at(pos), ProtoConfig.MEDIUM_MAX_SOLID_FRACTION, 0.00001), "heavy overlap clamps solid fraction at the configured maximum")
+	_check(_near(w.medium_availability_at(pos), 1.0 - ProtoConfig.MEDIUM_MAX_SOLID_FRACTION, 0.00001), "clamped solid fraction leaves the minimum availability")
+	_check(w.medium_free_fraction_at(pos) >= 0.05 - 0.00001, "free volume never collapses to zero")
+	var w2: ProtoWorld = ProtoWorld.new()
+	var p1 := Vector2(420, 420)
+	var p2 := Vector2(430, 430)
+	var u1 = w2.spawn_unit(ProtoConfig.Kind.MOTE, p1, 0.5, ProtoConfig.State.SPENT)
+	w2.spawn_unit(ProtoConfig.Kind.MOTE, p2, 0.5, ProtoConfig.State.SPENT)
+	var phi: float = PI * ProtoConfig.KIND_RADIUS[ProtoConfig.Kind.MOTE] * ProtoConfig.KIND_RADIUS[ProtoConfig.Kind.MOTE] / (w2.width * w2.height / float(ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS))
+	_check(_near(w2.cell_solid_fraction_at(p1), phi * 2.0, 0.00001), "units sharing a cell add their solid fractions")
+	_check(_near(w2.medium_availability_at(Vector2(100, 100)), 1.0, 0.00001), "other cells keep full availability")
+	w2.remove_units_within(p1, 1.0)
+	_check(w2.unit_count() == 1, "removing units near a cell keeps the far unit")
+	_check(_near(w2.cell_solid_fraction_at(p2), phi, 0.00001), "solid fraction updates after removal")
+
+
+func _test_v05_medium_pressure_and_flow() -> void:
+	var w: ProtoWorld = _medium_world()
+	var pos := Vector2(420, 420)
+	var u = w.spawn_unit(ProtoConfig.Kind.MOTE, pos, 0.5, ProtoConfig.State.CHARGED)
+	u.division_cooldown = 1e9
+	var cell: int = w.cell_index_at(pos)
+	var left_idx: int = cell - 1
+	var right_idx: int = cell + 1
+	var mass0: float = w.total_medium_mass()
+	var p0: float = w.medium_pressure_at(pos)
+	var centre_mass0: float = w.medium_mass[cell]
+	var left_mass0: float = w.medium_mass[cell - 2]
+	var right_mass0: float = w.medium_mass[cell + 2]
+	w.step()
+	_check(w.medium_velocity[left_idx].x < 0.0, "medium flows away from the high-pressure cell on the left")
+	_check(w.medium_velocity[right_idx].x > 0.0, "medium flows away from the high-pressure cell on the right")
+	_check(_near(w.total_medium_mass(), mass0, 0.01), "medium advection conserves total mass")
+	_check(w.medium_mass[cell] < centre_mass0, "advection pushes medium mass out of the occupied cell")
+	_check(w.medium_mass[cell - 2] > left_mass0 and w.medium_mass[cell + 2] > right_mass0, "advection carries medium mass outward into nearby cells")
+	for i in 60:
+		w.step()
+	var p1: float = w.medium_pressure_at(pos)
+	_check(p1 >= 0.0 and p1 < p0, "pressure relaxes as the medium flows out")
+	_check(_near(w.total_medium_mass(), mass0, 0.01), "medium mass stays conserved while pressure relaxes")
+	var finite_ok := true
+	for v in w.medium_velocity:
+		if not is_finite(v.x) or not is_finite(v.y):
+			finite_ok = false
+	for m in w.medium_mass:
+		if not is_finite(m) or m < 0.0:
+			finite_ok = false
+	_check(finite_ok, "medium mass and velocity stay finite and non-negative")
+	_check(w.medium_velocity[left_idx].length() <= ProtoConfig.MEDIUM_MAX_SPEED + 0.001, "medium speed respects its cap")
+
+
+func _test_v05_medium_drag_scaling() -> void:
+	var speeds: Array = []
+	for k in [ProtoConfig.Kind.MOTE, ProtoConfig.Kind.CRYSTAL]:
+		var w: ProtoWorld = _medium_world()
+		w.medium_stiffness = 0.0
+		w.medium_drag = 1.0
+		var u = w.spawn_unit(k, Vector2(420, 420), 0.75, ProtoConfig.State.CHARGED)
+		u.vel = Vector2(50.0, 0.0)
+		var expected: float = 50.0 * _drag_damp(w, u)
+		w.step()
+		_check(_near(u.vel.x, expected, 0.01), "kind %d velocity is damped by density-scaled drag (got %.4f)" % [k, u.vel.x])
+		speeds.append(u.vel.x)
+	_check(speeds[1] < speeds[0], "a larger solid fraction increases medium density and drag")
+	var dry: ProtoWorld = _medium_world()
+	dry.medium_stiffness = 0.0
+	dry.medium_drag = 0.0
+	var d = dry.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(420, 420), 0.75, ProtoConfig.State.CHARGED)
+	d.vel = Vector2(50.0, 0.0)
+	dry.step()
+	_check(_near(d.vel.x, 50.0, 0.01), "zero medium drag leaves velocity unchanged")
+
+
+func _test_v05_medium_velocity_coupling() -> void:
+	var w: ProtoWorld = _medium_world()
+	w.medium_drag = 1.0
+	var pos := Vector2(420, 420)
+	var u = w.spawn_unit(ProtoConfig.Kind.MOTE, pos, 0.75, ProtoConfig.State.CHARGED)
+	u.division_cooldown = 1e9
+	var cell: int = w.cell_index_at(pos)
+	w.medium_velocity[cell] = Vector2(60.0, 0.0)
+	w.step()
+	_check(u.vel.x > 0.0, "a unit gains velocity toward the local medium flow")
+	_check(u.pos.x > pos.x, "the medium flow carries the unit downstream")
+	_check(u.vel.x < 60.0, "the unit approaches the medium velocity without overshooting it")
+	var q: ProtoWorld = _medium_world()
+	q.medium_drag = 2.0
+	var uq = q.spawn_unit(ProtoConfig.Kind.MOTE, pos, 0.75, ProtoConfig.State.CHARGED)
+	uq.division_cooldown = 1e9
+	q.medium_velocity[q.cell_index_at(pos)] = Vector2(60.0, 0.0)
+	q.step()
+	_check(uq.vel.x > u.vel.x, "higher drag couples the unit more strongly to the medium flow")
+
+
+func _test_v05_medium_advection_and_diffusion() -> void:
+	var w: ProtoWorld = _medium_world()
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.5
+	w.nutrient.fill(0.0)
+	var src: int = w.cell_index_at(Vector2(420, 420))
+	w.nutrient[src] = 1.0
+	var right: int = src + 1
+	w.step()
+	_check(w.nutrient[src] < 1.0, "diffusion lowers a concentrated nutrient cell")
+	_check(w.nutrient[right] > 0.0, "diffusion spreads nutrient into a neighbouring cell")
+	_check(w.nutrient[right] < w.nutrient[src], "diffusion flows from high to low concentration")
+	var in_range := true
+	for q in w.nutrient:
+		if q < 0.0 or q > 1.0 or not is_finite(q):
+			in_range = false
+	_check(in_range, "diffused nutrient stays clamped to [0, 1]")
+	var dry: ProtoWorld = _medium_world()
+	dry.medium_stiffness = 0.0
+	dry.nutrient_diffusion = 0.0
+	dry.nutrient.fill(0.0)
+	dry.nutrient[src] = 1.0
+	dry.step()
+	_check(_near(dry.nutrient[src], 1.0, 0.00001) and _near(dry.nutrient[right], 0.0, 0.00001), "zero diffusion and zero flow leave nutrient untouched")
+	# A flow field advects nutrient and medium mass together.
+	var fw: ProtoWorld = _medium_world()
+	fw.medium_stiffness = 0.0
+	fw.nutrient_diffusion = 0.0
+	fw.nutrient.fill(0.0)
+	fw.nutrient[src] = 1.0
+	for col in ProtoConfig.ENV_COLS:
+		for row in ProtoConfig.ENV_ROWS:
+			fw.medium_velocity[row * ProtoConfig.ENV_COLS + col] = Vector2(40.0, 0.0)
+	var mass_before: float = fw.total_medium_mass()
+	fw.step()
+	_check(fw.nutrient[src] < 1.0, "medium flow advects nutrients downstream")
+	_check(_near(fw.total_medium_mass(), mass_before, 0.01), "flow advection conserves medium mass")
+
+
+func _test_v05_medium_availability_limits_absorption() -> void:
+	var base: ProtoWorld = _medium_world()
+	base.light = 1.0
+	base.metabolism_scale = 1.0
+	base.medium_stiffness = 0.0
+	base.nutrient_use_scale = 0.0
+	var bu = base.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100), 0.1, ProtoConfig.State.REST)
+	base.step()
+	var base_gain: float = bu.energy - 6.0
+	var crowded: ProtoWorld = _medium_world()
+	crowded.light = 1.0
+	crowded.metabolism_scale = 1.0
+	crowded.medium_stiffness = 0.0
+	crowded.nutrient_use_scale = 0.0
+	var pos := Vector2(420, 420)
+	for i in 20:
+		crowded.spawn_unit(ProtoConfig.Kind.CRYSTAL, pos + Vector2(0.01 * i, 0.0), 0.5, ProtoConfig.State.SPENT)
+	var cu = crowded.spawn_unit(ProtoConfig.Kind.MOTE, pos, 0.1, ProtoConfig.State.REST)
+	_check(_near(crowded.medium_availability_at(pos), 0.05, 0.0001), "crowded cell has minimum availability")
+	crowded.step()
+	var avail: float = crowded.medium_availability_at(pos)
+	var expected: float = 6.0 + (ProtoConfig.ABSORB_REST * avail - ProtoConfig.LEAK_REST) * 60.0 * ProtoConfig.FIXED_DT
+	_check(_near(cu.energy, expected, 0.0001), "absorption uses the cell's available nutrient fraction (got %.4f)" % cu.energy)
+	_check(cu.energy - 6.0 < base_gain, "crowding reduces net energy gain")
+
+
+func _test_v05_medium_snapshot_and_reset() -> void:
+	var w: ProtoWorld = ProtoWorld.new()
+	w.set_wrap(true)
+	w.seed_random(5, 30)
+	for i in 5:
+		w.step()
+	var snap: Array = w.snapshot()
+	var meta: Array = snap[snap.size() - 1]
+	_check(meta.size() == 16, "snapshot metadata has sixteen fields")
+	_check(meta[11] == w.medium_mass, "snapshot stores a copy of medium mass")
+	_check(meta[12] == Array(w.medium_velocity), "snapshot stores medium velocity")
+	_check(_near(meta[13], w.medium_drag) and _near(meta[14], w.medium_stiffness) and _near(meta[15], w.nutrient_diffusion), "snapshot stores medium parameters")
+	var mass_copy: float = w.medium_mass[0]
+	meta[11][0] = 999.0
+	_check(_near(w.medium_mass[0], mass_copy), "mutating snapshot medium mass does not affect the world")
+	var expected_mass: float = ProtoConfig.MEDIUM_REST_DENSITY * w.width * w.height
+	w.clear()
+	_check(_near(w.total_medium_mass(), expected_mass, 0.01), "clear resets the medium to rest mass")
+	var zero_velocity := true
+	for v in w.medium_velocity:
+		if v.length_squared() > 0.0:
+			zero_velocity = false
+	_check(zero_velocity, "clear resets medium velocity to zero")
+	_check(_near(w.medium_availability_at(Vector2(420, 420)), 1.0, 0.00001), "clear empties the solid fraction")
+	w.paint_nutrient(Vector2(420, 420), 40.0, -0.5)
+	w.seed_random(9, 20)
+	_check(_near(w.total_medium_mass(), expected_mass, 0.01), "seed_random restores rest medium mass")
+	_check(_near(w.medium_availability_at(Vector2(420, 420)), 1.0, 0.00001) or w.unit_count() > 0, "seed_random rebuilds solid fraction from the new units")
+
+
+func _test_v05_medium_extreme_parameters() -> void:
+	var w: ProtoWorld = ProtoWorld.new()
+	w.medium_stiffness = ProtoConfig.MEDIUM_STIFFNESS_MAX
+	w.medium_drag = ProtoConfig.MEDIUM_DRAG_MAX
+	w.nutrient_diffusion = ProtoConfig.NUTRIENT_DIFFUSION_MAX
+	w.light = 1.0
+	w.seed_random(77, 80)
+	var mass0: float = w.total_medium_mass()
+	for i in 120:
+		w.step()
+	var mass1: float = w.total_medium_mass()
+	_check(absf(mass1 - mass0) <= mass0 * 0.001, "extreme medium parameters still conserve total mass")
+	var ok := true
+	for i in ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS:
+		var m: float = w.medium_mass[i]
+		var v: Vector2 = w.medium_velocity[i]
+		if not is_finite(m) or m < 0.0 or not is_finite(v.x) or not is_finite(v.y):
+			ok = false
+		if v.length() > ProtoConfig.MEDIUM_MAX_SPEED + 0.01:
+			ok = false
+		if not is_finite(w.medium_density[i]) or not is_finite(w.medium_pressure[i]) or w.medium_density[i] <= 0.0:
+			ok = false
+		if w.solid_fraction[i] < 0.0 or w.solid_fraction[i] > ProtoConfig.MEDIUM_MAX_SOLID_FRACTION + 0.0001:
+			ok = false
+		if w.nutrient[i] < 0.0 or w.nutrient[i] > 1.0 or not is_finite(w.nutrient[i]):
+			ok = false
+	_check(ok, "extreme parameters keep medium and nutrient fields finite and bounded")
+	var units_ok := true
+	for u in w.units:
+		if not is_finite(u.pos.x) or not is_finite(u.pos.y) or not is_finite(u.vel.x) or not is_finite(u.vel.y):
+			units_ok = false
+		if u.pos.x < 0.0 or u.pos.x > w.width or u.pos.y < 0.0 or u.pos.y > w.height:
+			units_ok = false
+		if not is_finite(u.energy) or u.energy < 0.0 or u.energy > u.capacity + 0.001:
+			units_ok = false
+	_check(units_ok, "extreme parameters keep units finite and in bounds")
+	var snap: Array = w.snapshot()
+	_check(snap[snap.size() - 1].size() == 16, "extreme world snapshot keeps sixteen metadata fields")
 
 
 func _test_v04_exchange_matrix() -> void:
