@@ -139,8 +139,8 @@ const BRUSH_RADIUS := 18.0
 const MIN_PLANT_SPACING := 18.0
 
 # --- Environment: nutrient field -------------------------------------------
-enum Tool { SEED, FERTILIZE, DEPLETE }
-const TOOL_NAMES := ["播种", "施肥", "除养"]
+enum Tool { SEED, FERTILIZE, DEPLETE, FEED }
+const TOOL_NAMES := ["播种", "施肥", "除养", "投喂"]
 const ENV_COLS := 32
 const ENV_ROWS := 20
 const NUTRIENT_INITIAL := 1.0
@@ -156,6 +156,55 @@ const NUTRIENT_USE_DEFAULT := 1.0
 const NUTRIENT_BRUSH_RADIUS := 40.0
 const NUTRIENT_BRUSH_AMOUNT := 0.25
 const NUTRIENT_PAINT_SPACING := 18.0
+
+# --- Nutrient molecules and aggregates (v0.6) ------------------------------
+## Free nutrients (nutrient) are dissolved single monomers; complex_nutrient
+## is made of the same five basic monomers bound into larger molecules. One
+## monomer channel per Kind: MOTE / ROD / PLATE / SPORE / CRYSTAL.
+const MOLECULE_COUNT := 5
+const MONOMER_NAMES := ["球粒基元", "杆体基元", "片体基元", "孢子基元", "晶粒基元"]
+const MONOMER_COLORS := [
+	Color("9ff5d6"), # 球粒
+	Color("7fd6ff"), # 杆体
+	Color("c7a8ff"), # 片体
+	Color("ffb86c"), # 孢子
+	Color("ff7f8f"), # 晶粒
+]
+## Composition of one complex molecule type: mostly the kind's own monomer,
+## with a small share of each other monomer.
+const KIND_MONOMER_PROFILE := [
+	[0.6, 0.1, 0.1, 0.1, 0.1],
+	[0.1, 0.6, 0.1, 0.1, 0.1],
+	[0.1, 0.1, 0.6, 0.1, 0.1],
+	[0.1, 0.1, 0.1, 0.6, 0.1],
+	[0.1, 0.1, 0.1, 0.1, 0.6],
+]
+const COMPLEX_NUTRIENT_MAX := 1.0
+## Seed_random adds this much complex nutrient (uniform composition) per cell.
+const COMPLEX_INITIAL_RANDOM := 0.25
+const COMPLEX_BRUSH_RADIUS := 40.0
+const COMPLEX_BRUSH_AMOUNT := 0.25
+const COMPLEX_PAINT_SPACING := 18.0
+## Internal gut capacity per unit mass (complex units per cell scale).
+const GUT_CAPACITY_PER_MASS := 0.25
+## Two units belong to the same aggregate when their distance is within this
+## multiple of the sum of their radii.
+const AGGREGATE_LINK_FACTOR := 1.25
+const AGGREGATE_MIN_SIZE := 2
+## Per-second rates: uptake from the cell, fraction digested, fraction excreted.
+const AGGREGATE_UPTAKE_RATE := 0.12
+const AGGREGATE_DIGEST_RATE := 0.35
+const AGGREGATE_EXCRETE_RATE := 0.6
+## Energy gained per fully assimilated monomer, as a fraction of
+## NUTRIENT_ENERGY_PER_CELL.
+const DIGEST_ENERGY_YIELD := 0.5
+## Solitary units run these processes at a fraction of aggregate rates.
+const SOLITARY_ACTIVITY_FACTOR := 0.25
+## Per-kind multipliers for uptake, digestion and excretion.
+const KIND_UPTAKE_SCALE := [1.0, 0.9, 1.2, 1.4, 0.8]
+const KIND_DIGEST_SCALE := [1.0, 1.1, 0.8, 1.2, 0.7]
+const KIND_EXCRETE_SCALE := [1.0, 0.9, 0.9, 1.2, 1.3]
+
 
 # --- Medium field (water-like continuous medium) ---------------------------
 ## Shares the nutrient grid (32x20). Each cell stores medium mass and velocity;
@@ -235,3 +284,4 @@ const COLOR_MEDIUM_HIGH := Color("24607e")
 const COLOR_MEDIUM_FLOW := Color("9fdcff")
 const COLOR_BRUSH_FERTILIZE := Color("9ff5d6")
 const COLOR_BRUSH_DEPLETE := Color("e8a35c")
+const COLOR_COMPLEX := Color("e8b86c")

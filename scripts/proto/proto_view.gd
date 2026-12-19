@@ -51,7 +51,7 @@ func set_brush_kind(kind: int) -> void:
 
 
 func set_tool(new_tool: int) -> void:
-	tool = clampi(new_tool, ProtoConfig.Tool.SEED, ProtoConfig.Tool.DEPLETE)
+	tool = clampi(new_tool, ProtoConfig.Tool.SEED, ProtoConfig.Tool.FEED)
 	queue_redraw()
 
 
@@ -195,6 +195,28 @@ func _draw_nutrient_field(rect: Rect2) -> void:
 			var color := ProtoConfig.COLOR_NUTRIENT_LOW.lerp(ProtoConfig.COLOR_NUTRIENT_HIGH, clampf(q, 0.0, 1.0))
 			var pos := rect.position + Vector2(col * col_w, row * row_h) * _scale
 			draw_rect(Rect2(pos, cell_size), color)
+	# Dissolved complex molecules: one dot coloured by the dominant monomer
+	# channel, sized by the complex nutrient amount in that cell.
+	if world.complex_nutrient.is_empty() or _scale < 0.3:
+		return
+	for row in ProtoConfig.ENV_ROWS:
+		for col in ProtoConfig.ENV_COLS:
+			var idx := row * ProtoConfig.ENV_COLS + col
+			var q: float = world.complex_nutrient[idx]
+			if q <= 0.005:
+				continue
+			var base := idx * ProtoConfig.MOLECULE_COUNT
+			var best_k := 0
+			var best_part := -1.0
+			for k in ProtoConfig.MOLECULE_COUNT:
+				var part: float = world.complex_parts[base + k]
+				if part > best_part:
+					best_part = part
+					best_k = k
+			var mc: Color = ProtoConfig.MONOMER_COLORS[best_k]
+			var dot := rect.position + Vector2((col + 0.5) * col_w, (row + 0.5) * row_h) * _scale
+			var radius := (1.4 + 2.2 * sqrt(clampf(q / ProtoConfig.COMPLEX_NUTRIENT_MAX, 0.0, 1.0))) * _scale
+			draw_circle(dot, radius, Color(mc.r, mc.g, mc.b, 0.9))
 
 
 func _draw_medium_field(rect: Rect2) -> void:
@@ -247,6 +269,13 @@ func _draw_brush_preview(hp: Vector2) -> void:
 			var dc: Color = ProtoConfig.COLOR_BRUSH_DEPLETE
 			draw_circle(hp, deplete_ring, Color(dc.r, dc.g, dc.b, 0.07))
 			draw_arc(hp, deplete_ring, 0.0, TAU, 48, Color(dc.r, dc.g, dc.b, 0.85), 1.5, true)
+		ProtoConfig.Tool.FEED:
+			var feed_ring := ProtoConfig.COMPLEX_BRUSH_RADIUS * _scale
+			var cc: Color = ProtoConfig.COLOR_COMPLEX
+			draw_circle(hp, feed_ring, Color(cc.r, cc.g, cc.b, 0.08))
+			draw_arc(hp, feed_ring, 0.0, TAU, 56, Color(cc.r, cc.g, cc.b, 0.9), 1.5, true)
+			var mc: Color = ProtoConfig.MONOMER_COLORS[brush_kind]
+			_draw_shape(hp, brush_kind, 0.0, mc, 0.85)
 
 
 func _draw_shape(center: Vector2, kind: int, heading: float, color: Color, alpha: float) -> void:
@@ -332,6 +361,8 @@ func _apply_left_at(point: Vector2, first: bool) -> void:
 			_paint_nutrient_at(point, ProtoConfig.NUTRIENT_BRUSH_AMOUNT, first)
 		ProtoConfig.Tool.DEPLETE:
 			_paint_nutrient_at(point, -ProtoConfig.NUTRIENT_BRUSH_AMOUNT, first)
+		ProtoConfig.Tool.FEED:
+			_paint_complex_at(point, first)
 		_:
 			_plant_at(point, first)
 
@@ -361,6 +392,18 @@ func _paint_nutrient_at(point: Vector2, delta: float, first: bool) -> void:
 		return
 	_last_paint_pos = wp
 	if world.paint_nutrient(wp, ProtoConfig.NUTRIENT_BRUSH_RADIUS, delta) > 0:
+		edited.emit()
+		queue_redraw()
+
+
+func _paint_complex_at(point: Vector2, first: bool) -> void:
+	if not world_rect().has_point(point):
+		return
+	var wp := screen_to_world(point)
+	if not first and wp.distance_to(_last_paint_pos) < ProtoConfig.COMPLEX_PAINT_SPACING:
+		return
+	_last_paint_pos = wp
+	if world.paint_complex(wp, ProtoConfig.COMPLEX_BRUSH_RADIUS, ProtoConfig.COMPLEX_BRUSH_AMOUNT, brush_kind) > 0:
 		edited.emit()
 		queue_redraw()
 

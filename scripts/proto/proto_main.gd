@@ -70,6 +70,7 @@ var _evolution_panel: PanelContainer
 var _evolution_history_label: Label
 var _evolution_genes_label: Label
 var _evolution_dominant_label: Label
+var _evolution_molecules_label: Label
 
 # Goal bar.
 var _goal_mode_option: OptionButton
@@ -142,7 +143,7 @@ func _build_ui() -> void:
 	column.add_child(_build_legend_row())
 
 	var hint := Label.new()
-	hint.text = "左键 播种/施肥/除养 · 右键擦除 · 空格 播放/暂停 · N 单步 · R 随机 · C 清空 · 1/2/3/4/5 选形态 · Q 施肥 · E 除养"
+	hint.text = "左键 播种/施肥/除养/投喂 · 右键擦除 · 空格 播放/暂停 · N 单步 · R 随机 · C 清空 · 1/2/3/4/5 选形态 · Q 施肥 · E 除养 · F 投喂"
 	hint.add_theme_color_override("font_color", ProtoConfig.COLOR_DIM)
 	hint.add_theme_font_size_override("font_size", 13)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -250,6 +251,7 @@ func _build_toolbar() -> PanelContainer:
 		"向光标位置播种当前形态（左键拖动连续播种）",
 		"左键拖动增加养分：半径 %.0f px 内每格 +%.2f" % [ProtoConfig.NUTRIENT_BRUSH_RADIUS, ProtoConfig.NUTRIENT_BRUSH_AMOUNT],
 		"左键拖动消耗养分：半径 %.0f px 内每格 -%.2f" % [ProtoConfig.NUTRIENT_BRUSH_RADIUS, ProtoConfig.NUTRIENT_BRUSH_AMOUNT],
+		"左键拖动投放复杂分子：半径 %.0f px 内每格 +%.2f，组成跟随当前形态" % [ProtoConfig.COMPLEX_BRUSH_RADIUS, ProtoConfig.COMPLEX_BRUSH_AMOUNT],
 	]
 	for i in ProtoConfig.TOOL_NAMES.size():
 		var tool_button := _make_button(ProtoConfig.TOOL_NAMES[i])
@@ -414,6 +416,11 @@ func _build_evolution_panel() -> PanelContainer:
 	_evolution_dominant_label.add_theme_color_override("font_color", ProtoConfig.COLOR_ACCENT)
 	_evolution_dominant_label.add_theme_font_size_override("font_size", 13)
 	flow.add_child(_evolution_dominant_label)
+
+	_evolution_molecules_label = _make_caption("")
+	_evolution_molecules_label.add_theme_color_override("font_color", ProtoConfig.COLOR_COMPLEX)
+	_evolution_molecules_label.add_theme_font_size_override("font_size", 13)
+	flow.add_child(_evolution_molecules_label)
 
 	return panel
 
@@ -677,7 +684,7 @@ func _select_kind(kind: int) -> void:
 
 
 func _select_tool(tool: int) -> void:
-	_tool = clampi(tool, ProtoConfig.Tool.SEED, ProtoConfig.Tool.DEPLETE)
+	_tool = clampi(tool, ProtoConfig.Tool.SEED, ProtoConfig.Tool.FEED)
 	_view.set_tool(_tool)
 	for i in _tool_buttons.size():
 		var button: Button = _tool_buttons[i]
@@ -726,6 +733,11 @@ func _update_evolution_display() -> void:
 			_world.dominant_lineage_id, _world.dominant_lineage_count,
 			_world.dominant_lineage_mean_generation,
 		]
+	_evolution_molecules_label.text = "复杂养分 %d%% · 集合体 %d（%d 单元） · 吸收 %.1f · 分解 %.1f · 排泄 %.1f" % [
+		int(roundf(_world.average_complex() * 100.0)),
+		_world.aggregate_count, _world.aggregated_units,
+		_world.uptake_total, _world.digest_total, _world.excrete_total,
+	]
 
 
 func _update_goal_display() -> void:
@@ -944,6 +956,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_select_tool(ProtoConfig.Tool.FERTILIZE)
 		KEY_E:
 			_select_tool(ProtoConfig.Tool.DEPLETE)
+		KEY_F:
+			_select_tool(ProtoConfig.Tool.FEED)
 		_:
 			return
 	get_viewport().set_input_as_handled()

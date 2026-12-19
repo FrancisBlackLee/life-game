@@ -44,6 +44,12 @@ class Unit:
 	var parent_id: int = 0
 	var division_cooldown: float = 0.0
 	var fusion_cooldown: float = 0.0
+	# v0.6 nutrient molecules: undigested complex molecules in the gut and
+	# monomer waste waiting to be excreted (one channel per Kind).
+	var gut: PackedFloat32Array = PackedFloat32Array()
+	var waste: PackedFloat32Array = PackedFloat32Array()
+	var aggregate_size: int = 1
+	var aggregate_key: int = -1
 
 
 var width: float = ProtoConfig.WORLD_WIDTH
@@ -80,9 +86,19 @@ var dominant_lineage_count: int = 0
 var dominant_lineage_mean_generation: float = 0.0
 var dominant_lineage_mean_genes: PackedFloat32Array = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
 var evolved_count: int = 0
+var uptake_total: float = 0.0
+var digest_total: float = 0.0
+var excrete_total: float = 0.0
+var aggregate_count: int = 0
+var aggregated_units: int = 0
 
 # Environment: nutrient field on a coarse grid (values in [0, 1]).
+## nutrient = dissolved free monomers (total). complex_nutrient = larger
+## molecules built from the same five monomer channels.
 var nutrient := PackedFloat32Array()
+var complex_nutrient := PackedFloat32Array()
+var free_parts := PackedFloat32Array()
+var complex_parts := PackedFloat32Array()
 var _consumption := PackedFloat32Array()
 
 # Medium field on the same 32x20 grid as nutrient.
@@ -152,6 +168,10 @@ func spawn_unit(kind: int, pos: Vector2, energy_ratio: float = ProtoConfig.PLANT
 	for g in ProtoConfig.GENE_COUNT:
 		unit.genes[g] = clampf(unit.genes[g], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX)
 	unit.energy = clampf(energy_ratio, 0.0, 1.0) * unit.capacity
+	unit.gut.resize(ProtoConfig.MOLECULE_COUNT)
+	unit.gut.fill(0.0)
+	unit.waste.resize(ProtoConfig.MOLECULE_COUNT)
+	unit.waste.fill(0.0)
 	if wrap:
 		unit.pos = Vector2(fposmod(pos.x, width), fposmod(pos.y, height))
 	else:
@@ -175,6 +195,7 @@ func seed_random(seed_value: int, count: int = ProtoConfig.SEED_UNIT_COUNT) -> v
 	rng.seed = seed_value
 	reset_goal()
 	reset_nutrient()
+	_fill_complex_uniform(ProtoConfig.COMPLEX_INITIAL_RANDOM)
 	reset_medium()
 	reset_evolution_stats()
 	count = clampi(count, 0, ProtoConfig.MAX_UNITS)
@@ -238,6 +259,11 @@ func reset_evolution_stats() -> void:
 	dominant_lineage_mean_generation = 0.0
 	dominant_lineage_mean_genes = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
 	evolved_count = 0
+	uptake_total = 0.0
+	digest_total = 0.0
+	excrete_total = 0.0
+	aggregate_count = 0
+	aggregated_units = 0
 
 
 ## Switches the active goal mode. Resets goal state and timers but keeps
@@ -259,8 +285,44 @@ func reset_nutrient() -> void:
 	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
 	nutrient.resize(total)
 	nutrient.fill(ProtoConfig.NUTRIENT_INITIAL)
+	complex_nutrient.resize(total)
+	complex_nutrient.fill(0.0)
+	free_parts.resize(total * ProtoConfig.MOLECULE_COUNT)
+	complex_parts.resize(total * ProtoConfig.MOLECULE_COUNT)
+	var uniform := ProtoConfig.NUTRIENT_INITIAL / float(ProtoConfig.MOLECULE_COUNT)
+	for i in free_parts.size():
+		free_parts[i] = uniform
+	complex_parts.fill(0.0)
 	_consumption.resize(total)
 	_consumption.fill(0.0)
+
+
+func _set_free_total(cell: int, new_total: float) -> void:
+	new_total = clampf(new_total, 0.0, 1.0)
+	var base := cell * ProtoConfig.MOLECULE_COUNT
+	var sum := 0.0
+	for k in ProtoConfig.MOLECULE_COUNT:
+		sum += free_parts[base + k]
+	if sum > 0.0000001:
+		var scale := new_total / sum
+		for k in ProtoConfig.MOLECULE_COUNT:
+			free_parts[base + k] = clampf(free_parts[base + k] * scale, 0.0, 1.0)
+	else:
+		var uniform := new_total / float(ProtoConfig.MOLECULE_COUNT)
+		for k in ProtoConfig.MOLECULE_COUNT:
+			free_parts[base + k] = uniform
+	nutrient[cell] = new_total
+
+
+func _fill_complex_uniform(amount: float) -> void:
+	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	var value := clampf(amount, 0.0, ProtoConfig.COMPLEX_NUTRIENT_MAX)
+	var share := value / float(ProtoConfig.MOLECULE_COUNT)
+	for i in total:
+		complex_nutrient[i] = value
+		var base := i * ProtoConfig.MOLECULE_COUNT
+		for k in ProtoConfig.MOLECULE_COUNT:
+			complex_parts[base + k] = share
 
 
 ## Returns the nutrient cell index containing [param pos].
@@ -276,13 +338,30 @@ func nutrient_at(pos: Vector2) -> float:
 	return nutrient[cell_index_at(pos)]
 
 
+func complex_at(pos: Vector2) -> float:
+	return complex_nutrient[cell_index_at(pos)]
+
+
 func set_nutrient_at(pos: Vector2, value: float) -> void:
-	nutrient[cell_index_at(pos)] = clampf(value, 0.0, 1.0)
+	var cell := cell_index_at(pos)
+	var clamped := clampf(value, 0.0, 1.0)
+	_set_free_total(cell, clamped)
 
 
-## Adds [param delta] nutrient to every cell whose centre is within
-## [param radius] of [param center], clamped to [0, 1]. Returns how many cells
-## actually changed. Distance uses the world's wrap-aware delta.
+func set_complex_at(pos: Vector2, value: float, kind: int = -1) -> void:
+	var cell := cell_index_at(pos)
+	var clamped := clampf(value, 0.0, ProtoConfig.COMPLEX_NUTRIENT_MAX)
+	complex_nutrient[cell] = clamped
+	var base := cell * ProtoConfig.MOLECULE_COUNT
+	for k in ProtoConfig.MOLECULE_COUNT:
+		var ratio := 1.0 / float(ProtoConfig.MOLECULE_COUNT)
+		if kind >= 0 and kind < ProtoConfig.KIND_COUNT:
+			ratio = ProtoConfig.KIND_MONOMER_PROFILE[kind][k]
+		complex_parts[base + k] = clamped * ratio
+
+
+## Adds [param delta] free nutrient (uniform across monomers) to every cell
+## within [param radius]. Returns how many cells changed.
 func paint_nutrient(center: Vector2, radius: float, delta: float) -> int:
 	var changed := 0
 	var cell_w := width / float(ProtoConfig.ENV_COLS)
@@ -295,8 +374,52 @@ func paint_nutrient(center: Vector2, radius: float, delta: float) -> int:
 				var old_value := nutrient[index]
 				var new_value := clampf(old_value + delta, 0.0, 1.0)
 				if new_value != old_value:
-					nutrient[index] = new_value
+					_set_free_total(index, new_value)
 					changed += 1
+	return changed
+
+
+## Adds [param delta] complex nutrient with the monomer composition of
+## [param kind] (uniform when kind < 0) within [param radius].
+func paint_complex(center: Vector2, radius: float, delta: float, kind: int = -1) -> int:
+	var changed := 0
+	var cell_w := width / float(ProtoConfig.ENV_COLS)
+	var cell_h := height / float(ProtoConfig.ENV_ROWS)
+	var profile: Array = []
+	for k in ProtoConfig.MOLECULE_COUNT:
+		if kind >= 0 and kind < ProtoConfig.KIND_COUNT:
+			profile.append(ProtoConfig.KIND_MONOMER_PROFILE[kind][k])
+		else:
+			profile.append(1.0 / float(ProtoConfig.MOLECULE_COUNT))
+	for row in ProtoConfig.ENV_ROWS:
+		for col in ProtoConfig.ENV_COLS:
+			var cell_center := Vector2((col + 0.5) * cell_w, (row + 0.5) * cell_h)
+			if _delta(center, cell_center).length() > radius:
+				continue
+			var index := row * ProtoConfig.ENV_COLS + col
+			var old_total := complex_nutrient[index]
+			var new_total := clampf(old_total + delta, 0.0, ProtoConfig.COMPLEX_NUTRIENT_MAX)
+			if new_total == old_total:
+				continue
+			var base := index * ProtoConfig.MOLECULE_COUNT
+			var candidate := PackedFloat32Array()
+			candidate.resize(ProtoConfig.MOLECULE_COUNT)
+			var candidate_sum := 0.0
+			for k in ProtoConfig.MOLECULE_COUNT:
+				var value := maxf(0.0, complex_parts[base + k] + delta * float(profile[k]))
+				candidate[k] = value
+				candidate_sum += value
+			if candidate_sum > 0.0000001:
+				var scale := new_total / candidate_sum
+				for k in ProtoConfig.MOLECULE_COUNT:
+					complex_parts[base + k] = candidate[k] * scale
+			else:
+				complex_nutrient[index] = 0.0
+				for k in ProtoConfig.MOLECULE_COUNT:
+					complex_parts[base + k] = 0.0
+				continue
+			complex_nutrient[index] = new_total
+			changed += 1
 	return changed
 
 
@@ -309,6 +432,22 @@ func average_nutrient() -> float:
 	return total / float(nutrient.size())
 
 
+func average_complex() -> float:
+	if complex_nutrient.is_empty():
+		return 0.0
+	var total := 0.0
+	for value in complex_nutrient:
+		total += value
+	return total / float(complex_nutrient.size())
+
+
+func total_complex_mass() -> float:
+	var total := 0.0
+	for value in complex_nutrient:
+		total += value
+	return total
+
+
 func _regenerate_nutrient(dt: float) -> void:
 	if light <= 0.0 or nutrient.is_empty():
 		return
@@ -318,7 +457,8 @@ func _regenerate_nutrient(dt: float) -> void:
 	for i in nutrient.size():
 		var value := nutrient[i]
 		if value < 1.0:
-			nutrient[i] = clampf(value + gain * (1.0 - value), 0.0, 1.0)
+			var new_value := clampf(value + gain * (1.0 - value), 0.0, 1.0)
+			_set_free_total(i, new_value)
 
 
 
@@ -583,68 +723,97 @@ func _evolve_medium(dt: float) -> void:
 
 ## Upwind advection of nutrient by the medium, followed by explicit diffusion,
 ## clamped to [0, 1].
-func _evolve_nutrient(dt: float) -> void:
+func _evolve_nutrients(dt: float) -> void:
 	var has_flow := _has_medium_flow()
 	if nutrient_diffusion <= 0.0 and not has_flow:
 		return
+	var has_complex := not complex_nutrient.is_empty() and total_complex_mass() > 0.0
 	var cols := ProtoConfig.ENV_COLS
 	var rows := ProtoConfig.ENV_ROWS
-	var total := cols * rows
-	var cell_w := width / float(cols)
-	var cell_h := height / float(rows)
-	var old := nutrient.duplicate()
-	var advected := PackedFloat32Array()
-	advected.resize(total)
+	var total_cells := cols * rows
+	var fw := dt * float(cols) / width
+	var fh := dt * float(rows) / height
+	var out_free := PackedFloat32Array()
+	out_free.resize(total_cells * ProtoConfig.MOLECULE_COUNT)
+	var out_complex := PackedFloat32Array()
+	if has_complex:
+		out_complex.resize(total_cells * ProtoConfig.MOLECULE_COUNT)
 	if has_flow:
 		for row in rows:
 			for col in cols:
 				var idx := row * cols + col
-				var q := old[idx]
+				var base := idx * ProtoConfig.MOLECULE_COUNT
 				var vx := medium_velocity[idx].x
 				var vy := medium_velocity[idx].y
-				var delta := 0.0
-				if wrap or col > 0:
-					var li := row * cols + posmod(col - 1, cols)
-					var ul := 0.5 * (vx + medium_velocity[li].x)
-					if ul > 0.0:
-						delta += ul * old[li] * dt / cell_w
-					else:
-						delta += ul * q * dt / cell_w
-				if wrap or col < cols - 1:
-					var ri := row * cols + posmod(col + 1, cols)
-					var ur := 0.5 * (vx + medium_velocity[ri].x)
-					if ur > 0.0:
-						delta -= ur * q * dt / cell_w
-					else:
-						delta -= ur * old[ri] * dt / cell_w
-				if wrap or row > 0:
-					var ti := posmod(row - 1, rows) * cols + col
-					var ut := 0.5 * (vy + medium_velocity[ti].y)
-					if ut > 0.0:
-						delta += ut * old[ti] * dt / cell_h
-					else:
-						delta += ut * q * dt / cell_h
-				if wrap or row < rows - 1:
-					var bi := posmod(row + 1, rows) * cols + col
-					var ub := 0.5 * (vy + medium_velocity[bi].y)
-					if ub > 0.0:
-						delta -= ub * q * dt / cell_h
-					else:
-						delta -= ub * old[bi] * dt / cell_h
-				advected[idx] = clampf(q + delta, 0.0, 1.0)
+				var li := row * cols + posmod(col - 1, cols)
+				var ri := row * cols + posmod(col + 1, cols)
+				var ti := posmod(row - 1, rows) * cols + col
+				var bi := posmod(row + 1, rows) * cols + col
+				var lb := li * ProtoConfig.MOLECULE_COUNT
+				var rb := ri * ProtoConfig.MOLECULE_COUNT
+				var tb := ti * ProtoConfig.MOLECULE_COUNT
+				var bb := bi * ProtoConfig.MOLECULE_COUNT
+				var ul := 0.5 * (vx + medium_velocity[li].x)
+				var ur := 0.5 * (vx + medium_velocity[ri].x)
+				var ut := 0.5 * (vy + medium_velocity[ti].y)
+				var ub := 0.5 * (vy + medium_velocity[bi].y)
+				var cl := ul * fw if (wrap or col > 0) else 0.0
+				var cr := -ur * fw if (wrap or col < cols - 1) else 0.0
+				var ct := ut * fh if (wrap or row > 0) else 0.0
+				var cb := -ub * fh if (wrap or row < rows - 1) else 0.0
+				var l_src := lb if ul > 0.0 else base
+				var r_src := base if ur > 0.0 else rb
+				var t_src := tb if ut > 0.0 else base
+				var b_src := base if ub > 0.0 else bb
+				for k in ProtoConfig.MOLECULE_COUNT:
+					out_free[base + k] = clampf(free_parts[base + k] + cl * free_parts[l_src + k] + cr * free_parts[r_src + k] + ct * free_parts[t_src + k] + cb * free_parts[b_src + k], 0.0, 1.0)
+				if has_complex:
+					for k in ProtoConfig.MOLECULE_COUNT:
+						out_complex[base + k] = clampf(complex_parts[base + k] + cl * complex_parts[l_src + k] + cr * complex_parts[r_src + k] + ct * complex_parts[t_src + k] + cb * complex_parts[b_src + k], 0.0, ProtoConfig.COMPLEX_NUTRIENT_MAX)
 	else:
-		advected = old
+		out_free = free_parts.duplicate()
+		if has_complex:
+			out_complex = complex_parts.duplicate()
 	if nutrient_diffusion > 0.0:
 		var coeff := minf(1.0, nutrient_diffusion * dt)
-		var diff := advected.duplicate()
+		var keep := 1.0 - coeff
+		var spread := coeff * 0.25
+		var adv_free := out_free.duplicate()
+		var adv_complex := out_complex.duplicate() if has_complex else PackedFloat32Array()
 		for row in rows:
 			for col in cols:
 				var idx := row * cols + col
-				var avg := (advected[_medium_index(col - 1, row)] + advected[_medium_index(col + 1, row)] + advected[_medium_index(col, row - 1)] + advected[_medium_index(col, row + 1)]) * 0.25
-				diff[idx] = clampf(advected[idx] + coeff * (avg - advected[idx]), 0.0, 1.0)
-		nutrient = diff
-	else:
-		nutrient = advected
+				var base := idx * ProtoConfig.MOLECULE_COUNT
+				var lb := _medium_index(col - 1, row) * ProtoConfig.MOLECULE_COUNT
+				var rb := _medium_index(col + 1, row) * ProtoConfig.MOLECULE_COUNT
+				var tb := _medium_index(col, row - 1) * ProtoConfig.MOLECULE_COUNT
+				var bb := _medium_index(col, row + 1) * ProtoConfig.MOLECULE_COUNT
+				for k in ProtoConfig.MOLECULE_COUNT:
+					out_free[base + k] = clampf(keep * adv_free[base + k] + spread * (adv_free[lb + k] + adv_free[rb + k] + adv_free[tb + k] + adv_free[bb + k]), 0.0, 1.0)
+				if has_complex:
+					for k in ProtoConfig.MOLECULE_COUNT:
+						out_complex[base + k] = clampf(keep * adv_complex[base + k] + spread * (adv_complex[lb + k] + adv_complex[rb + k] + adv_complex[tb + k] + adv_complex[bb + k]), 0.0, ProtoConfig.COMPLEX_NUTRIENT_MAX)
+	nutrient = _totals_from_parts(out_free, 1.0)
+	free_parts = out_free
+	if has_complex:
+		complex_nutrient = _totals_from_parts(out_complex, ProtoConfig.COMPLEX_NUTRIENT_MAX)
+		complex_parts = out_complex
+
+
+func _totals_from_parts(parts: PackedFloat32Array, max_value: float) -> PackedFloat32Array:
+	var total_cells := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	var totals := PackedFloat32Array()
+	totals.resize(total_cells)
+	for cell in total_cells:
+		var base := cell * ProtoConfig.MOLECULE_COUNT
+		var total := parts[base] + parts[base + 1] + parts[base + 2] + parts[base + 3] + parts[base + 4]
+		if total > max_value:
+			var scale := max_value / total
+			for k in ProtoConfig.MOLECULE_COUNT:
+				parts[base + k] *= scale
+			total = max_value
+		totals[cell] = maxf(0.0, total)
+	return totals
 
 
 # --- Simulation step -------------------------------------------------------
@@ -657,7 +826,7 @@ func step() -> void:
 	var n := units.size()
 	if n == 0:
 		_evolve_medium(dt)
-		_evolve_nutrient(dt)
+		_evolve_nutrients(dt)
 		_regenerate_nutrient(dt)
 		_update_medium_fields()
 		time += dt
@@ -669,11 +838,14 @@ func step() -> void:
 	var accel: Array = []
 	var ignite: Array = []
 	var fusion_candidates: Array = []
+	var agg_parent: Array = []
 	accel.resize(n)
 	ignite.resize(n)
+	agg_parent.resize(n)
 	for i in n:
 		accel[i] = Vector2.ZERO
 		ignite[i] = false
+		agg_parent[i] = i
 
 	# 1. Rebuild the uniform-grid spatial hash (cell size = effect range).
 	var range_sq := maxf(1.0, effect_range)
@@ -708,7 +880,10 @@ func step() -> void:
 				for j in buckets[key]:
 					if j <= i:
 						continue
-					_process_pair(i, j, accel, ignite, dt, fusion_candidates)
+					_process_pair(i, j, accel, ignite, dt, fusion_candidates, agg_parent)
+
+	# Contact links define aggregate membership for this step.
+	_compute_aggregate_sizes(n, agg_parent)
 
 	# 3. Integrate motion: LJ + pressure acceleration, medium drag, speed cap.
 	var heading_blend := 1.0 - exp(-ProtoConfig.HEADING_TURN_RATE * dt)
@@ -779,8 +954,9 @@ func step() -> void:
 	# Apply this step's nutrient consumption, medium/nutrient transport, regrowth.
 	for i in nutrient.size():
 		nutrient[i] = clampf(nutrient[i] - _consumption[i], 0.0, 1.0)
+	_apply_complex_metabolism(dt)
 	_evolve_medium(dt)
-	_evolve_nutrient(dt)
+	_evolve_nutrients(dt)
 	_regenerate_nutrient(dt)
 
 	# 5. State machine and state timers.
@@ -872,7 +1048,201 @@ func lj_force_scalar(kind_a: int, kind_b: int, dist: float) -> float:
 	return force
 
 
-func _process_pair(i: int, j: int, accel: Array, ignite: Array, dt: float, fusion_candidates: Array) -> void:
+func _agg_find(parent: Array, x: int) -> int:
+	var root := x
+	while int(parent[root]) != root:
+		root = int(parent[root])
+	while int(parent[x]) != root:
+		var nxt: int = int(parent[x])
+		parent[x] = root
+		x = nxt
+	return root
+
+
+func _agg_union(parent: Array, a: int, b: int) -> void:
+	var ra := _agg_find(parent, a)
+	var rb := _agg_find(parent, b)
+	if ra == rb:
+		return
+	if ra < rb:
+		parent[rb] = ra
+	else:
+		parent[ra] = rb
+
+
+func _compute_aggregate_sizes(n: int, parent: Array) -> void:
+	var sizes := {}
+	for i in n:
+		var root := _agg_find(parent, i)
+		sizes[root] = int(sizes.get(root, 0)) + 1
+	for i in n:
+		var root := _agg_find(parent, i)
+		var unit: Unit = units[i]
+		unit.aggregate_key = root
+		unit.aggregate_size = int(sizes[root])
+
+
+func _unit_parts_ready(unit: Unit) -> void:
+	if unit.gut.size() != ProtoConfig.MOLECULE_COUNT:
+		unit.gut.resize(ProtoConfig.MOLECULE_COUNT)
+		unit.gut.fill(0.0)
+	if unit.waste.size() != ProtoConfig.MOLECULE_COUNT:
+		unit.waste.resize(ProtoConfig.MOLECULE_COUNT)
+		unit.waste.fill(0.0)
+
+
+## Adds [param amount] of free monomers uniformly into [param cell], respecting
+## the free-nutrient capacity of 1.
+func _add_free_uniform(cell: int, amount: float) -> void:
+	if amount <= 0.0:
+		return
+	var old_q := nutrient[cell]
+	var new_q := clampf(old_q + amount, 0.0, 1.0)
+	var added := new_q - old_q
+	if added <= 0.0:
+		return
+	var base := cell * ProtoConfig.MOLECULE_COUNT
+	var share := added / float(ProtoConfig.MOLECULE_COUNT)
+	for k in ProtoConfig.MOLECULE_COUNT:
+		free_parts[base + k] = clampf(free_parts[base + k] + share, 0.0, 1.0)
+	nutrient[cell] = new_q
+
+
+## Adds up to [param amount] of complex molecules with the composition of
+## [param source] into [param cell], respecting COMPLEX_NUTRIENT_MAX.
+func _add_complex_from_parts(cell: int, source: PackedFloat32Array, amount: float) -> void:
+	if amount <= 0.0 or source.size() != ProtoConfig.MOLECULE_COUNT:
+		return
+	var src_sum := 0.0
+	for k in ProtoConfig.MOLECULE_COUNT:
+		src_sum += maxf(0.0, source[k])
+	if src_sum <= 0.0:
+		return
+	var old_total := complex_nutrient[cell]
+	var room := maxf(0.0, ProtoConfig.COMPLEX_NUTRIENT_MAX - old_total)
+	var add := minf(amount, room)
+	if add <= 0.0:
+		return
+	var frac := add / src_sum
+	var base := cell * ProtoConfig.MOLECULE_COUNT
+	for k in ProtoConfig.MOLECULE_COUNT:
+		complex_parts[base + k] = maxf(0.0, complex_parts[base + k] + maxf(0.0, source[k]) * frac)
+	complex_nutrient[cell] = clampf(old_total + add, 0.0, ProtoConfig.COMPLEX_NUTRIENT_MAX)
+
+
+## Adds up to [param amount] of monomer waste with the composition of
+## [param source] into the free nutrient field of [param cell].
+func _add_free_from_parts(cell: int, source: PackedFloat32Array, amount: float) -> void:
+	if amount <= 0.0 or source.size() != ProtoConfig.MOLECULE_COUNT:
+		return
+	var src_sum := 0.0
+	for k in ProtoConfig.MOLECULE_COUNT:
+		src_sum += maxf(0.0, source[k])
+	if src_sum <= 0.0:
+		return
+	var old_q := nutrient[cell]
+	var room := maxf(0.0, 1.0 - old_q)
+	var add := minf(amount, room)
+	if add <= 0.0:
+		return
+	var frac := add / src_sum
+	var base := cell * ProtoConfig.MOLECULE_COUNT
+	for k in ProtoConfig.MOLECULE_COUNT:
+		free_parts[base + k] = clampf(free_parts[base + k] + maxf(0.0, source[k]) * frac, 0.0, 1.0)
+	nutrient[cell] = clampf(old_q + add, 0.0, 1.0)
+
+
+## Integrated nutrient uptake, digestion and waste excretion. Units in
+## aggregates (size >= AGGREGATE_MIN_SIZE) perform these processes at full
+## rate; solitary units are scaled by SOLITARY_ACTIVITY_FACTOR (also used for
+## their gut capacity, see aggregate_activity_factor).
+func aggregate_activity_factor(unit: Unit) -> float:
+	if unit.aggregate_size >= ProtoConfig.AGGREGATE_MIN_SIZE:
+		return 1.0
+	return ProtoConfig.SOLITARY_ACTIVITY_FACTOR
+
+
+func gut_capacity_of(unit: Unit) -> float:
+	return ProtoConfig.GUT_CAPACITY_PER_MASS * maxf(0.2, unit.mass) * aggregate_activity_factor(unit)
+
+
+func _apply_complex_metabolism(dt: float) -> void:
+	for unit in units:
+		_unit_parts_ready(unit)
+		var cell := cell_index_at(unit.pos)
+		var base := cell * ProtoConfig.MOLECULE_COUNT
+		var agg_factor := aggregate_activity_factor(unit)
+		var gut_cap := gut_capacity_of(unit)
+		var gut_sum := 0.0
+		for k in ProtoConfig.MOLECULE_COUNT:
+			gut_sum += unit.gut[k]
+		# --- Uptake from dissolved complex molecules ---------------------
+		var q_complex := complex_nutrient[cell]
+		if q_complex > 0.000001:
+			var room := maxf(0.0, gut_cap - gut_sum)
+			if room > 0.000001:
+				var solid := solid_fraction[cell] if cell < solid_fraction.size() else 0.0
+				var want: float = ProtoConfig.AGGREGATE_UPTAKE_RATE * agg_factor * ProtoConfig.KIND_UPTAKE_SCALE[unit.kind] * maxf(0.2, unit.mass) * dt * (1.0 - solid)
+				var take := minf(minf(room, q_complex), want)
+				if take > 0.0000001:
+					var frac := take / q_complex
+					var remaining := 0.0
+					for k in ProtoConfig.MOLECULE_COUNT:
+						var part_take := complex_parts[base + k] * frac
+						complex_parts[base + k] = maxf(0.0, complex_parts[base + k] - part_take)
+						unit.gut[k] += part_take
+						remaining += complex_parts[base + k]
+					complex_nutrient[cell] = clampf(remaining, 0.0, ProtoConfig.COMPLEX_NUTRIENT_MAX)
+					gut_sum += take
+					uptake_total += take
+		# --- Excretion of existing monomer waste into free nutrient ------
+		var excrete_rate: float = ProtoConfig.AGGREGATE_EXCRETE_RATE * agg_factor * ProtoConfig.KIND_EXCRETE_SCALE[unit.kind] * dt
+		excrete_rate = minf(1.0, excrete_rate)
+		if excrete_rate > 0.0:
+			var q_free := nutrient[cell]
+			for k in ProtoConfig.MOLECULE_COUNT:
+				var amount: float = unit.waste[k] * excrete_rate
+				if amount <= 0.0:
+					continue
+				var room_free := maxf(0.0, 1.0 - q_free)
+				var take_free := minf(amount, room_free)
+				if take_free <= 0.0:
+					continue
+				unit.waste[k] = maxf(0.0, unit.waste[k] - take_free)
+				free_parts[base + k] = clampf(free_parts[base + k] + take_free, 0.0, 1.0)
+				q_free = clampf(q_free + take_free, 0.0, 1.0)
+				excrete_total += take_free
+			nutrient[cell] = q_free
+		# --- Digestion: own monomer kind yields energy, others become waste
+		var digest_rate: float = ProtoConfig.AGGREGATE_DIGEST_RATE * agg_factor * ProtoConfig.KIND_DIGEST_SCALE[unit.kind] * dt
+		digest_rate = minf(1.0, digest_rate)
+		var gain := 0.0
+		if digest_rate > 0.0:
+			for k in ProtoConfig.MOLECULE_COUNT:
+				var amount: float = unit.gut[k] * digest_rate
+				if amount <= 0.0:
+					continue
+				unit.gut[k] = maxf(0.0, unit.gut[k] - amount)
+				digest_total += amount
+				if k == unit.kind:
+					gain += amount * ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.DIGEST_ENERGY_YIELD
+				else:
+					unit.waste[k] += amount
+		if gain > 0.0:
+			unit.energy = clampf(unit.energy + gain, 0.0, unit.capacity)
+		# --- Cap an over-full gut, moving overflow into waste -------------
+		var gut_after := 0.0
+		for k in ProtoConfig.MOLECULE_COUNT:
+			gut_after += unit.gut[k]
+		if gut_after > gut_cap + 0.000001 and gut_after > 0.0:
+			var keep_scale := gut_cap / gut_after
+			for k in ProtoConfig.MOLECULE_COUNT:
+				var kept: float = unit.gut[k] * keep_scale
+				unit.waste[k] += unit.gut[k] - kept
+				unit.gut[k] = kept
+
+
+func _process_pair(i: int, j: int, accel: Array, ignite: Array, dt: float, fusion_candidates: Array, agg_parent: Array) -> void:
 	var a: Unit = units[i]
 	var b: Unit = units[j]
 	var offset := _delta(a.pos, b.pos)
@@ -882,6 +1252,8 @@ func _process_pair(i: int, j: int, accel: Array, ignite: Array, dt: float, fusio
 		dist = 0.0001
 	var dir := offset / dist
 	var reach := a.radius + b.radius
+	if dist <= reach * ProtoConfig.AGGREGATE_LINK_FACTOR:
+		_agg_union(agg_parent, i, j)
 	if dist < reach:
 		if a.state == ProtoConfig.State.CHARGED and b.state == ProtoConfig.State.CHARGED and a.fusion_cooldown <= 0.0 and b.fusion_cooldown <= 0.0:
 			fusion_candidates.append([i, j])
@@ -989,7 +1361,15 @@ func _apply_senescence(dt: float, dead: Array) -> void:
 			deaths += 1
 			var cell := cell_index_at(unit.pos)
 			var returned := unit.energy / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.DEATH_NUTRIENT_RETURN * unit.death_return_scale
-			nutrient[cell] = clampf(nutrient[cell] + returned, 0.0, 1.0)
+			_add_free_uniform(cell, returned)
+			_unit_parts_ready(unit)
+			var gut_sum := 0.0
+			var waste_sum := 0.0
+			for k in ProtoConfig.MOLECULE_COUNT:
+				gut_sum += unit.gut[k]
+				waste_sum += unit.waste[k]
+			_add_complex_from_parts(cell, unit.gut, gut_sum)
+			_add_free_from_parts(cell, unit.waste, waste_sum)
 
 
 func _apply_fusions(candidates: Array, dead: Array, fused: Array) -> void:
@@ -1039,6 +1419,24 @@ func _apply_fusions(candidates: Array, dead: Array, fused: Array) -> void:
 		keeper.state_timer = 0.0
 		keeper.fusion_cooldown = ProtoConfig.FUSION_COOLDOWN
 		keeper.division_cooldown = _division_cooldown_for(keeper)
+		_unit_parts_ready(keeper)
+		_unit_parts_ready(b)
+		var merged_gut := PackedFloat32Array()
+		merged_gut.resize(ProtoConfig.MOLECULE_COUNT)
+		var gut_sum := 0.0
+		for k in ProtoConfig.MOLECULE_COUNT:
+			merged_gut[k] = maxf(0.0, keeper.gut[k]) + maxf(0.0, b.gut[k])
+			gut_sum += merged_gut[k]
+		var gut_cap := gut_capacity_of(keeper)
+		if gut_sum > gut_cap and gut_sum > 0.0:
+			var overflow := gut_sum - gut_cap
+			_add_complex_from_parts(cell_index_at(keeper.pos), merged_gut, overflow)
+			var scale_gut := gut_cap / gut_sum
+			for k in ProtoConfig.MOLECULE_COUNT:
+				merged_gut[k] *= scale_gut
+		keeper.gut = merged_gut
+		for k in ProtoConfig.MOLECULE_COUNT:
+			keeper.waste[k] = maxf(0.0, keeper.waste[k]) + maxf(0.0, b.waste[k])
 		dead[victim_idx] = true
 		fused[keeper_idx] = true
 		fusions += 1
@@ -1077,6 +1475,14 @@ func _apply_divisions(fused_flags: Array) -> void:
 		child.parent_id = unit.id
 		child.division_cooldown = _division_cooldown_for(child)
 		child.fusion_cooldown = 0.0
+		_unit_parts_ready(unit)
+		for k in ProtoConfig.MOLECULE_COUNT:
+			var half_gut := unit.gut[k] * 0.5
+			child.gut[k] = half_gut
+			unit.gut[k] = half_gut
+			var half_waste := unit.waste[k] * 0.5
+			child.waste[k] = half_waste
+			unit.waste[k] = half_waste
 		unit.energy = share
 		unit.state = ProtoConfig.State.REST
 		unit.state_timer = 0.0
@@ -1091,6 +1497,9 @@ func _recount() -> void:
 	quadrant_active = [0, 0, 0, 0]
 	active_count = 0
 	evolved_count = 0
+	aggregate_count = 0
+	aggregated_units = 0
+	var agg_keys := {}
 	var half_w := width * 0.5
 	var half_h := height * 0.5
 	var gene_sums: Array = [0.0, 0.0, 0.0, 0.0]
@@ -1111,6 +1520,10 @@ func _recount() -> void:
 			lineage_counts[unit.lineage_id] = 1
 		if unit.generation >= ProtoConfig.GOAL_EVOLUTION_GENERATION:
 			evolved_count += 1
+		if unit.aggregate_size >= ProtoConfig.AGGREGATE_MIN_SIZE:
+			aggregated_units += 1
+			agg_keys[unit.aggregate_key] = true
+	aggregate_count = agg_keys.size()
 	living_lineages = lineage_counts.size()
 	mean_genes = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
 	dominant_lineage_id = 0
@@ -1193,6 +1606,7 @@ func snapshot() -> Array:
 			unit.genes[0], unit.genes[1], unit.genes[2], unit.genes[3],
 			unit.age, unit.generation, unit.lineage_id, unit.parent_id,
 			unit.division_cooldown, unit.fusion_cooldown,
+			Array(unit.gut), Array(unit.waste), unit.aggregate_size,
 		])
 	# Final entry: environment, evolution stats, medium state and goal state.
 	out.append([
@@ -1200,5 +1614,7 @@ func snapshot() -> Array:
 		nutrient.duplicate(), nutrient_regrow_rate, nutrient_use_scale,
 		births, deaths, fusions, max_generation, living_lineages, evolved_count,
 		medium_mass.duplicate(), Array(medium_velocity), medium_drag, medium_stiffness, nutrient_diffusion,
+		complex_nutrient.duplicate(), free_parts.duplicate(), complex_parts.duplicate(),
+		uptake_total, digest_total, excrete_total, aggregate_count, aggregated_units,
 	])
 	return out

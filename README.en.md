@@ -2,7 +2,7 @@
 
 # Life · Proto-Life (Godot Edition)
 
-A Godot 4 project based on Conway's Game of Life. The main version, **Proto-Life v0.5**, replaces the binary live/dead grid with a continuous 2D "petri dish": units have different shapes, states, energy, and heritable genes, and are driven by light, metabolism, contact exchange, a spatial nutrient field, and a continuous medium field; they move, self-organize, reproduce, mutate, and evolve under a reciprocal Lennard-Jones-style distance potential. v0.5 replaces the old asymmetric force matrix and contact positional correction with a symmetric distance-dependent potential, introduces a water-like continuous medium field (units displace medium by their volume, while medium pressure and drag push back on units), and dissolves nutrients in the medium so they advect and diffuse with its flow; the right-side parameter panel gains medium parameters and the toolbar gains a "Show medium" toggle. The classic Conway's Game of Life is still available as a separate scene.
+A Godot 4 project based on Conway's Game of Life. The main version, **Proto-Life v0.6**, replaces the binary live/dead grid with a continuous 2D "petri dish": units have different shapes, states, energy, and heritable genes, and are driven by light, metabolism, contact exchange, a spatial nutrient field, complex-molecule nutrients, and a continuous medium field; they move, self-organize, reproduce, mutate, and evolve under a reciprocal Lennard-Jones-style distance potential. Building on the medium field and distance-dependent potential, v0.6 expands nutrients into five monomer channels corresponding to the five kinds — free nutrients and complex-molecule nutrients each keep their own monomer composition and advect and diffuse with the medium; multiple neighboring units can form aggregates that absorb, digest, and excrete complex molecules more efficiently, while solitary units operate at one quarter efficiency; the toolbar gains a "Feed" brush, and the evolution panel shows complex nutrient, aggregate count, and cumulative uptake/digestion/excretion. The classic Conway's Game of Life is still available as a separate scene.
 
 ![Proto-Life screenshot](docs/screenshot.png)
 
@@ -95,9 +95,30 @@ Every unit carries 4 heritable traits (genes) with values in `0.5..1.5`; manuall
 - Each medium cell stores medium mass and velocity, initially density 1.0 and zero velocity. Units add their solid fraction `πr² / cell area` to the cell containing their centre (capped at 0.95); free volume `V_free = cell area × (1 − solid fraction)`, density `ρ = mass / max(V_free, epsilon)`, and pressure `p = stiffness × (ρ / rest density − 1)`. So even when several units crowd into one cell, some medium remains in its pores.
 - Each simulation step: first compute pressure acceleration `−∇p / ρ` from the pressure gradient; update medium velocity by `pressure acceleration × dt`, relax it toward the average of the four neighbour velocities with viscosity (`min(1, 1.0 × dt)`), damp it by `exp(−0.5 × dt)`, and cap it at 80 px/s. Medium mass is then transported by finite-volume upwind face flux using face velocities averaged from the two adjacent cells (wrap connects across edges, otherwise no flux out of bounds); the step's floating-point rounding residual is added to the heaviest cell to keep total mass conserved.
 - A unit's pressure acceleration is `−∇p / ρ × (unit area / mass) × 0.1` (capped at 800 px/s²); its velocity is also relaxed toward the cell's medium velocity by drag: `v ← v_medium + (v − v_medium) × exp(−drag × ρ/rest density × dt)`, then speed-capped. Default medium drag is 1.0; raising it makes the medium carry or slow units more strongly.
-- Nutrient (0..1) is defined as a substance dissolved in the medium: each step it is consumed by light absorption, advected by finite-volume upwind flux using the medium velocity, then explicitly diffused to the four neighbours at the "Nutrient diffusion" coefficient (default 0.05/s, clamped to 0..1); finally it regenerates logistically `q ← clamp(q + nutrient regeneration rate × light × (1 − q) × dt, 0, 1)`.
+- Free nutrient (`nutrient`, 0..1) and complex-molecule nutrient (`complex_nutrient`, 0..`COMPLEX_NUTRIENT_MAX = 1`) each have 5 monomer channels corresponding to the five kinds (in `Kind` order: Mote / Rod / Plate / Spore / Crystal); each cell's channels always sum to its total, and all five channels are rescaled proportionally when over the cap. Free nutrient starts full (0.2 per channel); random seeding also writes 0.25 complex molecules into each cell (0.05 per channel), while clearing zeroes complex molecules. Fertilize/deplete scale free-nutrient channels proportionally; Feed writes complex molecules using the current kind's monomer composition (0.6 for its own kind, 0.1 for each of the other four).
+- Nutrient transport: each step light absorption first consumes free nutrient, then the five channels of free and complex nutrients share one finite-volume upwind advection pass (following medium face velocities, with channels moving together so their composition is not mixed) and explicit diffusion (`Nutrient diffusion`, default 0.05/s), followed by rescaling to enforce caps and updating totals; with no medium flow and zero diffusion, nutrient fields stay unchanged. Free-nutrient absorption still uses the light-absorption formula and the cell's total free nutrient, with consumed free nutrient deducted by "nutrient-use multiplier × kind nutrient-use multiplier"; complex molecules cannot be absorbed from light directly and must be taken up and digested by units.
 - Unit absorption = base absorption rate × light × `q^nutrient exponent × available volume fraction` × absorption multiplier × efficiency, where available volume fraction = `1 − solid fraction`; a cell almost filled with units cannot absorb nutrient from the medium. Light absorption consumes local nutrient: `consumption = absorbed light energy / 80 × nutrient-use multiplier × kind nutrient-use multiplier`.
-- Display layers are separate: the nutrient overlay is controlled by the "Show nutrients" toggle (depleted `#141d24` to full `#1b3b31`); the medium overlay is controlled by "Show medium", using dark-to-light blue for density and light streaks for flow, drawn between the background and the units without covering unit state colours. The top stats bar shows average nutrient percentage.
+- Display layers are separate: the nutrient overlay is controlled by the "Show nutrients" toggle, with free nutrient as a background gradient from depleted `#141d24` to full `#1b3b31` and complex molecules as dots at cell centres (coloured by dominant monomer channel, sized by concentration); aggregate members have a golden outline. The medium overlay is controlled by "Show medium", using dark-to-light blue for density and light streaks for flow, drawn between the background and the units without covering unit state colours. The top stats bar shows average free-nutrient percentage.
+
+### Nutrient Molecules, Aggregates, and Metabolism
+
+- **Nutrient molecule model**: each of the five basic kinds corresponds to one monomer channel (Mote/Rod/Plate/Spore/Crystal); free nutrients and complex molecules each store five channels. `set_nutrient_at` / `set_complex_at` / `paint_*` update totals and channels together; after transport `_totals_from_parts` sums the channels and rescales proportionally when the cap is exceeded.
+- **Aggregates**: each simulation step, the pairwise interaction loop uses union-find to connect units whose centre distance is ≤ `1.25 × (r_i + r_j)`; units in connected components of size ≥ 2 count toward aggregates (`aggregate_count` and `aggregated_units`). Aggregates depend only on geometric proximity, are recomputed every step, and do not change fusion detection (fusion still requires contact and both units CHARGED).
+- **Activity factor and gut capacity**: aggregate members have activity factor 1.0, solitary units `0.25`. Gut capacity = `0.25 × max(0.2, mass) × activity factor`.
+- **Per-step metabolism order**:
+  1. **Uptake**: if local complex molecules > 0 and the gut has room, take them in proportion to local complex-molecule composition, with rate limit `0.12/s × activity factor × kind uptake multiplier × max(0.2, mass) × dt × (1 − solid fraction)`, bounded by gut room and local complex total (per channel);
+  2. **Excrete existing waste**: at `0.6/s × activity factor × kind excretion multiplier × dt` (capped at 1), excrete waste channels into local free nutrient, bounded by the free-nutrient cap 1.0, leaving what does not fit inside; waste created in the same step is not excreted immediately;
+  3. **Digestion**: at `0.35/s × activity factor × kind digestion multiplier × dt` (capped at 1), consume monomers from gut channels; monomers matching the unit's own kind convert to energy at `digested amount of that channel × 80 × 0.5` (bounded by energy capacity), while other monomers move to the matching waste channel;
+  4. **Gut overflow**: if the gut exceeds capacity, the excess all moves to waste channels and the gut is rescaled proportionally back to capacity.
+- **Kind metabolic multipliers**: see the table below (columns in five-kind order).
+
+| Multiplier | Mote | Rod | Plate | Spore | Crystal |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Uptake multiplier | 1.0 | 0.9 | 1.2 | 1.4 | 0.8 |
+| Digestion multiplier | 1.0 | 1.1 | 0.8 | 1.2 | 0.7 |
+| Excretion multiplier | 1.0 | 0.9 | 0.9 | 1.2 | 1.3 |
+
+- **Lifecycle integration**: on division, parent and offspring each receive half the gut and waste; on fusion, both guts and waste merge, with gut exceeding the keeper's capacity returned to the local cell as complex molecules; on old-age death, energy-derived free nutrient, gut composed by channel, and waste all return to the local cell. Uptake, digestion, and excretion totals accumulate in `uptake_total`, `digest_total`, `excrete_total` and reset on Clear, random seeding, or resetting evolution statistics.
 
 ### Movement and Interactions
 
@@ -150,21 +171,21 @@ Click the "Parameter panel" button on the right of the toolbar to expand/collaps
 | Medium stiffness | 0..400, step 5 | 120 |
 | Nutrient diffusion | 0..1, step 0.01 | 0.05 |
 
-Nutrient regeneration and nutrient-use multiplier only affect the environment layer: the former does not scale unit metabolism, and the latter only scales nutrient deduction from light absorption without changing the absorbed amount. Medium drag controls how strongly units are carried or damped by the medium; medium stiffness determines the pressure produced by density changes (0 disables pressure while the medium keeps its mass and velocity); nutrient diffusion only controls nutrient spreading in the medium, and 0 leaves only advection with the medium.
+Nutrient regeneration and nutrient-use multiplier only affect the environment layer: the former does not scale unit metabolism, and the latter only scales nutrient deduction from light absorption without changing the absorbed amount. Medium drag controls how strongly units are carried or damped by the medium; medium stiffness determines the pressure produced by density changes (0 disables pressure while the medium keeps its mass and velocity); nutrient diffusion controls spreading of both free and complex nutrients in the medium, and 0 leaves only advection with the medium.
 
 ### Challenge Goals
 
-The dropdown on the left of the goal bar switches between three modes; switching resets goal state and hold timing but keeps the units, genes, current nutrient field, and evolution statistics. Random seeding and clearing keep the current mode, reset the nutrient field to 1.0, and zero the evolution statistics.
+The dropdown on the left of the goal bar switches between three modes; switching resets goal state and hold timing but keeps the units, genes, current nutrient field, and evolution statistics. Random seeding and clearing keep the current mode, reset the free nutrient field to 1.0, set complex molecules (0.25 for random seeding, 0 for clearing), and zero the evolution and metabolism statistics.
 
 - **Petri Dish Challenge**: have at least 20 units in ACTIVE or CHARGED state simultaneously for 5 consecutive seconds; on success it shows "Colony stable ✓ · free observation can continue".
 - **Oasis Challenge**: each of the four quadrants (split by the dish midlines: top-left / top-right / bottom-left / bottom-right) has at least 5 ACTIVE or CHARGED units for 5 consecutive seconds; on success it shows "Oasis achieved ✓ · free observation can continue".
 - **Evolution Challenge**: have at least 5 living units at generation 3 or higher for 5 consecutive seconds; while waiting for seeding it shows "等待播种 · 世代≥3 0/5", in progress it shows "世代≥3 X/5 · 连续维持 T/5.0 s", and on success it shows "演化形成 ✓ · 可继续自由观察".
 - **Failure** (shared by all three modes): the board is emptied (extinction), or no ACTIVE/CHARGED unit exists for 10 consecutive seconds (dormancy); after failure, press "Random seeding" to retry.
-- Random seeding clears the dish and uniformly places 80 units (an equal-probability mix of the five kinds; initial energy 0.2..0.45×capacity, each gene sampled uniformly in 0.75..1.25), restores the nutrient field to full, zeros evolution statistics, then pauses.
-- Measured with default parameters (v0.5, 20 random seeds, wrap edges off):
-  - Petri Dish Challenge 20/20 achieved in 8.92–10.17 s (median 9.53 s).
-  - Oasis Challenge 20/20 achieved in 9.57–15.03 s (median 10.41 s).
-  - Evolution Challenge 20/20 achieved in 61.6–105.4 s (median 78.35 s); the reciprocal potential and medium field make evolution take longer than in v0.3, but every seed succeeds within 120 s with no extinction, dormancy, or numerical instability.
+- Random seeding clears the dish and uniformly places 80 units (an equal-probability mix of the five kinds; initial energy 0.2..0.45×capacity, each gene sampled uniformly in 0.75..1.25), restores free nutrient to full, sets complex molecules to 0.25 per cell, zeros evolution and metabolism statistics, then pauses.
+- Measured with default parameters (v0.6, 20 random seeds, wrap edges off):
+  - Petri Dish Challenge 20/20 achieved in 8.30–9.23 s (median 8.75 s).
+  - Oasis Challenge 20/20 achieved in 8.78–9.97 s (median 9.23 s).
+  - Evolution Challenge 20/20 achieved in 56.38–105.07 s (median 81.38 s); complex-molecule metabolism and aggregates make evolution take slightly longer than in v0.5 (78.35 → 81.38 s, about +3.9%), but every seed succeeds within 120 s with no extinction, dormancy, or numerical instability.
 
 ### UI and Statistics
 
@@ -172,25 +193,26 @@ The dropdown on the left of the goal bar switches between three modes; switching
 - The "演化" button on the right of the toolbar expands/collapses the evolution panel, whose content uses a wrapping flow layout (one line on wide screens, wrapped on narrow windows). It can be open together with the parameter panel docked on the right side of the dish, and the dish area rescales automatically:
   - History and genes: `出生 X · 衰老 X · 融合 X · 最大世代 X · 现存谱系 X`, followed by `平均基因：效率 1.02 · 运动 0.98 · 繁殖 1.01 · 寿命 1.00`
   - Dominant lineage: `优势谱系 #12：23 个单元 · 平均世代 2.1` (shows `优势谱系：—` when no units are alive)
+  - Metabolism and aggregates: `复杂养分 X% · 集合体 A（B 单元） · 吸收 U · 分解 D · 排泄 E`, where X is average complex nutrient percentage and U/D/E are cumulative uptake/digestion/excretion
 
 ### Controls
 
 | Action | Description |
 | --- | --- |
-| Left click / drag | Acts by current tool: **Seed** plants the current shape (energy 0.35×capacity, all genes 1.0, not counted as births); **Fertilize** affects cells within 40 px of the cursor, +0.25 nutrient each; **Deplete** does the same range with −0.25 each; minimum spacing 18 px while dragging |
+| Left click / drag | Acts by current tool: **Seed** plants the current shape (energy 0.35×capacity, all genes 1.0, not counted as births); **Fertilize** affects cells within 40 px of the cursor, +0.25 free nutrient each; **Deplete** does the same range with −0.25 each; **Feed** adds +0.25 complex molecules per cell in the same range (composition follows the current kind: 0.6 own, 0.1 each other); minimum spacing 18 px while dragging |
 | Right click / drag | Erase units within a cursor radius of 18 px (does not change nutrient, not counted as deaths) |
 | Start / Pause, Space | Play or pause the simulation |
 | Step, N | Pause and advance one simulation step |
-| Random, R | Clear, randomly seed 80 units (an equal-probability mix of the five kinds), reset the nutrient field to full, zero evolution statistics, then pause |
-| Clear, C | Clear the dish, reset the nutrient field to full, zero evolution statistics, and pause |
+| Random, R | Clear, randomly seed 80 units (an equal-probability mix of the five kinds), reset free nutrient to full, set complex molecules to 0.25 per cell, zero evolution and metabolism statistics, then pause |
+| Clear, C | Clear the dish, reset free nutrient to full, zero complex molecules, zero evolution and metabolism statistics, and pause |
 | Kind buttons, 1 / 2 / 3 / 4 / 5 | Select Mote / Rod / Plate / Spore / Crystal (main keyboard or numpad) and switch back to the seed tool |
-| Tool buttons, Q / E | Select the Seed / Fertilize / Deplete brush (Q fertilize, E deplete) |
+| Tool buttons, Q / E / F | Select the Seed / Fertilize / Deplete / Feed brush (Q fertilize, E deplete, F feed) |
 | Speed slider | 1–60 steps/s, default 60 |
-| Show nutrients | Toggle the nutrient field overlay (on by default) |
+| Show nutrients | Toggle the nutrient field overlay (on by default): free-nutrient background and complex-molecule dots |
 | Show medium | Toggle the medium field overlay (on by default): blue depth shows density, light streaks show flow |
 | Wrap edges | When enabled, left/right and top/bottom edges connect |
 | Parameter panel | Expand/collapse the 10 force, energy, environment, and medium parameters docked on the right side of the dish |
-| Evolution panel | Expand/collapse births/deaths/fusions, mean genes, and dominant lineage information |
+| Evolution panel | Expand/collapse births/deaths/fusions, mean genes, dominant lineage, and metabolism/aggregate information |
 | Goal selector | Switch between Petri Dish Challenge, Oasis Challenge, and Evolution Challenge (resets timing, keeps units, nutrients, and evolution statistics) |
 
 ## Classic Conway Mode
@@ -203,24 +225,25 @@ The entry scene is `scenes/main.tscn` and keeps the original features: adjustabl
 project.godot              Project config (entry scene: scenes/proto.tscn)
 scenes/proto.tscn          Proto-Life main scene: a Control root node with proto_main.gd attached
 scenes/main.tscn           Classic Conway mode scene
-scripts/proto/proto_config.gd  Constants: five kinds, kind-trait multipliers, affinity/exchange matrices, LJ potential and softening/cutoff, states/thresholds/energy rates/palette/environment/tools/goal/genes/medium and nutrient transport
-scripts/proto/proto_world.gd   Proto-Life simulation core (no rendering dependency, runs headless; includes kind traits, nutrient and medium fields, LJ potential, goal modes, genes, and evolution)
-scripts/proto/proto_view.gd    Dish rendering, nutrient and medium overlays, tool brushes, canvas interaction
-scripts/proto/proto_main.gd    UI construction, controls (tools/sliders/goal selector/evolution panel/right-side parameter panel/show-medium toggle), shortcuts, objective status bar
+scripts/proto/proto_config.gd  Constants: five kinds, kind-trait multipliers, affinity/exchange matrices, LJ potential and softening/cutoff, states/thresholds/energy rates/palette/environment/tools/goal/genes/medium/nutrient molecules/aggregates and metabolism
+scripts/proto/proto_world.gd   Proto-Life simulation core (no rendering dependency, runs headless; includes kind traits, nutrient molecules and medium fields, LJ potential, aggregates and metabolism, goal modes, genes, and evolution)
+scripts/proto/proto_view.gd    Dish rendering, nutrient molecule and medium overlays, aggregate outlines, tool brushes, canvas interaction
+scripts/proto/proto_main.gd    UI construction, controls (tools/sliders/goal selector/evolution panel/right-side parameter panel/show-medium and show-nutrient toggles), shortcuts, objective status bar
 scripts/life_grid.gd       Classic mode: grid size, evolution, wrapping, pattern placement
 scripts/board_view.gd      Classic mode: board rendering and mouse interaction
 scripts/main.gd            Classic mode: UI, stats, speed, and shortcuts
-tests/test_proto_world.gd  Simulation core tests (546 assertions)
-tests/test_proto_ui.gd     Proto-Life UI integration tests (429 assertions)
+tests/test_proto_world.gd  Simulation core tests (627 assertions)
+tests/test_proto_ui.gd     Proto-Life UI integration tests (454 assertions)
 tests/test_life_grid.gd    Classic mode grid-logic tests (91 assertions)
 tests/test_ui.gd           Classic mode UI integration tests (63 assertions)
 tests/bench_proto_world.gd Simulation core performance benchmark
-docs/screenshot.png        Proto-Life v0.5 screenshot
+docs/screenshot.png        Proto-Life v0.6 screenshot
 docs/plans/minimal-playable.md      Proto-Life v0.1 design and milestones (English version: .en.md)
 docs/plans/v0.2-ecology.md          Proto-Life v0.2 environment and ecology plan and measurements (English version: .en.md)
 docs/plans/v0.3-genetics.md         Proto-Life v0.3 genetics and evolution plan and measurements (English version: .en.md)
 docs/plans/v0.4-kinds.md            Proto-Life v0.4 five kinds and interactions design (English version: .en.md)
 docs/plans/v0.5-medium.md           Proto-Life v0.5 distance-dependent potential and medium field plan and measurements (English version: .en.md)
+docs/plans/v0.6-molecules.md        Proto-Life v0.6 nutrient molecules, aggregates, and metabolism design and measurements (English version: .en.md)
 ```
 
 ## Tests and Benchmark
@@ -235,14 +258,14 @@ Godot_v4.7.2-stable_win64_console.exe --headless --path . --script res://tests/t
 Godot_v4.7.2-stable_win64_console.exe --headless --path . --script res://tests/bench_proto_world.gd
 ```
 
-Benchmark results on the development machine (headless, including five kinds, lifecycle statistics, LJ potential, nutrient, and medium fields):
+Benchmark results on the development machine (headless, including five kinds, lifecycle statistics, LJ potential, nutrient and medium fields, complex molecules, aggregates, and metabolism):
 
 | Case | Time/step | Speed | Relative to real time (60 steps/s) |
 | --- | --- | --- | --- |
-| 80 units × 600 steps (default params) | 5.582 ms | ~179 steps/s | 3.0× |
-| 300 units × 300 steps (default params) | 11.724 ms | ~85 steps/s | 1.4× |
-| 600 units × 120 steps (default params) | 27.459 ms | ~36 steps/s | 0.6× |
-| 600 units × 120 steps (all parameters extreme, including extreme medium params) | 55.225 ms | ~18 steps/s | 0.3× |
+| 80 units × 600 steps (default params) | 8.130 ms | ~123 steps/s | 2.1× |
+| 300 units × 300 steps (default params) | 16.317 ms | ~61 steps/s | 1.0× |
+| 600 units × 120 steps (default params) | 35.447 ms | ~28 steps/s | 0.5× |
+| 600 units × 120 steps (all parameters extreme, including extreme medium params) | 59.249 ms | ~17 steps/s | 0.3× |
 
 The benchmark script exits non-zero if 300 units fail to reach 60 steps/s. If the `.godot` cache is missing on first run, execute `--import` once first.
 

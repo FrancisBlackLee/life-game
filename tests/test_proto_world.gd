@@ -70,6 +70,13 @@ func _run() -> void:
 	_test_v05_medium_extreme_parameters()
 	_test_v04_exchange_matrix()
 	_test_v04_death_return_scale()
+	_test_v06_molecule_fields()
+	_test_v06_complex_transport()
+	_test_v06_aggregates_and_activity()
+	_test_v06_complex_metabolism()
+	_test_v06_lifecycle_parts()
+	_test_v06_snapshot_and_reset()
+	_test_v06_full_step_metabolism()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -1290,7 +1297,7 @@ func _test_snapshot_environment() -> void:
 	var snap: Array = w.snapshot()
 	_check(snap.size() == 21, "snapshot has one entry per unit plus environment metadata")
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 16, "snapshot metadata has sixteen fields")
+	_check(meta.size() == 24, "snapshot metadata has twenty-four fields")
 	_check(meta[0] == w.goal_mode, "snapshot stores goal_mode")
 	_check(meta[1] == w.quadrant_active, "snapshot stores quadrant_active")
 	_check(meta[2].size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "snapshot stores the full nutrient field")
@@ -2044,8 +2051,9 @@ func _test_v05_medium_advection_and_diffusion() -> void:
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.5
 	w.nutrient.fill(0.0)
+	w.free_parts.fill(0.0)
 	var src: int = w.cell_index_at(Vector2(420, 420))
-	w.nutrient[src] = 1.0
+	w.set_nutrient_at(Vector2(420, 420), 1.0)
 	var right: int = src + 1
 	w.step()
 	_check(w.nutrient[src] < 1.0, "diffusion lowers a concentrated nutrient cell")
@@ -2060,7 +2068,8 @@ func _test_v05_medium_advection_and_diffusion() -> void:
 	dry.medium_stiffness = 0.0
 	dry.nutrient_diffusion = 0.0
 	dry.nutrient.fill(0.0)
-	dry.nutrient[src] = 1.0
+	dry.free_parts.fill(0.0)
+	dry.set_nutrient_at(Vector2(420, 420), 1.0)
 	dry.step()
 	_check(_near(dry.nutrient[src], 1.0, 0.00001) and _near(dry.nutrient[right], 0.0, 0.00001), "zero diffusion and zero flow leave nutrient untouched")
 	# A flow field advects nutrient and medium mass together.
@@ -2068,7 +2077,8 @@ func _test_v05_medium_advection_and_diffusion() -> void:
 	fw.medium_stiffness = 0.0
 	fw.nutrient_diffusion = 0.0
 	fw.nutrient.fill(0.0)
-	fw.nutrient[src] = 1.0
+	fw.free_parts.fill(0.0)
+	fw.set_nutrient_at(Vector2(420, 420), 1.0)
 	for col in ProtoConfig.ENV_COLS:
 		for row in ProtoConfig.ENV_ROWS:
 			fw.medium_velocity[row * ProtoConfig.ENV_COLS + col] = Vector2(40.0, 0.0)
@@ -2112,7 +2122,7 @@ func _test_v05_medium_snapshot_and_reset() -> void:
 		w.step()
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 16, "snapshot metadata has sixteen fields")
+	_check(meta.size() == 24, "snapshot metadata has twenty-four fields")
 	_check(meta[11] == w.medium_mass, "snapshot stores a copy of medium mass")
 	_check(meta[12] == Array(w.medium_velocity), "snapshot stores medium velocity")
 	_check(_near(meta[13], w.medium_drag) and _near(meta[14], w.medium_stiffness) and _near(meta[15], w.nutrient_diffusion), "snapshot stores medium parameters")
@@ -2171,7 +2181,7 @@ func _test_v05_medium_extreme_parameters() -> void:
 			units_ok = false
 	_check(units_ok, "extreme parameters keep units finite and in bounds")
 	var snap: Array = w.snapshot()
-	_check(snap[snap.size() - 1].size() == 16, "extreme world snapshot keeps sixteen metadata fields")
+	_check(snap[snap.size() - 1].size() == 24, "extreme world snapshot keeps twenty-four metadata fields")
 
 
 func _test_v04_exchange_matrix() -> void:
@@ -2234,3 +2244,364 @@ func _test_v03_determinism() -> void:
 				finite_ok = false
 	_check(finite_ok, "all genes stay finite and bounded after 40s")
 	_check(a.unit_count() <= ProtoConfig.MAX_UNITS, "population never exceeds the unit cap")
+
+func _sum_parts(parts: PackedFloat32Array, base: int) -> float:
+	var total := 0.0
+	for k in ProtoConfig.MOLECULE_COUNT:
+		total += parts[base + k]
+	return total
+
+
+func _sum_channels(values: PackedFloat32Array) -> float:
+	var total := 0.0
+	for k in ProtoConfig.MOLECULE_COUNT:
+		total += values[k]
+	return total
+
+
+func _test_v06_molecule_fields() -> void:
+	var w: ProtoWorld = _quiet_world()
+	var cells: int = ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	_check(w.nutrient.size() == cells and w.complex_nutrient.size() == cells, "molecule fields share the nutrient grid size")
+	_check(w.free_parts.size() == cells * ProtoConfig.MOLECULE_COUNT and w.complex_parts.size() == cells * ProtoConfig.MOLECULE_COUNT, "monomer part arrays have five channels per cell")
+	_check(w.average_complex() == 0.0 and w.total_complex_mass() == 0.0, "complex nutrient starts empty")
+	var starts_ok := true
+	for cell in cells:
+		var base := cell * ProtoConfig.MOLECULE_COUNT
+		if not _near(_sum_parts(w.free_parts, base), w.nutrient[cell], 0.0001):
+			starts_ok = false
+		if not _near(w.free_parts[base], 0.2):
+			starts_ok = false
+		for k in ProtoConfig.MOLECULE_COUNT:
+			if w.complex_parts[base + k] != 0.0:
+				starts_ok = false
+	_check(starts_ok, "free parts start uniform and sum to the scalar nutrient; complex parts are zero")
+
+	var center := Vector2(220.0, 220.0)
+	var cell: int = w.cell_index_at(center)
+	var base: int = cell * ProtoConfig.MOLECULE_COUNT
+	w.set_nutrient_at(center, 0.5)
+	_check(_near(w.nutrient[cell], 0.5) and _near(_sum_parts(w.free_parts, base), 0.5, 0.0001), "setting free nutrient updates total and channel sum")
+	_check(_near(w.free_parts[base], 0.1, 0.0001), "setting free nutrient scales existing uniform channels")
+	w.set_nutrient_at(center, 2.0)
+	_check(_near(w.nutrient[cell], 1.0) and _near(_sum_parts(w.free_parts, base), 1.0, 0.0001), "free nutrient clamps at one")
+	w.set_nutrient_at(center, -1.0)
+	_check(w.nutrient[cell] == 0.0 and _sum_parts(w.free_parts, base) == 0.0, "free nutrient clamps at zero and zeroes channels")
+	w.set_nutrient_at(center, 0.5)
+	for k in ProtoConfig.MOLECULE_COUNT:
+		w.free_parts[base + k] = 0.0
+	w.free_parts[base] = 0.4
+	w.free_parts[base + 1] = 0.1
+	w.paint_nutrient(center, 40.0, 0.25)
+	_check(_near(w.nutrient[cell], 0.75) and _near(w.free_parts[base] / _sum_parts(w.free_parts, base), 0.8, 0.0001), "paint_nutrient scales channels while keeping their ratio")
+
+	w.set_complex_at(center, 0.5, ProtoConfig.Kind.ROD)
+	_check(_near(w.complex_nutrient[cell], 0.5) and _near(_sum_parts(w.complex_parts, base), 0.5, 0.0001), "setting complex nutrient updates total and channel sum")
+	_check(_near(w.complex_parts[base + ProtoConfig.Kind.ROD], 0.3, 0.0001) and _near(w.complex_parts[base + ProtoConfig.Kind.MOTE], 0.05, 0.0001), "kind profile sets the complex channel composition")
+	w.paint_complex(center, 40.0, 0.25, ProtoConfig.Kind.ROD)
+	_check(_near(w.complex_nutrient[cell], 0.75) and _near(w.complex_parts[base + ProtoConfig.Kind.ROD], 0.45, 0.0001), "paint_complex adds the kind profile on top of the existing composition")
+	w.paint_complex(center, 40.0, 10.0, ProtoConfig.Kind.MOTE)
+	_check(_near(w.complex_nutrient[cell], ProtoConfig.COMPLEX_NUTRIENT_MAX) and _near(_sum_parts(w.complex_parts, base), ProtoConfig.COMPLEX_NUTRIENT_MAX, 0.0001), "complex nutrient clamps at its max while channels match")
+	w.set_complex_at(center, 0.0)
+	w.paint_complex(center, 40.0, 0.25)
+	_check(_near(w.complex_parts[base], 0.05, 0.0001) and _near(w.complex_parts[base + 4], 0.05, 0.0001), "default paint_complex uses a uniform composition")
+	var outside: int = w.cell_index_at(Vector2(500.0, 500.0))
+	_check(_near(w.complex_nutrient[outside], 0.0), "paint_complex leaves cells outside the radius untouched")
+
+
+func _test_v06_complex_transport() -> void:
+	var w: ProtoWorld = _quiet_world()
+	w.nutrient_diffusion = 0.3
+	var center := Vector2(540.0, 380.0)
+	w.set_nutrient_at(Vector2(220.0, 220.0), 0.8)
+	w.set_complex_at(center, 0.7, ProtoConfig.Kind.CRYSTAL)
+	w._update_medium_fields()
+	w._evolve_nutrients(1.0)
+	var cells: int = ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	var sums_ok := true
+	for cell in cells:
+		var base := cell * ProtoConfig.MOLECULE_COUNT
+		if not _near(_sum_parts(w.free_parts, base), w.nutrient[cell], 0.0005):
+			sums_ok = false
+		if not _near(_sum_parts(w.complex_parts, base), w.complex_nutrient[cell], 0.0005):
+			sums_ok = false
+	_check(sums_ok, "nutrient transport keeps free and complex channel sums equal to their totals")
+	var cell: int = w.cell_index_at(center)
+	var neighbor: int = cell + 1
+	_check(w.complex_nutrient[neighbor] > 0.0, "diffusion spreads complex molecules into neighbour cells")
+	_check(_near(w.complex_parts[neighbor * ProtoConfig.MOLECULE_COUNT + ProtoConfig.Kind.CRYSTAL], w.complex_nutrient[neighbor] * 0.6, 0.0005), "transported complex molecules keep the CRYSTAL-rich composition")
+	var total_before := w.total_complex_mass()
+	_check(total_before > 0.0, "transported complex field keeps mass")
+	w.nutrient_diffusion = 0.0
+	w.medium_velocity[cell] = Vector2(120.0, 0.0)
+	w._evolve_nutrients(0.5)
+	var consistent := true
+	for c in cells:
+		var base := c * ProtoConfig.MOLECULE_COUNT
+		if not _near(_sum_parts(w.complex_parts, base), w.complex_nutrient[c], 0.0005):
+			consistent = false
+	_check(consistent, "medium flow transport keeps complex channel sums consistent")
+
+
+func _test_v06_aggregates_and_activity() -> void:
+	var w: ProtoWorld = _quiet_world()
+	var a = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200.0, 200.0), 0.2, ProtoConfig.State.REST)
+	var b = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(214.0, 200.0), 0.2, ProtoConfig.State.REST)
+	var c = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(400.0, 200.0), 0.2, ProtoConfig.State.REST)
+	w.step()
+	_check(a.aggregate_size == 2 and b.aggregate_size == 2 and a.aggregate_key == b.aggregate_key, "units within the link distance form one aggregate")
+	_check(c.aggregate_size == 1 and c.aggregate_key != a.aggregate_key, "a distant unit stays a solitary aggregate")
+	_check(w.aggregate_count == 1 and w.aggregated_units == 2, "aggregate counters report one aggregate of two units")
+	_check(_near(w.aggregate_activity_factor(a), 1.0) and _near(w.aggregate_activity_factor(c), ProtoConfig.SOLITARY_ACTIVITY_FACTOR), "aggregate and solitary activity factors differ")
+	_check(_near(w.gut_capacity_of(a), ProtoConfig.GUT_CAPACITY_PER_MASS * a.mass), "aggregate gut capacity uses full mass capacity")
+	_check(_near(w.gut_capacity_of(c), ProtoConfig.GUT_CAPACITY_PER_MASS * c.mass * ProtoConfig.SOLITARY_ACTIVITY_FACTOR), "solitary gut capacity is scaled down")
+
+	var w2: ProtoWorld = _quiet_world()
+	var n1 = w2.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(500.0, 300.0), 0.2, ProtoConfig.State.REST)
+	var n2 = w2.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(518.0, 300.0), 0.2, ProtoConfig.State.REST)
+	var n3 = w2.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(500.0, 500.0), 0.2, ProtoConfig.State.REST)
+	var n4 = w2.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(517.0, 500.0), 0.2, ProtoConfig.State.REST)
+	w2.step()
+	_check(n1.aggregate_size == 1 and n2.aggregate_size == 1, "units beyond radius sum times link factor do not aggregate")
+	_check(n3.aggregate_size == 2 and n4.aggregate_size == 2, "units just inside the link distance aggregate")
+	_check(w2.aggregate_count == 1 and w2.aggregated_units == 2, "only the linked pair is counted as an aggregate")
+
+
+func _test_v06_complex_metabolism() -> void:
+	# Own monomer yields energy; all monomers count toward digestion.
+	var w: ProtoWorld = _quiet_world()
+	var u = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200.0, 200.0), 0.2, ProtoConfig.State.REST)
+	u.aggregate_size = 2
+	w.set_nutrient_at(u.pos, 0.0)
+	w.set_complex_at(u.pos, 0.0)
+	u.gut[ProtoConfig.Kind.MOTE] = 0.2
+	var before: float = u.energy
+	w._update_medium_fields()
+	w._apply_complex_metabolism(1.0)
+	var digest_rate: float = minf(1.0, ProtoConfig.AGGREGATE_DIGEST_RATE * ProtoConfig.KIND_DIGEST_SCALE[ProtoConfig.Kind.MOTE])
+	var digested: float = 0.2 * digest_rate
+	var expected_gain: float = digested * ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.DIGEST_ENERGY_YIELD
+	_check(_near(u.gut[ProtoConfig.Kind.MOTE], 0.2 - digested, 0.0005), "own monomer is digested from the gut")
+	_check(_near(u.energy - before, expected_gain, 0.001), "own monomer digestion yields configured energy")
+	_check(_near(w.digest_total, digested, 0.0005) and _sum_channels(u.waste) == 0.0, "matching monomer creates no waste and counts as digested")
+	_check(w.uptake_total == 0.0 and w.excrete_total == 0.0, "no uptake or excretion happens with empty environment pools")
+
+	# Foreign monomer becomes waste, then waste is excreted into free nutrient.
+	var w2: ProtoWorld = _quiet_world()
+	var u2 = w2.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(260.0, 200.0), 0.2, ProtoConfig.State.REST)
+	u2.aggregate_size = 2
+	w2.set_complex_at(u2.pos, 0.0)
+	w2.set_nutrient_at(u2.pos, 0.0)
+	u2.gut[ProtoConfig.Kind.ROD] = 0.2
+	var e_before: float = u2.energy
+	w2._update_medium_fields()
+	w2._apply_complex_metabolism(1.0)
+	var foreign_digested: float = 0.2 * minf(1.0, ProtoConfig.AGGREGATE_DIGEST_RATE * ProtoConfig.KIND_DIGEST_SCALE[ProtoConfig.Kind.MOTE])
+	_check(_near(u2.energy, e_before, 0.0001), "foreign monomer digestion yields no energy")
+	_check(_near(u2.waste[ProtoConfig.Kind.ROD], foreign_digested, 0.0005), "foreign monomer is moved to waste")
+	var waste_before: float = u2.waste[ProtoConfig.Kind.ROD]
+	u2.gut.fill(0.0)
+	w2._apply_complex_metabolism(1.0)
+	var excrete_rate: float = minf(1.0, ProtoConfig.AGGREGATE_EXCRETE_RATE * ProtoConfig.KIND_EXCRETE_SCALE[ProtoConfig.Kind.MOTE])
+	var excreted: float = waste_before * excrete_rate
+	_check(_near(u2.waste[ProtoConfig.Kind.ROD], waste_before - excreted, 0.0005), "excretion removes waste from the unit")
+	_check(_near(w2.nutrient[w2.cell_index_at(u2.pos)], excreted, 0.0005), "excretion returns monomer mass to free nutrient")
+	var u2base: int = w2.cell_index_at(u2.pos) * ProtoConfig.MOLECULE_COUNT
+	_check(_near(w2.free_parts[u2base + ProtoConfig.Kind.ROD], excreted, 0.0005), "excretion credits the matching free monomer channel")
+	_check(_near(w2.excrete_total, excreted, 0.0005) and _near(w2.nutrient[w2.cell_index_at(u2.pos)], _sum_parts(w2.free_parts, u2base), 0.0005), "excretion updates totals and channel sums")
+
+	# Uptake: aggregates take up faster and hold more than solitary units.
+	var wa: ProtoWorld = _quiet_world()
+	var ua = wa.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300.0, 300.0), 0.2, ProtoConfig.State.REST)
+	ua.aggregate_size = 2
+	wa.set_nutrient_at(ua.pos, 0.0)
+	wa.set_complex_at(ua.pos, 0.8, ProtoConfig.Kind.MOTE)
+	wa._update_medium_fields()
+	wa._apply_complex_metabolism(1.0)
+	var wb: ProtoWorld = _quiet_world()
+	var ub = wb.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300.0, 300.0), 0.2, ProtoConfig.State.REST)
+	ub.aggregate_size = 1
+	wb.set_nutrient_at(ub.pos, 0.0)
+	wb.set_complex_at(ub.pos, 0.8, ProtoConfig.Kind.MOTE)
+	wb._update_medium_fields()
+	wb._apply_complex_metabolism(1.0)
+	var gut_a: float = _sum_channels(ua.gut)
+	var gut_b: float = _sum_channels(ub.gut)
+	_check(wa.uptake_total > 0.0 and wb.uptake_total > 0.0, "units take up dissolved complex molecules")
+	_check(wa.uptake_total > wb.uptake_total and gut_a > gut_b, "aggregate uptake and gut content exceed solitary uptake")
+	_check(gut_a <= wa.gut_capacity_of(ua) + 0.0005 and gut_b <= wb.gut_capacity_of(ub) + 0.0005, "gut content never exceeds gut capacity")
+	var ca: int = wa.cell_index_at(ua.pos)
+	var cba: int = ca * ProtoConfig.MOLECULE_COUNT
+	_check(_near(wa.complex_nutrient[ca], 0.8 - wa.uptake_total, 0.0005) and _near(_sum_parts(wa.complex_parts, cba), wa.complex_nutrient[ca], 0.0005), "uptake subtracts complex mass and keeps channel totals consistent")
+	_check(_near(wa.complex_parts[cba + ProtoConfig.Kind.MOTE] / wa.complex_nutrient[ca], 0.6, 0.001), "uptake removes channels in proportion to composition")
+
+	# Gut capacity caps uptake even with an over-full gut.
+	var wc: ProtoWorld = _quiet_world()
+	var uc = wc.spawn_unit(ProtoConfig.Kind.ROD, Vector2(300.0, 300.0), 0.2, ProtoConfig.State.REST)
+	uc.aggregate_size = 2
+	for k in ProtoConfig.MOLECULE_COUNT:
+		uc.gut[k] = 0.2
+	wc.set_complex_at(uc.pos, 0.8, ProtoConfig.Kind.ROD)
+	wc._update_medium_fields()
+	wc._apply_complex_metabolism(1.0)
+	_check(_sum_channels(uc.gut) <= wc.gut_capacity_of(uc) + 0.0005, "over-full gut is capped by gut capacity after metabolism")
+
+
+func _test_v06_lifecycle_parts() -> void:
+	# Death returns gut as complex molecules, waste and energy as free nutrient.
+	var w: ProtoWorld = _quiet_world()
+	var u = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300.0, 300.0), 0.2, ProtoConfig.State.REST)
+	var cell: int = w.cell_index_at(u.pos)
+	var base: int = cell * ProtoConfig.MOLECULE_COUNT
+	w.set_nutrient_at(u.pos, 0.0)
+	w.set_complex_at(u.pos, 0.0)
+	u.gut[ProtoConfig.Kind.MOTE] = 0.1
+	u.gut[ProtoConfig.Kind.SPORE] = 0.05
+	u.waste[ProtoConfig.Kind.ROD] = 0.04
+	var returned_energy: float = u.energy / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * ProtoConfig.DEATH_NUTRIENT_RETURN * u.death_return_scale
+	u.age = 9999.0
+	var dead: Array = [false]
+	w._apply_senescence(ProtoConfig.FIXED_DT, dead)
+	_check(dead[0] == true and w.deaths == 1, "aged unit is marked dead")
+	_check(_near(w.complex_nutrient[cell], 0.15, 0.0005), "gut returns to the complex nutrient field on death")
+	_check(_near(w.complex_parts[base + ProtoConfig.Kind.MOTE], 0.1, 0.0005) and _near(w.complex_parts[base + ProtoConfig.Kind.SPORE], 0.05, 0.0005), "gut channels return with their composition")
+	_check(_near(w.nutrient[cell], returned_energy + 0.04, 0.0005), "energy and waste return to free nutrient on death")
+	_check(_near(w.free_parts[base + ProtoConfig.Kind.ROD], 0.04 + returned_energy / 5.0, 0.0005) and _near(w.free_parts[base + ProtoConfig.Kind.MOTE], returned_energy / 5.0, 0.0005), "waste credits its own channel while energy returns uniformly")
+
+	# Fusion merges gut and waste, returns overflow to the environment.
+	var wf: ProtoWorld = _quiet_world()
+	var a = wf.spawn_unit(ProtoConfig.Kind.ROD, Vector2(300.0, 300.0), 0.35, ProtoConfig.State.CHARGED)
+	var b = wf.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(306.0, 300.0), 0.35, ProtoConfig.State.CHARGED)
+	wf.set_complex_at(a.pos, 0.0)
+	a.gut[0] = 0.05
+	a.gut[1] = 0.02
+	b.gut[0] = 0.03
+	b.gut[1] = 0.01
+	a.waste[2] = 0.02
+	b.waste[2] = 0.03
+	var dead_f: Array = [false, false]
+	var fused_f: Array = [false, false]
+	wf._apply_fusions([[0, 1]], dead_f, fused_f)
+	var keeper = wf.units[0]
+	_check(dead_f[1] == true and fused_f[0] == true and wf.fusions == 1, "fusion removes the smaller unit")
+	_check(_near(keeper.gut[0], 0.08, 0.0005) and _near(keeper.gut[1], 0.03, 0.0005), "fusion sums gut channels")
+	_check(_near(keeper.waste[2], 0.05, 0.0005), "fusion sums waste channels")
+	_check(wf.complex_nutrient[wf.cell_index_at(keeper.pos)] == 0.0, "fusion without gut overflow adds nothing to the environment")
+
+	var wo: ProtoWorld = _quiet_world()
+	var oa = wo.spawn_unit(ProtoConfig.Kind.ROD, Vector2(300.0, 300.0), 0.35, ProtoConfig.State.CHARGED)
+	var ob = wo.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(306.0, 300.0), 0.35, ProtoConfig.State.CHARGED)
+	wo.set_complex_at(oa.pos, 0.0)
+	oa.gut[ProtoConfig.Kind.MOTE] = 0.1
+	ob.gut[ProtoConfig.Kind.MOTE] = 0.1
+	var dead_o: Array = [false, false]
+	var fused_o: Array = [false, false]
+	wo._apply_fusions([[0, 1]], dead_o, fused_o)
+	var okeeper = wo.units[0]
+	var cap: float = wo.gut_capacity_of(okeeper)
+	var oc: int = wo.cell_index_at(okeeper.pos)
+	_check(_near(_sum_channels(okeeper.gut), cap, 0.0005), "fusion clips merged gut to the keeper capacity")
+	_check(_near(wo.complex_nutrient[oc], 0.2 - cap, 0.0005) and _near(wo.complex_parts[oc * ProtoConfig.MOLECULE_COUNT + ProtoConfig.Kind.MOTE], 0.2 - cap, 0.0005), "gut overflow returns to the cell with its composition")
+
+	# Division splits gut and waste evenly between parent and child.
+	var wd: ProtoWorld = _quiet_world()
+	wd.rng.seed = 1234
+	var parent = wd.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300.0, 300.0), 0.95, ProtoConfig.State.CHARGED)
+	parent.age = 7.0
+	parent.division_cooldown = 0.0
+	parent.gut[0] = 0.08
+	parent.gut[2] = 0.04
+	parent.waste[1] = 0.06
+	parent.waste[4] = 0.02
+	wd._apply_divisions([false])
+	_check(wd.unit_count() == 2 and wd.births == 1, "direct division spawns one child")
+	var child = wd.units[1]
+	_check(_near(parent.gut[0], 0.04, 0.0005) and _near(child.gut[0], 0.04, 0.0005) and _near(parent.gut[2], 0.02, 0.0005) and _near(child.gut[2], 0.02, 0.0005), "division splits gut channels evenly")
+	_check(_near(parent.waste[1], 0.03, 0.0005) and _near(child.waste[1], 0.03, 0.0005) and _near(parent.waste[4], 0.01, 0.0005) and _near(child.waste[4], 0.01, 0.0005), "division splits waste channels evenly")
+
+
+func _test_v06_snapshot_and_reset() -> void:
+	var w: ProtoWorld = _quiet_world()
+	var u = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300.0, 300.0), 0.4, ProtoConfig.State.REST)
+	u.gut[0] = 0.12
+	u.waste[2] = 0.07
+	w.uptake_total = 1.25
+	w.digest_total = 2.5
+	w.excrete_total = 0.75
+	w._recount()
+	var snap: Array = w.snapshot()
+	var entry: Array = snap[0]
+	var meta: Array = snap[snap.size() - 1]
+	_check(entry.size() == 23, "unit snapshot entry has twenty-three fields")
+	_check(meta.size() == 24, "snapshot metadata has twenty-four fields")
+	_check(typeof(entry[20]) == TYPE_ARRAY and entry[20].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[20][0]), 0.12), "snapshot stores a copy of gut channels")
+	_check(typeof(entry[21]) == TYPE_ARRAY and entry[21].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[21][2]), 0.07), "snapshot stores a copy of waste channels")
+	_check(int(entry[22]) == u.aggregate_size, "snapshot stores aggregate size")
+	entry[20][0] = 9.0
+	_check(_near(u.gut[0], 0.12), "mutating the snapshot does not mutate unit gut")
+	_check(meta[16] == w.complex_nutrient and meta[17] == w.free_parts and meta[18] == w.complex_parts, "snapshot metadata includes complex fields and channels")
+	_check(_near(float(meta[19]), 1.25) and _near(float(meta[20]), 2.5) and _near(float(meta[21]), 0.75), "snapshot metadata includes metabolism totals")
+	_check(int(meta[22]) == w.aggregate_count and int(meta[23]) == w.aggregated_units, "snapshot metadata includes aggregate counters")
+
+	var t: ProtoWorld = ProtoWorld.new()
+	t.medium_stiffness = 0.0
+	t.nutrient_diffusion = 0.0
+	t.seed_random(4321, 12)
+	var cells: int = ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	var seed_ok := true
+	for cell in cells:
+		var base := cell * ProtoConfig.MOLECULE_COUNT
+		if not _near(t.complex_nutrient[cell], ProtoConfig.COMPLEX_INITIAL_RANDOM, 0.0001):
+			seed_ok = false
+		if not _near(_sum_parts(t.complex_parts, base), t.complex_nutrient[cell], 0.0005):
+			seed_ok = false
+		if not _near(t.complex_parts[base], ProtoConfig.COMPLEX_INITIAL_RANDOM / 5.0, 0.0001):
+			seed_ok = false
+		if not _near(_sum_parts(t.free_parts, base), t.nutrient[cell], 0.0005):
+			seed_ok = false
+	_check(seed_ok, "seed_random fills complex molecules uniformly and keeps free channel totals")
+	_check(t.uptake_total == 0.0 and t.digest_total == 0.0 and t.excrete_total == 0.0 and t.aggregate_count == 0 and t.aggregated_units == 0, "seed_random resets complex metabolism and aggregate stats")
+	var t2: ProtoWorld = ProtoWorld.new()
+	t2.medium_stiffness = 0.0
+	t2.nutrient_diffusion = 0.0
+	t2.seed_random(4321, 12)
+	_check(t.snapshot() == t2.snapshot(), "seeded complex nutrient fields are deterministic")
+	t.clear()
+	_check(t.total_complex_mass() == 0.0 and t.average_complex() == 0.0, "clear empties complex molecules")
+	var cleared_ok := true
+	for i in t.complex_parts.size():
+		if t.complex_parts[i] != 0.0:
+			cleared_ok = false
+	for cell in cells:
+		var base := cell * ProtoConfig.MOLECULE_COUNT
+		if not _near(_sum_parts(t.free_parts, base), t.nutrient[cell], 0.0001):
+			cleared_ok = false
+	_check(cleared_ok, "clear zeroes complex channels and keeps free channels consistent")
+	_check(t.uptake_total == 0.0 and t.digest_total == 0.0 and t.excrete_total == 0.0 and t.aggregate_count == 0 and t.aggregated_units == 0, "clear resets complex metabolism and aggregate stats")
+
+
+func _test_v06_full_step_metabolism() -> void:
+	var w: ProtoWorld = _quiet_world()
+	var a = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200.0, 200.0), 0.2, ProtoConfig.State.REST)
+	var b = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(214.0, 200.0), 0.2, ProtoConfig.State.REST)
+	var cell: int = w.cell_index_at(Vector2(207.0, 200.0))
+	w.set_nutrient_at(Vector2(207.0, 200.0), 0.0)
+	w.set_complex_at(Vector2(207.0, 200.0), 0.6, ProtoConfig.Kind.MOTE)
+	var e_a: float = a.energy
+	var e_b: float = b.energy
+	w.step()
+	_check(w.aggregate_count == 1 and w.aggregated_units == 2 and a.aggregate_size == 2 and b.aggregate_size == 2, "full step detects the aggregate before metabolism")
+	_check(w.uptake_total > 0.0 and w.digest_total > 0.0, "full step runs uptake and digestion")
+	_check(a.energy > e_a and b.energy > e_b, "digested own monomers raise unit energy in a full step")
+	_check(_near(w.complex_nutrient[cell], 0.6 - w.uptake_total, 0.001), "full-step uptake matches the drop in complex nutrient")
+	_check(_sum_channels(a.waste) >= 0.0 and _sum_channels(a.waste) <= w.aggregate_activity_factor(a) * 10.0, "full-step waste stays within bounds")
+	_check(_sum_channels(a.gut) <= w.gut_capacity_of(a) + 0.0005 and _sum_channels(b.gut) <= w.gut_capacity_of(b) + 0.0005, "full-step gut stays within capacity")
+	var cells: int = ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	var consistent := true
+	for c in cells:
+		var base := c * ProtoConfig.MOLECULE_COUNT
+		if not _near(_sum_parts(w.free_parts, base), w.nutrient[c], 0.0005):
+			consistent = false
+		if not _near(_sum_parts(w.complex_parts, base), w.complex_nutrient[c], 0.0005):
+			consistent = false
+	_check(consistent, "full step keeps free and complex channel sums consistent")

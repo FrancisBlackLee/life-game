@@ -81,6 +81,7 @@ func _run() -> void:
 	await _test_v03_layout(main)
 	_test_v05_medium_controls(main)
 	await _test_v05_layout(main)
+	await _test_v06_molecules_ui(main)
 
 	main.queue_free()
 	await process_frame
@@ -101,8 +102,10 @@ func _test_initial_state(main) -> void:
 	_check(main._brush_kind == ProtoConfig.Kind.MOTE, "default brush is mote")
 	_check(main._view.brush_kind == ProtoConfig.Kind.MOTE, "view brush is mote")
 	_check(main._tool == ProtoConfig.Tool.SEED and main._view.tool == ProtoConfig.Tool.SEED, "default tool is SEED")
-	_check(main._tool_buttons.size() == 3, "three tool buttons")
-	_check(main._tool_buttons[0].button_pressed and not main._tool_buttons[1].button_pressed and not main._tool_buttons[2].button_pressed, "seed tool button is selected")
+	_check(main._tool_buttons.size() == 4, "four tool buttons")
+	_check(main._tool_buttons[0].button_pressed and not main._tool_buttons[1].button_pressed and not main._tool_buttons[2].button_pressed and not main._tool_buttons[3].button_pressed, "seed tool button is selected")
+	_check(main._tool_buttons[3].text == "投喂", "fourth tool button is FEED")
+	_check(main._tool_buttons[3].tooltip_text.contains("复杂分子"), "feed tool tooltip explains complex molecules")
 	_check(main._show_nutrient_button.button_pressed == true and main._view.show_nutrient == true, "nutrient overlay is shown by default")
 	_check(_near(main._world.nutrient_regrow_rate, 0.04) and _near(main._world.nutrient_use_scale, 1.0), "world nutrient parameter defaults")
 	_check(_near(main._nutrient_regrow_slider.value, 0.04) and main._nutrient_regrow_value.text == "0.04/s", "nutrient regrow slider default")
@@ -615,6 +618,11 @@ func _test_v02_tools_and_environment(main) -> void:
 	_check(main._tool == ProtoConfig.Tool.FERTILIZE and main._tool_buttons[1].button_pressed, "Q selects the fertilize tool")
 	main._unhandled_key_input(_key(KEY_E))
 	_check(main._tool == ProtoConfig.Tool.DEPLETE and main._tool_buttons[2].button_pressed, "E selects the deplete tool")
+	main._tool_buttons[3].pressed.emit()
+	_check(main._tool == ProtoConfig.Tool.FEED and view.tool == ProtoConfig.Tool.FEED, "feed tool button selects FEED")
+	_check(main._tool_buttons[3].button_pressed and not main._tool_buttons[2].button_pressed, "feed tool button is exclusive")
+	main._unhandled_key_input(_key(KEY_F))
+	_check(main._tool == ProtoConfig.Tool.FEED and main._tool_buttons[3].button_pressed, "F selects the feed tool")
 	main._unhandled_key_input(_key(KEY_2))
 	_check(main._brush_kind == ProtoConfig.Kind.ROD and main._tool == ProtoConfig.Tool.SEED, "choosing a kind returns to the seed tool")
 	_check(main._tool_buttons[0].button_pressed, "seed tool button is pressed after choosing a kind")
@@ -1128,6 +1136,77 @@ func _test_v05_layout(main) -> void:
 	for i in 4:
 		await process_frame
 	_check(not main._params_panel.visible, "v05 params panel hides again")
+
+
+func _test_v06_molecules_ui(main) -> void:
+	var view = main._view
+	var world = main._world
+	main._clear()
+	_quiet_eco(main)
+	main._select_kind(ProtoConfig.Kind.SPORE)
+	main._unhandled_key_input(_key(KEY_F))
+	_check(main._tool == ProtoConfig.Tool.FEED and main._tool_buttons[3].button_pressed, "F selects FEED after choosing a kind")
+	var units_before: int = world.unit_count()
+	var free_before: float = world.average_nutrient()
+	_click_cell(main, 5, 5)
+	_check(world.unit_count() == units_before, "feed click plants no units")
+	_check(_near(world.average_nutrient(), free_before), "feed click leaves the free nutrient scalar unchanged")
+	_check(world.complex_at(_cell_world(5, 5)) > 0.0, "feed click adds complex molecules at the target cell")
+	var cell_base: int = world.cell_index_at(_cell_world(5, 5)) * ProtoConfig.MOLECULE_COUNT
+	_check(world.complex_parts[cell_base + ProtoConfig.Kind.SPORE] > 0.0, "feed click uses the current kind as the molecule composition")
+	_check(world.complex_parts[cell_base + ProtoConfig.Kind.SPORE] > world.complex_parts[cell_base + ProtoConfig.Kind.MOTE], "feed composition favors the current kind monomer")
+	main._refresh_view()
+	var expected_molecules: String = "复杂养分 %d%% · 集合体 %d（%d 单元） · 吸收 %.1f · 分解 %.1f · 排泄 %.1f" % [
+		int(roundf(world.average_complex() * 100.0)),
+		world.aggregate_count, world.aggregated_units,
+		world.uptake_total, world.digest_total, world.excrete_total,
+	]
+	_check(main._evolution_molecules_label.text == expected_molecules, "evolution panel shows complex nutrient and metabolism stats")
+
+	# Feed drag paints complex molecules along the path.
+	var start_local: Vector2 = view.world_to_screen(_cell_world(10, 10))
+	view._gui_input(_button(start_local, MOUSE_BUTTON_LEFT, true))
+	view._gui_input(_motion(start_local + Vector2(60.0, 0.0), MOUSE_BUTTON_MASK_LEFT))
+	view._gui_input(_button(start_local + Vector2(60.0, 0.0), MOUSE_BUTTON_LEFT, false))
+	_check(world.complex_at(_cell_world(11, 10)) > 0.0, "feed drag paints complex molecules along the path")
+
+	# Clear and random reset the complex field, aggregate stats and totals.
+	main._clear()
+	main._refresh_view()
+	_check(world.total_complex_mass() == 0.0 and world.aggregate_count == 0 and world.aggregated_units == 0, "clear empties complex molecules and aggregate stats")
+	_check(world.uptake_total == 0.0 and world.digest_total == 0.0 and world.excrete_total == 0.0, "clear resets metabolism totals")
+	_check(main._evolution_molecules_label.text == "复杂养分 0% · 集合体 0（0 单元） · 吸收 0.0 · 分解 0.0 · 排泄 0.0", "empty complex stats text after clear")
+	main._light_slider.value = 1.0
+	main._force_slider.value = 45.0
+	main._exchange_slider.value = 6.0
+	main._metabolism_slider.value = 1.0
+	_click_random(main)
+	_check(world.total_complex_mass() > 0.0, "random seeding adds complex molecules")
+	_check(world.uptake_total == 0.0 and world.digest_total == 0.0 and world.excrete_total == 0.0, "random resets metabolism totals")
+	_check(main._evolution_molecules_label.text.begins_with("复杂养分 "), "complex stats label updates after random")
+
+	# Both panels stay laid out with the extra molecules label.
+	main._params_button.button_pressed = true
+	main._evolution_button.button_pressed = true
+	for i in 4:
+		await process_frame
+	for win_size in [Vector2i(1080, 700), Vector2i(1280, 800)]:
+		root.size = win_size
+		for i in 4:
+			await process_frame
+		var evo_rect: Rect2 = main._evolution_panel.get_global_rect()
+		_check(_all_controls_fit(main._evolution_panel, evo_rect, "evolution-v06@%dx%d" % [win_size.x, win_size.y]) == 0, "all evolution controls fit at %dx%d with the molecules label" % [win_size.x, win_size.y])
+		_check(_inside(main._evolution_molecules_label.get_global_rect(), evo_rect), "molecules label stays inside the evolution panel at %dx%d" % [win_size.x, win_size.y])
+		_check(main._params_panel.get_global_rect().position.x >= view.get_global_rect().end.x - 0.5, "params panel still docks right of the view at %dx%d" % [win_size.x, win_size.y])
+	main._params_button.button_pressed = false
+	main._evolution_button.button_pressed = false
+	root.size = Vector2i(1280, 800)
+	main._select_kind(ProtoConfig.Kind.MOTE)
+	main._clear()
+	main._params_button.button_pressed = false
+	main._evolution_button.button_pressed = false
+	for i in 4:
+		await process_frame
 
 
 func _inside(inner: Rect2, outer: Rect2) -> bool:
