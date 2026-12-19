@@ -38,6 +38,7 @@ var _wrap_button: CheckButton
 var _params_button: Button
 var _evolution_button: Button
 var _nutrient_label: Label
+var _membrane_label: Label
 var _max_generation_label: Label
 var _lineage_label: Label
 var _legend_row: HFlowContainer
@@ -64,6 +65,8 @@ var _medium_stiffness_slider: HSlider
 var _medium_stiffness_value: Label
 var _nutrient_diffusion_slider: HSlider
 var _nutrient_diffusion_value: Label
+var _membrane_permeability_slider: HSlider
+var _membrane_permeability_value: Label
 
 # Evolution statistics panel (collapsed by default).
 var _evolution_panel: PanelContainer
@@ -143,7 +146,7 @@ func _build_ui() -> void:
 	column.add_child(_build_legend_row())
 
 	var hint := Label.new()
-	hint.text = "左键 播种/施肥/除养/投喂 · 右键擦除 · 空格 播放/暂停 · N 单步 · R 随机 · C 清空 · 1/2/3/4/5 选形态 · Q 施肥 · E 除养 · F 投喂"
+	hint.text = "左键 播种/施肥/除养/投喂/划膜 · 右键 擦除 · 空格 播放/暂停 · N 单步 · R 随机 · C 清空 · 1/2/3/4/5 选形态 · Q 施肥 · E 除养 · F 投喂 · M 划膜"
 	hint.add_theme_color_override("font_color", ProtoConfig.COLOR_DIM)
 	hint.add_theme_font_size_override("font_size", 13)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -217,6 +220,11 @@ func _build_toolbar() -> PanelContainer:
 	_lineage_label.tooltip_text = "当前存活的不同谱系数量"
 	stats_flow.add_child(_lineage_label)
 
+	_membrane_label = _make_stat_label(96)
+	_membrane_label.add_theme_color_override("font_color", ProtoConfig.COLOR_MEMBRANE)
+	_membrane_label.tooltip_text = "被细胞膜完全围住的封闭区室数量，以及处于区室内的存活单元数量"
+	stats_flow.add_child(_membrane_label)
+
 	# Row 2 (wrapping flow): kinds, tools, speed, nutrient overlay, wrap and
 	# the rule panel toggle. The flow container wraps gracefully at 1080 width.
 	var row2 := HFlowContainer.new()
@@ -252,6 +260,7 @@ func _build_toolbar() -> PanelContainer:
 		"左键拖动增加养分：半径 %.0f px 内每格 +%.2f" % [ProtoConfig.NUTRIENT_BRUSH_RADIUS, ProtoConfig.NUTRIENT_BRUSH_AMOUNT],
 		"左键拖动消耗养分：半径 %.0f px 内每格 -%.2f" % [ProtoConfig.NUTRIENT_BRUSH_RADIUS, ProtoConfig.NUTRIENT_BRUSH_AMOUNT],
 		"左键拖动投放复杂分子：半径 %.0f px 内每格 +%.2f，组成跟随当前形态" % [ProtoConfig.COMPLEX_BRUSH_RADIUS, ProtoConfig.COMPLEX_BRUSH_AMOUNT],
+		ProtoConfig.MEMBRANE_TOOL_TIP,
 	]
 	for i in ProtoConfig.TOOL_NAMES.size():
 		var tool_button := _make_button(ProtoConfig.TOOL_NAMES[i])
@@ -392,6 +401,12 @@ func _build_params_panel() -> PanelContainer:
 	_nutrient_diffusion_value = diffusion_col[1]
 	_nutrient_diffusion_slider.tooltip_text = "溶解在介质中的养分向邻近格扩散的速率"
 	_nutrient_diffusion_slider.value_changed.connect(_on_nutrient_diffusion_changed)
+
+	var membrane_col := _make_param_column(grid, "膜通透性", ProtoConfig.MEMBRANE_PERMEABILITY_MIN, ProtoConfig.MEMBRANE_PERMEABILITY_MAX, 0.01, ProtoConfig.MEMBRANE_PERMEABILITY_DEFAULT, "%.2f")
+	_membrane_permeability_slider = membrane_col[0]
+	_membrane_permeability_value = membrane_col[1]
+	_membrane_permeability_slider.tooltip_text = ProtoConfig.MEMBRANE_PERMEABILITY_TOOL_TIP
+	_membrane_permeability_slider.value_changed.connect(_on_membrane_permeability_changed)
 
 	return panel
 
@@ -684,7 +699,7 @@ func _select_kind(kind: int) -> void:
 
 
 func _select_tool(tool: int) -> void:
-	_tool = clampi(tool, ProtoConfig.Tool.SEED, ProtoConfig.Tool.FEED)
+	_tool = clampi(tool, ProtoConfig.Tool.SEED, ProtoConfig.Tool.MEMBRANE)
 	_view.set_tool(_tool)
 	for i in _tool_buttons.size():
 		var button: Button = _tool_buttons[i]
@@ -712,6 +727,7 @@ func _update_stats() -> void:
 	_nutrient_label.text = "养分  %d%%" % int(roundf(_world.average_nutrient() * 100.0))
 	_max_generation_label.text = "世代  %d" % _world.max_generation
 	_lineage_label.text = "谱系  %d" % _world.living_lineages
+	_membrane_label.text = "区室  %d · 膜内 %d" % [_world.compartment_count, _world.enclosed_units]
 	_update_evolution_display()
 	_update_goal_display()
 
@@ -900,6 +916,12 @@ func _on_nutrient_diffusion_changed(value: float) -> void:
 	_nutrient_diffusion_value.text = "%.2f" % value
 
 
+func _on_membrane_permeability_changed(value: float) -> void:
+	_world.membrane_permeability = clampf(value, ProtoConfig.MEMBRANE_PERMEABILITY_MIN, ProtoConfig.MEMBRANE_PERMEABILITY_MAX)
+	_membrane_permeability_value.text = "%.2f" % value
+	_view.refresh()
+
+
 func _on_goal_mode_selected(index: int) -> void:
 	_select_goal_mode(index)
 
@@ -958,6 +980,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_select_tool(ProtoConfig.Tool.DEPLETE)
 		KEY_F:
 			_select_tool(ProtoConfig.Tool.FEED)
+		KEY_M:
+			_select_tool(ProtoConfig.Tool.MEMBRANE)
 		_:
 			return
 	get_viewport().set_input_as_handled()

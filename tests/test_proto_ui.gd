@@ -82,6 +82,8 @@ func _run() -> void:
 	_test_v05_medium_controls(main)
 	await _test_v05_layout(main)
 	await _test_v06_molecules_ui(main)
+	await _test_v07_membranes_ui(main)
+	await _test_v07_layout(main)
 
 	main.queue_free()
 	await process_frame
@@ -102,10 +104,15 @@ func _test_initial_state(main) -> void:
 	_check(main._brush_kind == ProtoConfig.Kind.MOTE, "default brush is mote")
 	_check(main._view.brush_kind == ProtoConfig.Kind.MOTE, "view brush is mote")
 	_check(main._tool == ProtoConfig.Tool.SEED and main._view.tool == ProtoConfig.Tool.SEED, "default tool is SEED")
-	_check(main._tool_buttons.size() == 4, "four tool buttons")
-	_check(main._tool_buttons[0].button_pressed and not main._tool_buttons[1].button_pressed and not main._tool_buttons[2].button_pressed and not main._tool_buttons[3].button_pressed, "seed tool button is selected")
+	_check(main._tool_buttons.size() == 5, "five tool buttons")
+	_check(main._tool_buttons[0].button_pressed and not main._tool_buttons[1].button_pressed and not main._tool_buttons[2].button_pressed and not main._tool_buttons[3].button_pressed and not main._tool_buttons[4].button_pressed, "seed tool button is selected")
 	_check(main._tool_buttons[3].text == "投喂", "fourth tool button is FEED")
 	_check(main._tool_buttons[3].tooltip_text.contains("复杂分子"), "feed tool tooltip explains complex molecules")
+	_check(main._tool_buttons[4].text == "划膜", "fifth tool button is MEMBRANE")
+	_check(main._tool_buttons[4].tooltip_text == ProtoConfig.MEMBRANE_TOOL_TIP and main._tool_buttons[4].tooltip_text.contains("细胞膜"), "membrane tool tooltip explains closed compartments")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0", "membrane stat label starts empty")
+	_check(_near(main._membrane_permeability_slider.value, 0.25) and main._membrane_permeability_value.text == "0.25", "membrane permeability slider default")
+	_check(_near(main._world.membrane_permeability, ProtoConfig.MEMBRANE_PERMEABILITY_DEFAULT), "world membrane permeability default")
 	_check(main._show_nutrient_button.button_pressed == true and main._view.show_nutrient == true, "nutrient overlay is shown by default")
 	_check(_near(main._world.nutrient_regrow_rate, 0.04) and _near(main._world.nutrient_use_scale, 1.0), "world nutrient parameter defaults")
 	_check(_near(main._nutrient_regrow_slider.value, 0.04) and main._nutrient_regrow_value.text == "0.04/s", "nutrient regrow slider default")
@@ -1205,6 +1212,122 @@ func _test_v06_molecules_ui(main) -> void:
 	main._clear()
 	main._params_button.button_pressed = false
 	main._evolution_button.button_pressed = false
+	for i in 4:
+		await process_frame
+
+
+func _test_v07_membranes_ui(main) -> void:
+	var view = main._view
+	var world = main._world
+	main._clear()
+	_quiet_eco(main)
+	main._select_kind(ProtoConfig.Kind.MOTE)
+
+	# Keyboard shortcut and tool button select MEMBRANE.
+	main._unhandled_key_input(_key(KEY_M))
+	_check(main._tool == ProtoConfig.Tool.MEMBRANE and view.tool == ProtoConfig.Tool.MEMBRANE, "M selects the MEMBRANE tool")
+	_check(main._tool_buttons[4].button_pressed and not main._tool_buttons[0].button_pressed, "membrane tool button is selected exclusively")
+	main._tool_buttons[0].pressed.emit()
+	_check(main._tool == ProtoConfig.Tool.SEED, "switching back to SEED works")
+	main._tool_buttons[4].pressed.emit()
+	_check(main._tool == ProtoConfig.Tool.MEMBRANE and view.tool == ProtoConfig.Tool.MEMBRANE, "membrane tool button selects MEMBRANE")
+
+	# Left click paints membrane cells and updates stats.
+	_click_cell(main, 5, 5)
+	_check(world.inside_membrane_at(_cell_world(5, 5)), "membrane click paints the target cell")
+	_check(world.membrane_cell_count > 0 and world.compartment_count >= 1, "membrane click creates compartment statistics")
+	_check(world.unit_count() == 0, "membrane click plants no units")
+	main._refresh_view()
+	_check(main._membrane_label.text == "区室  %d · 膜内 %d" % [world.compartment_count, world.enclosed_units], "membrane stat label reflects world compartments")
+
+	# Left drag paints along the path, throttled to the paint spacing.
+	var before_drag: int = world.membrane_cell_count
+	var start_local: Vector2 = view.world_to_screen(_cell_world(8, 8))
+	view._gui_input(_button(start_local, MOUSE_BUTTON_LEFT, true))
+	view._gui_input(_motion(start_local + Vector2(60.0, 0.0), MOUSE_BUTTON_MASK_LEFT))
+	view._gui_input(_button(start_local + Vector2(60.0, 0.0), MOUSE_BUTTON_LEFT, false))
+	_check(world.membrane_cell_count > before_drag, "membrane drag paints more cells")
+	_check(world.inside_membrane_at(_cell_world(9, 8)), "membrane drag covers cells along the path")
+	_check(view._painting_left == false, "membrane drag release stops painting")
+
+	# A unit spawned inside the mask is counted as enclosed.
+	main._select_tool(ProtoConfig.Tool.SEED)
+	_click_cell(main, 5, 5)
+	_check(world.unit_count() == 1 and world.enclosed_units == 1, "a unit seeded inside the membrane is enclosed")
+	main._refresh_view()
+	_check(main._membrane_label.text == "区室  %d · 膜内 1" % world.compartment_count, "membrane label counts enclosed units")
+
+	# Right click with a non-membrane tool still erases units and leaves the membrane intact.
+	var cells_before: int = world.membrane_cell_count
+	_click_cell(main, 5, 5, MOUSE_BUTTON_RIGHT)
+	_check(world.unit_count() == 0, "right click with a non-membrane tool still erases units")
+	_check(world.membrane_cell_count == cells_before, "right click with a non-membrane tool leaves membranes alone")
+
+	# Right click with MEMBRANE erases membrane cells instead of units.
+	main._select_tool(ProtoConfig.Tool.MEMBRANE)
+	_click_cell(main, 5, 5, MOUSE_BUTTON_RIGHT)
+	_check(not world.inside_membrane_at(_cell_world(5, 5)), "right click with MEMBRANE erases the target membrane cell")
+	_check(world.membrane_cell_count < cells_before, "membrane erase lowers the membrane cell count")
+	main._refresh_view()
+	_check(main._membrane_label.text == "区室  %d · 膜内 %d" % [world.compartment_count, world.enclosed_units], "membrane label updates after erasing")
+
+	# Permeability slider writes through to the world and label.
+	_check(_near(main._membrane_permeability_slider.min_value, 0.0) and _near(main._membrane_permeability_slider.max_value, 1.0), "permeability slider range is 0..1")
+	_check(_near(main._membrane_permeability_slider.step, 0.01), "permeability slider step is 0.01")
+	main._membrane_permeability_slider.value = 0.0
+	_check(_near(world.membrane_permeability, 0.0) and main._membrane_permeability_value.text == "0.00", "permeability 0 updates the world and label")
+	main._membrane_permeability_slider.value = 1.0
+	_check(_near(world.membrane_permeability, 1.0) and main._membrane_permeability_value.text == "1.00", "permeability 1 updates the world and label")
+	main._membrane_permeability_slider.value = 0.4
+	_check(_near(world.membrane_permeability, 0.4) and main._membrane_permeability_value.text == "0.40", "fractional permeability updates the world and label")
+	_check(main._membrane_permeability_slider.tooltip_text == ProtoConfig.MEMBRANE_PERMEABILITY_TOOL_TIP and main._membrane_permeability_slider.tooltip_text.contains("细胞膜"), "permeability slider tooltip explains the membrane")
+	main._membrane_permeability_slider.value = ProtoConfig.MEMBRANE_PERMEABILITY_DEFAULT
+
+	# Clear and random both reset the membrane and its statistics.
+	main._select_tool(ProtoConfig.Tool.MEMBRANE)
+	_click_cell(main, 6, 6)
+	_check(world.membrane_cell_count > 0, "precondition: membrane exists before clear")
+	main._clear()
+	_check(world.membrane_cell_count == 0 and world.compartment_count == 0 and world.enclosed_units == 0 and world.inside_membrane_at(_cell_world(6, 6)) == false, "clear removes membrane cells and stats")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0", "membrane label resets after clear")
+	_click_cell(main, 7, 7)
+	_check(world.membrane_cell_count > 0, "precondition: membrane exists before random")
+	_click_random(main)
+	_check(world.membrane_cell_count == 0 and world.compartment_count == 0 and world.enclosed_units == 0, "random seeding resets membrane cells and stats")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0", "membrane label resets after random")
+	_check(main._tool == ProtoConfig.Tool.MEMBRANE, "random keeps the membrane tool active")
+	main._select_tool(ProtoConfig.Tool.SEED)
+	main._select_kind(ProtoConfig.Kind.MOTE)
+	main._clear()
+	await process_frame
+
+
+func _test_v07_layout(main) -> void:
+	var view = main._view
+	root.size = Vector2i(1280, 800)
+	for i in 4:
+		await process_frame
+	main._params_button.button_pressed = true
+	main._evolution_button.button_pressed = true
+	for i in 4:
+		await process_frame
+	for win_size in [Vector2i(1080, 700), Vector2i(1280, 800)]:
+		root.size = win_size
+		for i in 4:
+			await process_frame
+		var toolbar_rect: Rect2 = main._toolbar_panel.get_global_rect()
+		_check(_all_controls_fit(main._toolbar_panel, toolbar_rect, "toolbar-v07@%dx%d" % [win_size.x, win_size.y]) == 0, "toolbar with membrane controls fits at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(main._membrane_label.get_global_rect(), toolbar_rect), "membrane stat label stays inside the toolbar at %dx%d" % [win_size.x, win_size.y])
+		var panel_rect: Rect2 = main._params_panel.get_global_rect()
+		_check(_all_controls_fit(main._params_panel, panel_rect, "params-v07@%dx%d" % [win_size.x, win_size.y]) == 0, "params panel with permeability slider fits at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(main._membrane_permeability_slider.get_global_rect(), panel_rect), "permeability slider stays inside the params panel at %dx%d" % [win_size.x, win_size.y])
+		_check(panel_rect.position.x >= view.get_global_rect().end.x - 0.5, "params panel still docks right of the view at %dx%d" % [win_size.x, win_size.y])
+		_check(panel_rect.end.x <= main.size.x + 0.5 and panel_rect.end.y <= main.size.y + 0.5, "params panel stays inside the window at %dx%d" % [win_size.x, win_size.y])
+		_check(view.size.x >= 480.0 - 0.5 and view.size.y >= 260.0 - 0.5, "board keeps usable size with membrane controls at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(view.world_rect(), Rect2(Vector2.ZERO, view.size)), "world rect fits with membrane controls at %dx%d" % [win_size.x, win_size.y])
+	main._params_button.button_pressed = false
+	main._evolution_button.button_pressed = false
+	root.size = Vector2i(1280, 800)
 	for i in 4:
 		await process_frame
 

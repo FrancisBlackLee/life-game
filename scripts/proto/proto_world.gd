@@ -69,6 +69,7 @@ var nutrient_use_scale: float = ProtoConfig.NUTRIENT_USE_DEFAULT
 var medium_drag: float = ProtoConfig.MEDIUM_DRAG_DEFAULT
 var medium_stiffness: float = ProtoConfig.MEDIUM_STIFFNESS_DEFAULT
 var nutrient_diffusion: float = ProtoConfig.NUTRIENT_DIFFUSION_DEFAULT
+var membrane_permeability: float = ProtoConfig.MEMBRANE_PERMEABILITY_DEFAULT
 
 # Statistics.
 var time: float = 0.0
@@ -91,6 +92,9 @@ var digest_total: float = 0.0
 var excrete_total: float = 0.0
 var aggregate_count: int = 0
 var aggregated_units: int = 0
+var compartment_count: int = 0
+var enclosed_units: int = 0
+var membrane_cell_count: int = 0
 
 # Environment: nutrient field on a coarse grid (values in [0, 1]).
 ## nutrient = dissolved free monomers (total). complex_nutrient = larger
@@ -111,6 +115,11 @@ var medium_pressure := PackedFloat32Array()
 var _pressure_accel := PackedVector2Array()
 var _solid_dirty := true
 
+# v0.7 cell membranes: each coarse grid cell is inside (1) or outside (0)
+# a membrane-enclosed compartment. Boundaries between the two sides are
+# impermeable walls; adjacent inside cells form one compartment.
+var membrane_inside := PackedByteArray()
+
 # Goals: Petri dish challenge or Oasis challenge.
 var goal_mode: int = ProtoConfig.GoalMode.PETRI_DISH
 var goal_state: int = ProtoConfig.Goal.IN_PROGRESS
@@ -125,6 +134,7 @@ var _next_id: int = 1
 func _init() -> void:
 	reset_nutrient()
 	reset_medium()
+	reset_membranes()
 
 
 # --- Units and seeding -----------------------------------------------------
@@ -197,6 +207,7 @@ func seed_random(seed_value: int, count: int = ProtoConfig.SEED_UNIT_COUNT) -> v
 	reset_nutrient()
 	_fill_complex_uniform(ProtoConfig.COMPLEX_INITIAL_RANDOM)
 	reset_medium()
+	reset_membranes()
 	reset_evolution_stats()
 	count = clampi(count, 0, ProtoConfig.MAX_UNITS)
 	for _i in count:
@@ -235,6 +246,7 @@ func clear() -> void:
 	reset_goal()
 	reset_nutrient()
 	reset_medium()
+	reset_membranes()
 	reset_evolution_stats()
 	_recount()
 
@@ -277,10 +289,113 @@ func set_goal_mode(mode: int) -> void:
 
 func set_wrap(enabled: bool) -> void:
 	wrap = enabled
+	if not membrane_inside.is_empty():
+		_refresh_membranes()
+
+
+
+# --- Cell membranes (v0.7) --------------------------------------------------
+
+## Clears all membrane cells and compartment statistics.
+func reset_membranes() -> void:
+	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	membrane_inside.resize(total)
+	membrane_inside.fill(0)
+	membrane_cell_count = 0
+	compartment_count = 0
+	enclosed_units = 0
+
+
+## Returns true when [param pos] lies inside a membrane-enclosed region.
+func inside_membrane_at(pos: Vector2) -> bool:
+	if membrane_inside.is_empty():
+		return false
+	return membrane_inside[cell_index_at(pos)] != 0
+
+
+func membrane_at(pos: Vector2) -> bool:
+	return inside_membrane_at(pos)
+
+
+## Marks/unmarks every membrane cell whose centre is within [param radius] of
+## [param center]. Returns how many cells changed. Adjacent inside cells form
+## one closed compartment; the boundary between inside and outside is the
+## membrane wall.
+func paint_membrane(center: Vector2, radius: float, add: bool) -> int:
+	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	if membrane_inside.size() != total:
+		reset_membranes()
+	var changed := 0
+	var cell_w := width / float(ProtoConfig.ENV_COLS)
+	var cell_h := height / float(ProtoConfig.ENV_ROWS)
+	var value := 1 if add else 0
+	for row in ProtoConfig.ENV_ROWS:
+		for col in ProtoConfig.ENV_COLS:
+			var cell_center := Vector2((col + 0.5) * cell_w, (row + 0.5) * cell_h)
+			if _delta(center, cell_center).length() <= radius:
+				var idx := row * ProtoConfig.ENV_COLS + col
+				if membrane_inside[idx] != value:
+					membrane_inside[idx] = value
+					changed += 1
+	if changed > 0:
+		_refresh_membranes()
+		_recount()
+	return changed
+
+
+func _refresh_membranes() -> void:
+	var cols := ProtoConfig.ENV_COLS
+	var rows := ProtoConfig.ENV_ROWS
+	var total := cols * rows
+	if membrane_inside.size() != total:
+		membrane_inside.resize(total)
+		membrane_inside.fill(0)
+	var count := 0
+	for i in total:
+		if membrane_inside[i] != 0:
+			count += 1
+	membrane_cell_count = count
+	compartment_count = 0
+	if count == 0:
+		return
+	var visited := PackedByteArray()
+	visited.resize(total)
+	visited.fill(0)
+	var stack: Array = []
+	for i in total:
+		if membrane_inside[i] == 0 or visited[i] != 0:
+			continue
+		compartment_count += 1
+		visited[i] = 1
+		stack.append(i)
+		while not stack.is_empty():
+			var cur: int = stack.pop_back()
+			var c := cur % cols
+			var r := int(cur / cols)
+			for d in 4:
+				var nc := c
+				var nr := r
+				match d:
+					0:
+						nc -= 1
+					1:
+						nc += 1
+					2:
+						nr -= 1
+					3:
+						nr += 1
+				if wrap:
+					nc = posmod(nc, cols)
+					nr = posmod(nr, rows)
+				elif nc < 0 or nc >= cols or nr < 0 or nr >= rows:
+					continue
+				var ni := nr * cols + nc
+				if membrane_inside[ni] != 0 and visited[ni] == 0:
+					visited[ni] = 1
+					stack.append(ni)
 
 
 # --- Nutrient field --------------------------------------------------------
-
 func reset_nutrient() -> void:
 	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
 	nutrient.resize(total)
@@ -529,39 +644,79 @@ func _medium_index(col: int, row: int) -> int:
 	return row * ProtoConfig.ENV_COLS + col
 
 
+
 func _compute_pressure_accel() -> void:
-	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	var cols := ProtoConfig.ENV_COLS
+	var rows := ProtoConfig.ENV_ROWS
+	var total := cols * rows
 	if _pressure_accel.size() != total:
 		_pressure_accel.resize(total)
 	if medium_stiffness <= 0.0:
 		_pressure_accel.fill(Vector2.ZERO)
 		return
-	var cell_w := width / float(ProtoConfig.ENV_COLS)
-	var cell_h := height / float(ProtoConfig.ENV_ROWS)
-	for row in ProtoConfig.ENV_ROWS:
-		for col in ProtoConfig.ENV_COLS:
-			var idx := row * ProtoConfig.ENV_COLS + col
+	var cell_w := width / float(cols)
+	var cell_h := height / float(rows)
+	if membrane_cell_count <= 0:
+		for row in rows:
+			for col in cols:
+				var idx := row * cols + col
+				var gx := 0.0
+				if wrap or col == 0:
+					gx = (medium_pressure[_medium_index(col + 1, row)] - medium_pressure[idx]) / cell_w
+				elif col == cols - 1:
+					gx = (medium_pressure[idx] - medium_pressure[_medium_index(col - 1, row)]) / cell_w
+				else:
+					gx = (medium_pressure[_medium_index(col + 1, row)] - medium_pressure[_medium_index(col - 1, row)]) / (2.0 * cell_w)
+				if wrap:
+					gx = (medium_pressure[_medium_index(col + 1, row)] - medium_pressure[_medium_index(col - 1, row)]) / (2.0 * cell_w)
+				var gy := 0.0
+				if wrap or row == 0:
+					gy = (medium_pressure[_medium_index(col, row + 1)] - medium_pressure[idx]) / cell_h
+				elif row == rows - 1:
+					gy = (medium_pressure[idx] - medium_pressure[_medium_index(col, row - 1)]) / cell_h
+				else:
+					gy = (medium_pressure[_medium_index(col, row + 1)] - medium_pressure[_medium_index(col, row - 1)]) / (2.0 * cell_h)
+				if wrap:
+					gy = (medium_pressure[_medium_index(col, row + 1)] - medium_pressure[_medium_index(col, row - 1)]) / (2.0 * cell_h)
+				var rho := maxf(medium_density[idx], 0.1)
+				_pressure_accel[idx] = -Vector2(gx, gy) / rho
+		return
+	for row in rows:
+		for col in cols:
+			var idx := row * cols + col
+			var side := membrane_inside[idx]
+			var left_ok := wrap or col > 0
+			var right_ok := wrap or col < cols - 1
+			var up_ok := wrap or row > 0
+			var down_ok := wrap or row < rows - 1
+			var li := row * cols + posmod(col - 1, cols)
+			var ri := row * cols + posmod(col + 1, cols)
+			var ti := posmod(row - 1, rows) * cols + col
+			var bi := posmod(row + 1, rows) * cols + col
+			if left_ok and membrane_inside[li] != side:
+				left_ok = false
+			if right_ok and membrane_inside[ri] != side:
+				right_ok = false
+			if up_ok and membrane_inside[ti] != side:
+				up_ok = false
+			if down_ok and membrane_inside[bi] != side:
+				down_ok = false
 			var gx := 0.0
-			if wrap or col == 0:
-				gx = (medium_pressure[_medium_index(col + 1, row)] - medium_pressure[idx]) / cell_w
-			elif col == ProtoConfig.ENV_COLS - 1:
-				gx = (medium_pressure[idx] - medium_pressure[_medium_index(col - 1, row)]) / cell_w
-			else:
-				gx = (medium_pressure[_medium_index(col + 1, row)] - medium_pressure[_medium_index(col - 1, row)]) / (2.0 * cell_w)
-			if wrap:
-				gx = (medium_pressure[_medium_index(col + 1, row)] - medium_pressure[_medium_index(col - 1, row)]) / (2.0 * cell_w)
+			if left_ok and right_ok:
+				gx = (medium_pressure[ri] - medium_pressure[li]) / (2.0 * cell_w)
+			elif right_ok:
+				gx = (medium_pressure[ri] - medium_pressure[idx]) / cell_w
+			elif left_ok:
+				gx = (medium_pressure[idx] - medium_pressure[li]) / cell_w
 			var gy := 0.0
-			if wrap or row == 0:
-				gy = (medium_pressure[_medium_index(col, row + 1)] - medium_pressure[idx]) / cell_h
-			elif row == ProtoConfig.ENV_ROWS - 1:
-				gy = (medium_pressure[idx] - medium_pressure[_medium_index(col, row - 1)]) / cell_h
-			else:
-				gy = (medium_pressure[_medium_index(col, row + 1)] - medium_pressure[_medium_index(col, row - 1)]) / (2.0 * cell_h)
-			if wrap:
-				gy = (medium_pressure[_medium_index(col, row + 1)] - medium_pressure[_medium_index(col, row - 1)]) / (2.0 * cell_h)
+			if up_ok and down_ok:
+				gy = (medium_pressure[bi] - medium_pressure[ti]) / (2.0 * cell_h)
+			elif down_ok:
+				gy = (medium_pressure[bi] - medium_pressure[idx]) / cell_h
+			elif up_ok:
+				gy = (medium_pressure[idx] - medium_pressure[ti]) / cell_h
 			var rho := maxf(medium_density[idx], 0.1)
 			_pressure_accel[idx] = -Vector2(gx, gy) / rho
-
 
 ## Fraction of the cell's volume not occupied by units, in [0.05, 1].
 func medium_availability_at(pos: Vector2) -> float:
@@ -658,8 +813,36 @@ func _evolve_medium(dt: float) -> void:
 		for col in cols:
 			var idx := row * cols + col
 			var v := medium_velocity[idx] + _pressure_accel[idx] * dt
-			var avg := (medium_velocity[_medium_index(col - 1, row)] + medium_velocity[_medium_index(col + 1, row)] + medium_velocity[_medium_index(col, row - 1)] + medium_velocity[_medium_index(col, row + 1)]) * 0.25
-			v += (avg - v) * minf(1.0, viscosity * dt)
+			if membrane_cell_count <= 0:
+				var avg := (medium_velocity[_medium_index(col - 1, row)] + medium_velocity[_medium_index(col + 1, row)] + medium_velocity[_medium_index(col, row - 1)] + medium_velocity[_medium_index(col, row + 1)]) * 0.25
+				v += (avg - v) * minf(1.0, viscosity * dt)
+			else:
+				var side := membrane_inside[idx]
+				var sum := Vector2.ZERO
+				var cnt := 0
+				if wrap or col > 0:
+					var li := row * cols + posmod(col - 1, cols)
+					if membrane_inside[li] == side:
+						sum += medium_velocity[li]
+						cnt += 1
+				if wrap or col < cols - 1:
+					var ri := row * cols + posmod(col + 1, cols)
+					if membrane_inside[ri] == side:
+						sum += medium_velocity[ri]
+						cnt += 1
+				if wrap or row > 0:
+					var ti := posmod(row - 1, rows) * cols + col
+					if membrane_inside[ti] == side:
+						sum += medium_velocity[ti]
+						cnt += 1
+				if wrap or row < rows - 1:
+					var bi := posmod(row + 1, rows) * cols + col
+					if membrane_inside[bi] == side:
+						sum += medium_velocity[bi]
+						cnt += 1
+				if cnt > 0:
+					var avg := sum / float(cnt)
+					v += (avg - v) * minf(1.0, viscosity * dt)
 			v *= damp
 			if v.length() > ProtoConfig.MEDIUM_MAX_SPEED:
 				v = v.normalized() * ProtoConfig.MEDIUM_MAX_SPEED
@@ -671,6 +854,7 @@ func _evolve_medium(dt: float) -> void:
 	var total_before := total_medium_mass()
 	var new_mass := PackedFloat32Array()
 	new_mass.resize(total)
+	var mem := membrane_cell_count > 0
 	for row in rows:
 		for col in cols:
 			var idx := row * cols + col
@@ -678,34 +862,39 @@ func _evolve_medium(dt: float) -> void:
 			var vx := new_vel[idx].x
 			var vy := new_vel[idx].y
 			var delta := 0.0
+			var side := membrane_inside[idx] if mem else 0
 			if wrap or col > 0:
 				var li := row * cols + posmod(col - 1, cols)
-				var ul := 0.5 * (vx + new_vel[li].x)
-				if ul > 0.0:
-					delta += ul * old_mass[li] * dt / cell_w
-				else:
-					delta += ul * m * dt / cell_w
+				if not mem or membrane_inside[li] == side:
+					var ul := 0.5 * (vx + new_vel[li].x)
+					if ul > 0.0:
+						delta += ul * old_mass[li] * dt / cell_w
+					else:
+						delta += ul * m * dt / cell_w
 			if wrap or col < cols - 1:
 				var ri := row * cols + posmod(col + 1, cols)
-				var ur := 0.5 * (vx + new_vel[ri].x)
-				if ur > 0.0:
-					delta -= ur * m * dt / cell_w
-				else:
-					delta -= ur * old_mass[ri] * dt / cell_w
+				if not mem or membrane_inside[ri] == side:
+					var ur := 0.5 * (vx + new_vel[ri].x)
+					if ur > 0.0:
+						delta -= ur * m * dt / cell_w
+					else:
+						delta -= ur * old_mass[ri] * dt / cell_w
 			if wrap or row > 0:
 				var ti := posmod(row - 1, rows) * cols + col
-				var ut := 0.5 * (vy + new_vel[ti].y)
-				if ut > 0.0:
-					delta += ut * old_mass[ti] * dt / cell_h
-				else:
-					delta += ut * m * dt / cell_h
+				if not mem or membrane_inside[ti] == side:
+					var ut := 0.5 * (vy + new_vel[ti].y)
+					if ut > 0.0:
+						delta += ut * old_mass[ti] * dt / cell_h
+					else:
+						delta += ut * m * dt / cell_h
 			if wrap or row < rows - 1:
 				var bi := posmod(row + 1, rows) * cols + col
-				var ub := 0.5 * (vy + new_vel[bi].y)
-				if ub > 0.0:
-					delta -= ub * m * dt / cell_h
-				else:
-					delta -= ub * old_mass[bi] * dt / cell_h
+				if not mem or membrane_inside[bi] == side:
+					var ub := 0.5 * (vy + new_vel[bi].y)
+					if ub > 0.0:
+						delta -= ub * m * dt / cell_h
+					else:
+						delta -= ub * old_mass[bi] * dt / cell_h
 			new_mass[idx] = maxf(0.0, m + delta)
 	var total_after := 0.0
 	var heaviest := 0
@@ -757,10 +946,12 @@ func _evolve_nutrients(dt: float) -> void:
 				var ur := 0.5 * (vx + medium_velocity[ri].x)
 				var ut := 0.5 * (vy + medium_velocity[ti].y)
 				var ub := 0.5 * (vy + medium_velocity[bi].y)
-				var cl := ul * fw if (wrap or col > 0) else 0.0
-				var cr := -ur * fw if (wrap or col < cols - 1) else 0.0
-				var ct := ut * fh if (wrap or row > 0) else 0.0
-				var cb := -ub * fh if (wrap or row < rows - 1) else 0.0
+				var mem := membrane_cell_count > 0
+				var side := membrane_inside[idx] if mem else 0
+				var cl := ul * fw if (wrap or col > 0) and (not mem or membrane_inside[li] == side) else 0.0
+				var cr := -ur * fw if (wrap or col < cols - 1) and (not mem or membrane_inside[ri] == side) else 0.0
+				var ct := ut * fh if (wrap or row > 0) and (not mem or membrane_inside[ti] == side) else 0.0
+				var cb := -ub * fh if (wrap or row < rows - 1) and (not mem or membrane_inside[bi] == side) else 0.0
 				var l_src := lb if ul > 0.0 else base
 				var r_src := base if ur > 0.0 else rb
 				var t_src := tb if ut > 0.0 else base
@@ -774,25 +965,53 @@ func _evolve_nutrients(dt: float) -> void:
 		out_free = free_parts.duplicate()
 		if has_complex:
 			out_complex = complex_parts.duplicate()
+
 	if nutrient_diffusion > 0.0:
 		var coeff := minf(1.0, nutrient_diffusion * dt)
-		var keep := 1.0 - coeff
 		var spread := coeff * 0.25
 		var adv_free := out_free.duplicate()
 		var adv_complex := out_complex.duplicate() if has_complex else PackedFloat32Array()
-		for row in rows:
-			for col in cols:
-				var idx := row * cols + col
-				var base := idx * ProtoConfig.MOLECULE_COUNT
-				var lb := _medium_index(col - 1, row) * ProtoConfig.MOLECULE_COUNT
-				var rb := _medium_index(col + 1, row) * ProtoConfig.MOLECULE_COUNT
-				var tb := _medium_index(col, row - 1) * ProtoConfig.MOLECULE_COUNT
-				var bb := _medium_index(col, row + 1) * ProtoConfig.MOLECULE_COUNT
-				for k in ProtoConfig.MOLECULE_COUNT:
-					out_free[base + k] = clampf(keep * adv_free[base + k] + spread * (adv_free[lb + k] + adv_free[rb + k] + adv_free[tb + k] + adv_free[bb + k]), 0.0, 1.0)
-				if has_complex:
+		if membrane_cell_count <= 0:
+			var keep := 1.0 - coeff
+			for row in rows:
+				for col in cols:
+					var idx := row * cols + col
+					var base := idx * ProtoConfig.MOLECULE_COUNT
+					var lb := _medium_index(col - 1, row) * ProtoConfig.MOLECULE_COUNT
+					var rb := _medium_index(col + 1, row) * ProtoConfig.MOLECULE_COUNT
+					var tb := _medium_index(col, row - 1) * ProtoConfig.MOLECULE_COUNT
+					var bb := _medium_index(col, row + 1) * ProtoConfig.MOLECULE_COUNT
 					for k in ProtoConfig.MOLECULE_COUNT:
-						out_complex[base + k] = clampf(keep * adv_complex[base + k] + spread * (adv_complex[lb + k] + adv_complex[rb + k] + adv_complex[tb + k] + adv_complex[bb + k]), 0.0, ProtoConfig.COMPLEX_NUTRIENT_MAX)
+						out_free[base + k] = clampf(keep * adv_free[base + k] + spread * (adv_free[lb + k] + adv_free[rb + k] + adv_free[tb + k] + adv_free[bb + k]), 0.0, 1.0)
+					if has_complex:
+						for k in ProtoConfig.MOLECULE_COUNT:
+							out_complex[base + k] = clampf(keep * adv_complex[base + k] + spread * (adv_complex[lb + k] + adv_complex[rb + k] + adv_complex[tb + k] + adv_complex[bb + k]), 0.0, ProtoConfig.COMPLEX_NUTRIENT_MAX)
+		else:
+			var perm := membrane_permeability
+			for row in rows:
+				for col in cols:
+					var idx := row * cols + col
+					var base := idx * ProtoConfig.MOLECULE_COUNT
+					var li := _medium_index(col - 1, row)
+					var ri := _medium_index(col + 1, row)
+					var ti := _medium_index(col, row - 1)
+					var bi := _medium_index(col, row + 1)
+					var side := membrane_inside[idx]
+					var pl := 1.0 if membrane_inside[li] == side else perm
+					var pr := 1.0 if membrane_inside[ri] == side else perm
+					var pt := 1.0 if membrane_inside[ti] == side else perm
+					var pb := 1.0 if membrane_inside[bi] == side else perm
+					var lb := li * ProtoConfig.MOLECULE_COUNT
+					var rb := ri * ProtoConfig.MOLECULE_COUNT
+					var tb := ti * ProtoConfig.MOLECULE_COUNT
+					var bb := bi * ProtoConfig.MOLECULE_COUNT
+					for k in ProtoConfig.MOLECULE_COUNT:
+						var f := adv_free[base + k]
+						out_free[base + k] = clampf(f + spread * (pl * (adv_free[lb + k] - f) + pr * (adv_free[rb + k] - f) + pt * (adv_free[tb + k] - f) + pb * (adv_free[bb + k] - f)), 0.0, 1.0)
+					if has_complex:
+						for k in ProtoConfig.MOLECULE_COUNT:
+							var fc := adv_complex[base + k]
+							out_complex[base + k] = clampf(fc + spread * (pl * (adv_complex[lb + k] - fc) + pr * (adv_complex[rb + k] - fc) + pt * (adv_complex[tb + k] - fc) + pb * (adv_complex[bb + k] - fc)), 0.0, ProtoConfig.COMPLEX_NUTRIENT_MAX)
 	nutrient = _totals_from_parts(out_free, 1.0)
 	free_parts = out_free
 	if has_complex:
@@ -906,8 +1125,11 @@ func step() -> void:
 		var speed_limit := ProtoConfig.MAX_SPEED * clampf(unit.genes[ProtoConfig.Gene.MOTILITY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX) * unit.speed_scale
 		if speed > speed_limit:
 			unit.vel = unit.vel / speed * speed_limit
+		var old_pos := unit.pos
 		unit.pos += unit.vel * dt
 		_apply_boundary(unit)
+		if membrane_cell_count > 0:
+			_apply_membrane_collision(unit, old_pos, dt)
 		if unit.kind == ProtoConfig.Kind.ROD and unit.vel.length_squared() > ProtoConfig.HEADING_MIN_SPEED * ProtoConfig.HEADING_MIN_SPEED:
 			unit.heading = lerp_angle(unit.heading, unit.vel.angle(), heading_blend)
 
@@ -1304,6 +1526,30 @@ func _apply_boundary(unit: Unit) -> void:
 			unit.vel.y = -unit.vel.y * 0.5
 
 
+func _apply_membrane_collision(unit: Unit, old_pos: Vector2, dt: float) -> void:
+	var old_inside := membrane_inside[cell_index_at(old_pos)] != 0
+	if (membrane_inside[cell_index_at(unit.pos)] != 0) == old_inside:
+		return
+	var r := unit.radius
+	var x := old_pos.x + unit.vel.x * dt
+	if wrap:
+		x = fposmod(x, width)
+	else:
+		x = clampf(x, r, width - r)
+	if (membrane_inside[cell_index_at(Vector2(x, old_pos.y))] != 0) != old_inside:
+		x = old_pos.x
+		unit.vel.x = -unit.vel.x * ProtoConfig.MEMBRANE_BOUNCE
+	var y := old_pos.y + unit.vel.y * dt
+	if wrap:
+		y = fposmod(y, height)
+	else:
+		y = clampf(y, r, height - r)
+	if (membrane_inside[cell_index_at(Vector2(x, y))] != 0) != old_inside:
+		y = old_pos.y
+		unit.vel.y = -unit.vel.y * ProtoConfig.MEMBRANE_BOUNCE
+	unit.pos = Vector2(x, y)
+
+
 func _delta(from: Vector2, to: Vector2) -> Vector2:
 	var d := to - from
 	if wrap:
@@ -1499,6 +1745,7 @@ func _recount() -> void:
 	evolved_count = 0
 	aggregate_count = 0
 	aggregated_units = 0
+	enclosed_units = 0
 	var agg_keys := {}
 	var half_w := width * 0.5
 	var half_h := height * 0.5
@@ -1523,6 +1770,8 @@ func _recount() -> void:
 		if unit.aggregate_size >= ProtoConfig.AGGREGATE_MIN_SIZE:
 			aggregated_units += 1
 			agg_keys[unit.aggregate_key] = true
+		if membrane_cell_count > 0 and membrane_inside[cell_index_at(unit.pos)] != 0:
+			enclosed_units += 1
 	aggregate_count = agg_keys.size()
 	living_lineages = lineage_counts.size()
 	mean_genes = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
@@ -1616,5 +1865,6 @@ func snapshot() -> Array:
 		medium_mass.duplicate(), Array(medium_velocity), medium_drag, medium_stiffness, nutrient_diffusion,
 		complex_nutrient.duplicate(), free_parts.duplicate(), complex_parts.duplicate(),
 		uptake_total, digest_total, excrete_total, aggregate_count, aggregated_units,
+		membrane_inside.duplicate(), membrane_permeability, compartment_count, enclosed_units, membrane_cell_count,
 	])
 	return out

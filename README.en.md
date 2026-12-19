@@ -2,7 +2,7 @@
 
 # Life · Proto-Life (Godot Edition)
 
-A Godot 4 project based on Conway's Game of Life. The main version, **Proto-Life v0.6**, replaces the binary live/dead grid with a continuous 2D "petri dish": units have different shapes, states, energy, and heritable genes, and are driven by light, metabolism, contact exchange, a spatial nutrient field, complex-molecule nutrients, and a continuous medium field; they move, self-organize, reproduce, mutate, and evolve under a reciprocal Lennard-Jones-style distance potential. Building on the medium field and distance-dependent potential, v0.6 expands nutrients into five monomer channels corresponding to the five kinds — free nutrients and complex-molecule nutrients each keep their own monomer composition and advect and diffuse with the medium; multiple neighboring units can form aggregates that absorb, digest, and excrete complex molecules more efficiently, while solitary units operate at one quarter efficiency; the toolbar gains a "Feed" brush, and the evolution panel shows complex nutrient, aggregate count, and cumulative uptake/digestion/excretion. The classic Conway's Game of Life is still available as a separate scene.
+A Godot 4 project based on Conway's Game of Life. The main version, **Proto-Life v0.7**, replaces the binary live/dead grid with a continuous 2D "petri dish": units have different shapes, states, energy, and heritable genes, and are driven by light, metabolism, contact exchange, a spatial nutrient field, complex-molecule nutrients, a continuous medium field, and cell membranes; they move, self-organize, reproduce, mutate, and evolve under a reciprocal Lennard-Jones-style distance potential. Building on the medium and nutrient molecules, v0.7 adds paintable cell membranes: adjacent membrane cells form closed compartments, membrane walls block bulk medium flow and unit passage, and an adjustable membrane permeability scales nutrient diffusion across the membrane; the toolbar gains a "Paint membrane" brush, the parameters panel gains a permeability slider, and the top stats show compartment and enclosed-unit counts. The classic Conway's Game of Life is still available as a separate scene.
 
 ![Proto-Life screenshot](docs/screenshot.png)
 
@@ -120,6 +120,14 @@ Every unit carries 4 heritable traits (genes) with values in `0.5..1.5`; manuall
 
 - **Lifecycle integration**: on division, parent and offspring each receive half the gut and waste; on fusion, both guts and waste merge, with gut exceeding the keeper's capacity returned to the local cell as complex molecules; on old-age death, energy-derived free nutrient, gut composed by channel, and waste all return to the local cell. Uptake, digestion, and excretion totals accumulate in `uptake_total`, `digest_total`, `excrete_total` and reset on Clear, random seeding, or resetting evolution statistics.
 
+### Cell Membranes and Closed Compartments
+
+- The dish has a 32×20 cell-membrane mask sharing the medium/nutrient grid (0 outside / 1 inside). The "Paint membrane" tool (`Tool.MEMBRANE`, shortcut M) on left press/drag marks every membrane cell whose centre lies within a 100 px radius of the cursor as inside; while dragging, a new dab happens only after moving at least 24 px from the previous one. With the membrane tool active, right-drag erases membrane cells in the same radius; with other tools right-click still erases units.
+- 4-connected inside cells (up/down/left/right, not diagonal) form a closed compartment; with "Wrap edges" enabled the first and last rows/columns connect, so compartment connectivity follows wrap. The world tracks `compartment_count` (compartments), `membrane_cell_count` (inside cells) and `enclosed_units` (living units whose centres are inside); the top stats bar shows `区室 X · 膜内 Y`.
+- **Transmembrane transport**: membrane walls block medium mass flux, pressure gradients, viscous velocity averaging, and nutrient advection, so bulk medium flow and units cannot cross; cross-membrane nutrient diffusion is scaled by `membrane_permeability` (default 0.25, live-adjustable in the parameters panel), where 0 is fully sealed and 1 is as permeable as the membrane interior; this applies to both free and complex nutrients across their five monomer channels. Light-uptake consumption, complex-molecule uptake/excretion and nutrient regeneration still act on the unit's cell; light absorption and regeneration are not directly blocked by membranes.
+- **Unit collision**: when a unit's centre crosses the membrane boundary, collision is checked per axis: the crossing axis keeps its old position and its velocity reverses and is multiplied by `MEMBRANE_BOUNCE = 0.25`, while the other axis moves normally, so diagonal wall hits slide along the membrane; with wrap enabled coordinates wrap. LJ potentials, contact exchange, fusion and division are not directly restricted by membranes.
+- **Rendering and reset**: above the nutrient/medium overlays and below the reference grid/units, the membrane overlay tints inside cells with translucent pale cyan (`COLOR_MEMBRANE_FILL`) and draws 2 px cyan walls (`COLOR_MEMBRANE`) wherever inside borders outside or the grid edge; the membrane brush preview is a 100 px membrane-coloured ring. Initialisation, clearing and random seeding clear all membrane cells and compartment stats; switching goal mode or parameters does not clear membranes. With no membrane cells, all transmembrane branches are skipped, preserving v0.6 numerical results and performance.
+
 ### Movement and Interactions
 
 - Units move in a continuous space of logical size 1280×800, with maximum speed `140 × motility gene × kind speed-limit multiplier`, affected by medium drag and pressure; with "Wrap edges" enabled, units crossing an edge return from the opposite side, and the medium/nutrient boundaries connect accordingly.
@@ -156,7 +164,7 @@ For example, Rods and Spores exchange fastest (1.3×), Plates and Spores slowest
 
 ### Parameter Panel
 
-Click the "Parameter panel" button on the right of the toolbar to expand/collapse 10 live-adjustable sliders docked on the right side of the dish (arranged in a two-column grid). When the panel is open, the dish narrows to make room horizontally while keeping its aspect ratio and minimum usable size; everything remains usable at the minimum 1080×700 window.
+Click the "Parameter panel" button on the right of the toolbar to expand/collapse 11 live-adjustable sliders docked on the right side of the dish (arranged in a two-column grid). When the panel is open, the dish narrows to make room horizontally while keeping its aspect ratio and minimum usable size; everything remains usable at the minimum 1080×700 window.
 
 | Parameter | Range | Default |
 | --- | --- | --- |
@@ -170,8 +178,9 @@ Click the "Parameter panel" button on the right of the toolbar to expand/collaps
 | Medium drag | 0..6, step 0.1 | 1.00 |
 | Medium stiffness | 0..400, step 5 | 120 |
 | Nutrient diffusion | 0..1, step 0.01 | 0.05 |
+| Membrane permeability | 0..1, step 0.01 | 0.25 |
 
-Nutrient regeneration and nutrient-use multiplier only affect the environment layer: the former does not scale unit metabolism, and the latter only scales nutrient deduction from light absorption without changing the absorbed amount. Medium drag controls how strongly units are carried or damped by the medium; medium stiffness determines the pressure produced by density changes (0 disables pressure while the medium keeps its mass and velocity); nutrient diffusion controls spreading of both free and complex nutrients in the medium, and 0 leaves only advection with the medium.
+Nutrient regeneration and nutrient-use multiplier only affect the environment layer: the former does not scale unit metabolism, and the latter only scales nutrient deduction from light absorption without changing the absorbed amount. Medium drag controls how strongly units are carried or damped by the medium; medium stiffness determines the pressure produced by density changes (0 disables pressure while the medium keeps its mass and velocity); nutrient diffusion controls spreading of both free and complex nutrients in the medium, and 0 leaves only advection with the medium; membrane permeability scales cross-membrane nutrient diffusion, where 0 is fully sealed and 1 is as permeable as the membrane interior, without changing the rule that membranes block bulk medium flow.
 
 ### Challenge Goals
 
@@ -182,14 +191,14 @@ The dropdown on the left of the goal bar switches between three modes; switching
 - **Evolution Challenge**: have at least 5 living units at generation 3 or higher for 5 consecutive seconds; while waiting for seeding it shows "等待播种 · 世代≥3 0/5", in progress it shows "世代≥3 X/5 · 连续维持 T/5.0 s", and on success it shows "演化形成 ✓ · 可继续自由观察".
 - **Failure** (shared by all three modes): the board is emptied (extinction), or no ACTIVE/CHARGED unit exists for 10 consecutive seconds (dormancy); after failure, press "Random seeding" to retry.
 - Random seeding clears the dish and uniformly places 80 units (an equal-probability mix of the five kinds; initial energy 0.2..0.45×capacity, each gene sampled uniformly in 0.75..1.25), restores free nutrient to full, sets complex molecules to 0.25 per cell, zeros evolution and metabolism statistics, then pauses.
-- Measured with default parameters (v0.6, 20 random seeds, wrap edges off):
+- Measured with default parameters (v0.7, 20 random seeds, wrap edges off):
   - Petri Dish Challenge 20/20 achieved in 8.30–9.23 s (median 8.75 s).
   - Oasis Challenge 20/20 achieved in 8.78–9.97 s (median 9.23 s).
-  - Evolution Challenge 20/20 achieved in 56.38–105.07 s (median 81.38 s); complex-molecule metabolism and aggregates make evolution take slightly longer than in v0.5 (78.35 → 81.38 s, about +3.9%), but every seed succeeds within 120 s with no extinction, dormancy, or numerical instability.
+  - Evolution Challenge 20/20 achieved in 56.38–105.07 s (median 81.38 s); without membranes the transmembrane branches use the fast path, so the result matches v0.6 and every seed succeeds within 120 s with no extinction, dormancy, or numerical instability.
 
 ### UI and Statistics
 
-- After "units / resting / active / charged / spent / time / nutrient", the top stats bar adds `世代` (highest generation) and `谱系` (number of living lineages).
+- After "units / resting / active / charged / spent / time / nutrient", the top stats bar adds `世代` (highest generation), `谱系` (number of living lineages) and cyan `区室 X · 膜内 Y` (number of closed compartments and living units inside membranes).
 - The "演化" button on the right of the toolbar expands/collapses the evolution panel, whose content uses a wrapping flow layout (one line on wide screens, wrapped on narrow windows). It can be open together with the parameter panel docked on the right side of the dish, and the dish area rescales automatically:
   - History and genes: `出生 X · 衰老 X · 融合 X · 最大世代 X · 现存谱系 X`, followed by `平均基因：效率 1.02 · 运动 0.98 · 繁殖 1.01 · 寿命 1.00`
   - Dominant lineage: `优势谱系 #12：23 个单元 · 平均世代 2.1` (shows `优势谱系：—` when no units are alive)
@@ -199,19 +208,19 @@ The dropdown on the left of the goal bar switches between three modes; switching
 
 | Action | Description |
 | --- | --- |
-| Left click / drag | Acts by current tool: **Seed** plants the current shape (energy 0.35×capacity, all genes 1.0, not counted as births); **Fertilize** affects cells within 40 px of the cursor, +0.25 free nutrient each; **Deplete** does the same range with −0.25 each; **Feed** adds +0.25 complex molecules per cell in the same range (composition follows the current kind: 0.6 own, 0.1 each other); minimum spacing 18 px while dragging |
-| Right click / drag | Erase units within a cursor radius of 18 px (does not change nutrient, not counted as deaths) |
+| Left click / drag | Acts by current tool: **Seed** plants the current shape (energy 0.35×capacity, all genes 1.0, not counted as births); **Fertilize** affects cells within 40 px of the cursor, +0.25 free nutrient each; **Deplete** does the same range with −0.25 each; **Feed** adds +0.25 complex molecules per cell in the same range (composition follows the current kind: 0.6 own, 0.1 each other); **Paint membrane** marks membrane cells whose centres lie within 100 px of the cursor as inside; minimum spacing while dragging is 18 px for Seed/Fertilize/Deplete/Feed and 24 px for Paint membrane |
+| Right click / drag | Erase units within a cursor radius of 18 px (does not change nutrient, not counted as deaths); with **Paint membrane** active, erase membrane cells within a 100 px radius instead |
 | Start / Pause, Space | Play or pause the simulation |
 | Step, N | Pause and advance one simulation step |
 | Random, R | Clear, randomly seed 80 units (an equal-probability mix of the five kinds), reset free nutrient to full, set complex molecules to 0.25 per cell, zero evolution and metabolism statistics, then pause |
 | Clear, C | Clear the dish, reset free nutrient to full, zero complex molecules, zero evolution and metabolism statistics, and pause |
 | Kind buttons, 1 / 2 / 3 / 4 / 5 | Select Mote / Rod / Plate / Spore / Crystal (main keyboard or numpad) and switch back to the seed tool |
-| Tool buttons, Q / E / F | Select the Seed / Fertilize / Deplete / Feed brush (Q fertilize, E deplete, F feed) |
+| Tool buttons, Q / E / F / M | Select the Seed / Fertilize / Deplete / Feed / Paint membrane brush (Q fertilize, E deplete, F feed, M membrane) |
 | Speed slider | 1–60 steps/s, default 60 |
 | Show nutrients | Toggle the nutrient field overlay (on by default): free-nutrient background and complex-molecule dots |
 | Show medium | Toggle the medium field overlay (on by default): blue depth shows density, light streaks show flow |
 | Wrap edges | When enabled, left/right and top/bottom edges connect |
-| Parameter panel | Expand/collapse the 10 force, energy, environment, and medium parameters docked on the right side of the dish |
+| Parameter panel | Expand/collapse the 11 force, energy, environment, medium, and membrane-permeability parameters docked on the right side of the dish |
 | Evolution panel | Expand/collapse births/deaths/fusions, mean genes, dominant lineage, and metabolism/aggregate information |
 | Goal selector | Switch between Petri Dish Challenge, Oasis Challenge, and Evolution Challenge (resets timing, keeps units, nutrients, and evolution statistics) |
 
@@ -225,25 +234,26 @@ The entry scene is `scenes/main.tscn` and keeps the original features: adjustabl
 project.godot              Project config (entry scene: scenes/proto.tscn)
 scenes/proto.tscn          Proto-Life main scene: a Control root node with proto_main.gd attached
 scenes/main.tscn           Classic Conway mode scene
-scripts/proto/proto_config.gd  Constants: five kinds, kind-trait multipliers, affinity/exchange matrices, LJ potential and softening/cutoff, states/thresholds/energy rates/palette/environment/tools/goal/genes/medium/nutrient molecules/aggregates and metabolism
-scripts/proto/proto_world.gd   Proto-Life simulation core (no rendering dependency, runs headless; includes kind traits, nutrient molecules and medium fields, LJ potential, aggregates and metabolism, goal modes, genes, and evolution)
-scripts/proto/proto_view.gd    Dish rendering, nutrient molecule and medium overlays, aggregate outlines, tool brushes, canvas interaction
+scripts/proto/proto_config.gd  Constants: five kinds, kind-trait multipliers, affinity/exchange matrices, LJ potential and softening/cutoff, states/thresholds/energy rates/palette/environment/tools/goal/genes/medium/nutrient molecules/aggregates and metabolism/cell membranes
+scripts/proto/proto_world.gd   Proto-Life simulation core (no rendering dependency, runs headless; includes kind traits, nutrient molecules and medium fields, cell membranes and transmembrane transport, LJ potential, aggregates and metabolism, goal modes, genes, and evolution)
+scripts/proto/proto_view.gd    Dish rendering, nutrient molecule and medium overlays, membrane overlay and walls, aggregate outlines, tool brushes, canvas interaction
 scripts/proto/proto_main.gd    UI construction, controls (tools/sliders/goal selector/evolution panel/right-side parameter panel/show-medium and show-nutrient toggles), shortcuts, objective status bar
 scripts/life_grid.gd       Classic mode: grid size, evolution, wrapping, pattern placement
 scripts/board_view.gd      Classic mode: board rendering and mouse interaction
 scripts/main.gd            Classic mode: UI, stats, speed, and shortcuts
-tests/test_proto_world.gd  Simulation core tests (627 assertions)
-tests/test_proto_ui.gd     Proto-Life UI integration tests (454 assertions)
+tests/test_proto_world.gd  Simulation core tests (669 assertions)
+tests/test_proto_ui.gd     Proto-Life UI integration tests (506 assertions)
 tests/test_life_grid.gd    Classic mode grid-logic tests (91 assertions)
 tests/test_ui.gd           Classic mode UI integration tests (63 assertions)
 tests/bench_proto_world.gd Simulation core performance benchmark
-docs/screenshot.png        Proto-Life v0.6 screenshot
+docs/screenshot.png        Proto-Life v0.7 screenshot
 docs/plans/minimal-playable.md      Proto-Life v0.1 design and milestones (English version: .en.md)
 docs/plans/v0.2-ecology.md          Proto-Life v0.2 environment and ecology plan and measurements (English version: .en.md)
 docs/plans/v0.3-genetics.md         Proto-Life v0.3 genetics and evolution plan and measurements (English version: .en.md)
 docs/plans/v0.4-kinds.md            Proto-Life v0.4 five kinds and interactions design (English version: .en.md)
 docs/plans/v0.5-medium.md           Proto-Life v0.5 distance-dependent potential and medium field plan and measurements (English version: .en.md)
 docs/plans/v0.6-molecules.md        Proto-Life v0.6 nutrient molecules, aggregates, and metabolism design and measurements (English version: .en.md)
+docs/plans/v0.7-membranes.md        Proto-Life v0.7 cell membranes, closed compartments, and transmembrane transport design and measurements (English version: .en.md)
 ```
 
 ## Tests and Benchmark
@@ -258,14 +268,14 @@ Godot_v4.7.2-stable_win64_console.exe --headless --path . --script res://tests/t
 Godot_v4.7.2-stable_win64_console.exe --headless --path . --script res://tests/bench_proto_world.gd
 ```
 
-Benchmark results on the development machine (headless, including five kinds, lifecycle statistics, LJ potential, nutrient and medium fields, complex molecules, aggregates, and metabolism):
+Benchmark results on the development machine (headless, including five kinds, lifecycle statistics, LJ potential, nutrient and medium fields, complex molecules, aggregates, metabolism, and the membrane fast path):
 
 | Case | Time/step | Speed | Relative to real time (60 steps/s) |
 | --- | --- | --- | --- |
-| 80 units × 600 steps (default params) | 8.130 ms | ~123 steps/s | 2.1× |
-| 300 units × 300 steps (default params) | 16.317 ms | ~61 steps/s | 1.0× |
-| 600 units × 120 steps (default params) | 35.447 ms | ~28 steps/s | 0.5× |
-| 600 units × 120 steps (all parameters extreme, including extreme medium params) | 59.249 ms | ~17 steps/s | 0.3× |
+| 80 units × 600 steps (default params) | 8.272 ms | ~121 steps/s | 2.0× |
+| 300 units × 300 steps (default params) | 16.438 ms | ~61 steps/s | 1.0× |
+| 600 units × 120 steps (default params) | 35.483 ms | ~28 steps/s | 0.5× |
+| 600 units × 120 steps (all parameters extreme, including extreme medium params) | 59.197 ms | ~17 steps/s | 0.3× |
 
 The benchmark script exits non-zero if 300 units fail to reach 60 steps/s. If the `.godot` cache is missing on first run, execute `--import` once first.
 

@@ -77,6 +77,10 @@ func _run() -> void:
 	_test_v06_lifecycle_parts()
 	_test_v06_snapshot_and_reset()
 	_test_v06_full_step_metabolism()
+	_test_v07_membrane_mask_and_compartments()
+	_test_v07_membrane_nutrient_transport()
+	_test_v07_membrane_medium_flow_and_collision()
+	_test_v07_membrane_stats_and_snapshot()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -1297,7 +1301,7 @@ func _test_snapshot_environment() -> void:
 	var snap: Array = w.snapshot()
 	_check(snap.size() == 21, "snapshot has one entry per unit plus environment metadata")
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 24, "snapshot metadata has twenty-four fields")
+	_check(meta.size() == 29, "snapshot metadata has twenty-nine fields")
 	_check(meta[0] == w.goal_mode, "snapshot stores goal_mode")
 	_check(meta[1] == w.quadrant_active, "snapshot stores quadrant_active")
 	_check(meta[2].size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "snapshot stores the full nutrient field")
@@ -2122,7 +2126,7 @@ func _test_v05_medium_snapshot_and_reset() -> void:
 		w.step()
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 24, "snapshot metadata has twenty-four fields")
+	_check(meta.size() == 29, "snapshot metadata has twenty-nine fields")
 	_check(meta[11] == w.medium_mass, "snapshot stores a copy of medium mass")
 	_check(meta[12] == Array(w.medium_velocity), "snapshot stores medium velocity")
 	_check(_near(meta[13], w.medium_drag) and _near(meta[14], w.medium_stiffness) and _near(meta[15], w.nutrient_diffusion), "snapshot stores medium parameters")
@@ -2181,7 +2185,7 @@ func _test_v05_medium_extreme_parameters() -> void:
 			units_ok = false
 	_check(units_ok, "extreme parameters keep units finite and in bounds")
 	var snap: Array = w.snapshot()
-	_check(snap[snap.size() - 1].size() == 24, "extreme world snapshot keeps twenty-four metadata fields")
+	_check(snap[snap.size() - 1].size() == 29, "extreme world snapshot keeps twenty-nine metadata fields")
 
 
 func _test_v04_exchange_matrix() -> void:
@@ -2533,7 +2537,7 @@ func _test_v06_snapshot_and_reset() -> void:
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
 	_check(entry.size() == 23, "unit snapshot entry has twenty-three fields")
-	_check(meta.size() == 24, "snapshot metadata has twenty-four fields")
+	_check(meta.size() == 29, "snapshot metadata has twenty-nine fields")
 	_check(typeof(entry[20]) == TYPE_ARRAY and entry[20].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[20][0]), 0.12), "snapshot stores a copy of gut channels")
 	_check(typeof(entry[21]) == TYPE_ARRAY and entry[21].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[21][2]), 0.07), "snapshot stores a copy of waste channels")
 	_check(int(entry[22]) == u.aggregate_size, "snapshot stores aggregate size")
@@ -2578,6 +2582,237 @@ func _test_v06_snapshot_and_reset() -> void:
 			cleared_ok = false
 	_check(cleared_ok, "clear zeroes complex channels and keeps free channels consistent")
 	_check(t.uptake_total == 0.0 and t.digest_total == 0.0 and t.excrete_total == 0.0 and t.aggregate_count == 0 and t.aggregated_units == 0, "clear resets complex metabolism and aggregate stats")
+
+
+func _set_membrane_cell(w: ProtoWorld, col: int, row: int, value: int) -> void:
+	w.membrane_inside[row * ProtoConfig.ENV_COLS + col] = value
+
+
+func _test_v07_membrane_mask_and_compartments() -> void:
+	var w: ProtoWorld = _quiet_world()
+	var cells: int = ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	_check(w.membrane_inside.size() == cells and w.membrane_cell_count == 0, "v0.7 world starts with an empty membrane mask")
+	_check(_near(w.membrane_permeability, ProtoConfig.MEMBRANE_PERMEABILITY_DEFAULT) and _near(w.membrane_permeability, 0.25), "v0.7 default membrane permeability is 0.25")
+	_check(w.compartment_count == 0 and w.enclosed_units == 0, "v0.7 starts with no compartments or enclosed units")
+
+	var center := Vector2(200.0, 200.0)
+	var changed: int = w.paint_membrane(center, ProtoConfig.MEMBRANE_BRUSH_RADIUS, true)
+	_check(changed > 0 and w.membrane_cell_count == changed, "painting a membrane brush marks cells and updates the count")
+	_check(w.inside_membrane_at(center) and w.membrane_at(center), "a painted brush centre is inside the membrane")
+	_check(w.compartment_count == 1, "one painted membrane blob is one compartment")
+	var erased: int = w.paint_membrane(center, ProtoConfig.MEMBRANE_BRUSH_RADIUS, false)
+	_check(erased == changed and w.membrane_cell_count == 0 and w.compartment_count == 0, "erasing the same brush removes every membrane cell")
+	_check(not w.inside_membrane_at(center), "an erased brush centre is outside the membrane")
+
+	# Diagonal cells do not touch; a bridge cell connects two regions.
+	_set_membrane_cell(w, 5, 5, 1)
+	_set_membrane_cell(w, 6, 6, 1)
+	w._refresh_membranes()
+	_check(w.membrane_cell_count == 2 and w.compartment_count == 2, "diagonal membrane cells are separate compartments")
+	_set_membrane_cell(w, 6, 5, 1)
+	w._refresh_membranes()
+	_check(w.membrane_cell_count == 3 and w.compartment_count == 1, "an orthogonally adjacent cell merges compartments")
+	_set_membrane_cell(w, 5, 6, 1)
+	w._refresh_membranes()
+	_check(w.compartment_count == 1, "a filled 2x2 block stays one compartment")
+
+	# Wrap-aware compartment connectivity across the seam.
+	w.reset_membranes()
+	_set_membrane_cell(w, 0, 7, 1)
+	_set_membrane_cell(w, ProtoConfig.ENV_COLS - 1, 7, 1)
+	w._refresh_membranes()
+	_check(w.compartment_count == 2, "seam membrane cells are separate without wrap")
+	w.set_wrap(true)
+	_check(w.compartment_count == 1, "set_wrap joins seam membrane cells into one compartment")
+	w.set_wrap(false)
+	_check(w.compartment_count == 2, "disabling wrap splits the seam cells again")
+
+	# Paint respects wrap distance near the seam.
+	w.set_wrap(true)
+	w.reset_membranes()
+	w.paint_membrane(Vector2(2.0, 100.0), ProtoConfig.MEMBRANE_BRUSH_RADIUS, true)
+	_check(w.inside_membrane_at(Vector2(1278.0, 100.0)), "wrap-aware membrane painting reaches across the seam")
+	w.set_wrap(false)
+	w.reset_membranes()
+
+
+func _test_v07_membrane_nutrient_transport() -> void:
+	# Diffusion across the membrane scales with permeability; interior/exterior
+	# cells that do not touch the membrane still exchange normally.
+	for perm in [0.0, 0.25, 1.0]:
+		var w: ProtoWorld = _quiet_world()
+		w.nutrient_diffusion = 0.5
+		w.membrane_permeability = perm
+		var cols := ProtoConfig.ENV_COLS
+		var inside_col := 8
+		var inside_row := 6
+		_set_membrane_cell(w, inside_col, inside_row, 1)
+		w._refresh_membranes()
+		w.nutrient.fill(0.0)
+		w.free_parts.fill(0.0)
+		var cell := inside_row * cols + inside_col
+		var pos := Vector2((inside_col + 0.5) * 40.0, (inside_row + 0.5) * 40.0)
+		w.set_nutrient_at(pos, 1.0)
+		w._evolve_nutrients(0.5)
+		var inside_val: float = w.nutrient[cell]
+		var right_val: float = w.nutrient[inside_row * cols + inside_col + 1]
+		if perm == 0.0:
+			_check(_near(inside_val, 1.0, 0.0001) and _near(right_val, 0.0, 0.0001), "zero permeability blocks all diffusive nutrient exchange across the wall")
+		elif perm == 1.0:
+			var open_world: ProtoWorld = _quiet_world()
+			open_world.nutrient_diffusion = 0.5
+			open_world.nutrient.fill(0.0)
+			open_world.free_parts.fill(0.0)
+			open_world.set_nutrient_at(pos, 1.0)
+			open_world._evolve_nutrients(0.5)
+			_check(_near(inside_val, open_world.nutrient[cell], 0.0001) and _near(right_val, open_world.nutrient[cell + 1], 0.0001), "permeability 1 diffuses across the wall like open neighbour cells")
+		else:
+			_check(inside_val < 1.0 and right_val > 0.0 and right_val < 0.25, "partial permeability slows diffusion across the wall")
+
+	# Advection by medium flow must not carry nutrient across a wall.
+	var wa: ProtoWorld = _quiet_world()
+	_set_membrane_cell(wa, 6, 6, 1)
+	wa._refresh_membranes()
+	wa.nutrient.fill(0.0)
+	wa.free_parts.fill(0.0)
+	var c0 := 6 * ProtoConfig.ENV_COLS + 6
+	var pa := Vector2(6.5 * 40.0, 6.5 * 40.0)
+	wa.set_nutrient_at(pa, 1.0)
+	wa.medium_velocity[c0] = Vector2(100.0, 0.0)
+	wa._evolve_nutrients(0.5)
+	_check(_near(wa.nutrient[c0], 1.0, 0.0001) and _near(wa.nutrient[c0 + 1], 0.0, 0.0001), "medium flow cannot advect nutrient through a zero-permeability-advection wall")
+
+	# Complex monomer channels obey the same wall.
+	var wc: ProtoWorld = _quiet_world()
+	wc.nutrient_diffusion = 0.5
+	_set_membrane_cell(wc, 8, 6, 1)
+	wc._refresh_membranes()
+	wc.nutrient.fill(0.0)
+	wc.free_parts.fill(0.0)
+	wc.complex_nutrient.fill(0.0)
+	wc.complex_parts.fill(0.0)
+	var pc := Vector2(8.5 * 40.0, 6.5 * 40.0)
+	wc.set_complex_at(pc, 0.8, ProtoConfig.Kind.SPORE)
+	wc._evolve_nutrients(0.5)
+	var cc := 6 * ProtoConfig.ENV_COLS + 8
+	var cbase := cc * ProtoConfig.MOLECULE_COUNT
+	_check(wc.complex_nutrient[cc] < 0.8 and wc.complex_nutrient[cc + 1] > 0.0, "complex molecule diffusion crosses the membrane with default permeability")
+	wc.membrane_permeability = 0.0
+	wc.complex_parts.fill(0.0)
+	wc.complex_nutrient.fill(0.0)
+	wc.set_complex_at(pc, 0.8, ProtoConfig.Kind.SPORE)
+	wc._evolve_nutrients(0.5)
+	_check(_near(wc.complex_nutrient[cc], 0.8, 0.0001) and _near(wc.complex_nutrient[cc + 1], 0.0, 0.0001), "zero-permeability membrane isolates complex nutrient channels")
+	_check(wc.complex_parts[cbase + ProtoConfig.Kind.SPORE] > 0.0, "isolated complex channels keep their monomer composition")
+
+
+func _test_v07_membrane_medium_flow_and_collision() -> void:
+	# Medium mass advection is blocked across the membrane even though the
+	# medium velocity field is non-zero on one side.
+	var w: ProtoWorld = _quiet_world()
+	_set_membrane_cell(w, 8, 8, 1)
+	w._refresh_membranes()
+	w.medium_mass.fill(1.0)
+	var c := 8 * ProtoConfig.ENV_COLS + 8
+	w.medium_mass[c] = 2.0
+	w.medium_mass[c + 1] = 0.5
+	w.medium_velocity.fill(Vector2.ZERO)
+	w.medium_velocity[c] = Vector2(80.0, 0.0)
+	w._evolve_medium(0.1)
+	_check(_near(w.medium_mass[c], 2.0, 0.0005) and _near(w.medium_mass[c + 1], 0.5, 0.0005), "medium mass does not cross a membrane wall")
+	_check(w.medium_velocity[c + 1].x == 0.0 and w.medium_velocity[c].x > 0.0, "viscosity does not mix velocity across the wall")
+
+	# Pressure gradient ignores neighbours on the other side of a wall.
+	var wp: ProtoWorld = _quiet_world()
+	_set_membrane_cell(wp, 8, 8, 1)
+	wp._refresh_membranes()
+	wp.medium_stiffness = 120.0
+	wp.medium_pressure.fill(1.0)
+	wp.medium_pressure[c] = 1.0
+	wp.medium_pressure[c + 1] = 0.0
+	wp.medium_density.fill(ProtoConfig.MEDIUM_REST_DENSITY)
+	wp._compute_pressure_accel()
+	_check(_near(wp._pressure_accel[c].x, 0.0, 0.0001), "pressure gradient does not push across a membrane wall")
+	_check(wp._pressure_accel[c + 1].x < 0.0, "outside cells still see pressure gradients among themselves")
+
+	# Unit collision: slide along a wall, bounce on the blocked axis.
+	var wc: ProtoWorld = _quiet_world()
+	_set_membrane_cell(wc, 5, 5, 1)
+	wc._refresh_membranes()
+	var u = wc.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(236.0, 220.0), 0.5, ProtoConfig.State.REST)
+	u.vel = Vector2(500.0, 100.0)
+	var dt := 0.016
+	var old_pos: Vector2 = u.pos
+	u.pos = old_pos + u.vel * dt
+	wc._apply_membrane_collision(u, old_pos, dt)
+	_check(wc.inside_membrane_at(u.pos), "a unit crossing a membrane wall is kept on its original side")
+	_check(u.pos.x == old_pos.x and u.vel.x < 0.0, "blocked axis is clamped to the pre-step position and bounces")
+	_check(u.pos.y > old_pos.y and u.vel.y > 0.0, "tangential axis keeps sliding along the membrane wall")
+
+	# Crossing from outside into the membrane is also blocked.
+	var wo: ProtoWorld = _quiet_world()
+	_set_membrane_cell(wo, 5, 5, 1)
+	wo._refresh_membranes()
+	var v = wo.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(244.0, 220.0), 0.5, ProtoConfig.State.REST)
+	v.vel = Vector2(-500.0, 0.0)
+	var old_o: Vector2 = v.pos
+	v.pos = old_o + v.vel * dt
+	wo._apply_membrane_collision(v, old_o, dt)
+	_check(not wo.inside_membrane_at(v.pos) and v.vel.x > 0.0, "a unit outside cannot enter a membrane cell across the wall")
+
+
+func _test_v07_membrane_stats_and_snapshot() -> void:
+	var w: ProtoWorld = _quiet_world()
+	_set_membrane_cell(w, 4, 4, 1)
+	_set_membrane_cell(w, 4, 5, 1)
+	w._refresh_membranes()
+	var inside_pos := Vector2(4.5 * 40.0, 4.5 * 40.0)
+	var outside_pos := Vector2(10.5 * 40.0, 10.5 * 40.0)
+	w.spawn_unit(ProtoConfig.Kind.MOTE, inside_pos, 0.2, ProtoConfig.State.REST)
+	w.spawn_unit(ProtoConfig.Kind.MOTE, outside_pos, 0.2, ProtoConfig.State.REST)
+	w._recount()
+	_check(w.membrane_cell_count == 2 and w.compartment_count == 1, "membrane statistics count cells and compartments")
+	_check(w.enclosed_units == 1, "enclosed_units counts only units inside the membrane mask")
+
+	var snap: Array = w.snapshot()
+	var meta: Array = snap[snap.size() - 1]
+	_check(snap[0].size() == 23, "membrane snapshot keeps unit entries at twenty-three fields")
+	_check(meta.size() == 29, "membrane snapshot metadata has twenty-nine fields")
+	_check(meta[24] == w.membrane_inside and _near(float(meta[25]), w.membrane_permeability) and int(meta[26]) == 1 and int(meta[27]) == 1 and int(meta[28]) == 2, "snapshot metadata includes membrane mask, permeability, compartments, enclosed units and cell count")
+
+	var w2: ProtoWorld = _quiet_world()
+	_set_membrane_cell(w2, 4, 4, 1)
+	_set_membrane_cell(w2, 4, 5, 1)
+	w2._refresh_membranes()
+	w2.spawn_unit(ProtoConfig.Kind.MOTE, inside_pos, 0.2, ProtoConfig.State.REST)
+	w2.spawn_unit(ProtoConfig.Kind.MOTE, outside_pos, 0.2, ProtoConfig.State.REST)
+	w2._recount()
+	w2.membrane_permeability = w.membrane_permeability
+	_check(w.snapshot() == w2.snapshot(), "identical membrane worlds produce identical snapshots")
+	meta[26] = 99
+	meta[24][0] = 1
+	_check(w.compartment_count == 1, "mutating snapshot metadata does not mutate world counters")
+
+	w.clear()
+	_check(w.membrane_cell_count == 0 and w.compartment_count == 0 and w.enclosed_units == 0, "clear removes all membrane cells and statistics")
+	_set_membrane_cell(w, 4, 4, 1)
+	w._refresh_membranes()
+	w.seed_random(1234, 3)
+	_check(w.membrane_cell_count == 0 and w.compartment_count == 0 and w.enclosed_units == 0, "seed_random resets membrane cells and statistics")
+	_check(w.inside_membrane_at(Vector2(100.0, 100.0)) == false, "empty membrane mask reports outside everywhere")
+
+	# Membrane worlds remain deterministic across full steps.
+	var d1: ProtoWorld = ProtoWorld.new()
+	var d2: ProtoWorld = ProtoWorld.new()
+	d1.seed_random(777, 8)
+	d2.seed_random(777, 8)
+	d1.paint_membrane(Vector2(600.0, 400.0), ProtoConfig.MEMBRANE_BRUSH_RADIUS, true)
+	d2.paint_membrane(Vector2(600.0, 400.0), ProtoConfig.MEMBRANE_BRUSH_RADIUS, true)
+	for i in 3:
+		d1.step()
+		d2.step()
+	_check(d1.snapshot() == d2.snapshot(), "seeded membrane worlds stay deterministic across steps")
+	_check(d1.membrane_cell_count > 0 and d1.compartment_count >= 1, "painted membrane survives stepping")
 
 
 func _test_v06_full_step_metabolism() -> void:

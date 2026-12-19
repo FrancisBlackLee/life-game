@@ -139,8 +139,8 @@ const BRUSH_RADIUS := 18.0
 const MIN_PLANT_SPACING := 18.0
 
 # --- Environment: nutrient field -------------------------------------------
-enum Tool { SEED, FERTILIZE, DEPLETE, FEED }
-const TOOL_NAMES := ["播种", "施肥", "除养", "投喂"]
+enum Tool { SEED, FERTILIZE, DEPLETE, FEED, MEMBRANE }
+const TOOL_NAMES := ["播种", "施肥", "除养", "投喂", "划膜"]
 const ENV_COLS := 32
 const ENV_ROWS := 20
 const NUTRIENT_INITIAL := 1.0
@@ -285,3 +285,24 @@ const COLOR_MEDIUM_FLOW := Color("9fdcff")
 const COLOR_BRUSH_FERTILIZE := Color("9ff5d6")
 const COLOR_BRUSH_DEPLETE := Color("e8a35c")
 const COLOR_COMPLEX := Color("e8b86c")
+
+# --- v0.7 Membranes & compartments ---
+## Size of the grid used by the medium, nutrients and membranes (same as ENV_COLS x ENV_ROWS).
+const MEMBRANE_CELLS_X: int = ENV_COLS
+const MEMBRANE_CELLS_Y: int = ENV_ROWS
+## Brush radius (in pixels) for painting/erasing cell membranes.
+const MEMBRANE_BRUSH_RADIUS: float = 100.0
+## Minimum pointer distance between two membrane paint dabs while dragging.
+const MEMBRANE_PAINT_SPACING: float = 24.0
+## Default permeability of a cell membrane (0 = impermeable, 1 = fully permeable).
+const MEMBRANE_PERMEABILITY_DEFAULT: float = 0.25
+const MEMBRANE_PERMEABILITY_MIN: float = 0.0
+const MEMBRANE_PERMEABILITY_MAX: float = 1.0
+## Velocity retention factor when a unit bounces off a membrane wall.
+const MEMBRANE_BOUNCE: float = 0.25
+const COLOR_MEMBRANE: Color = Color("6fe3ff")
+const COLOR_MEMBRANE_FILL: Color = Color(0.35, 0.88, 1.0, 0.07)
+## Tooltips.
+const MEMBRANE_TOOL_TIP: String = "左键拖动铺设细胞膜（半径 100 px，相邻膜格围出封闭区室）；右键拖动擦除膜"
+const MEMBRANE_PERMEABILITY_TOOL_TIP: String = "养分穿过细胞膜扩散的倍率（0 完全封闭，1 与膜内外同样通透）；介质整体流动始终被膜阻挡"
+
