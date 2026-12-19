@@ -208,6 +208,7 @@ docs/plans/minimal-playable.md      Proto-Life v0.1 design and milestones (Engli
 docs/plans/v0.2-ecology.md          Proto-Life v0.2 environment and ecology plan and measurements (English version: .en.md)
 docs/plans/v0.3-genetics.md         Proto-Life v0.3 genetics and evolution plan and measurements (English version: .en.md)
 docs/plans/v0.4-kinds.md            Proto-Life v0.4 five kinds and interactions design (English version: .en.md)
+docs/plans/v0.5-medium.md           Proto-Life v0.5 distance-dependent potential and medium field plan (English version: .en.md)
 ```
 
 ## Tests and Benchmark

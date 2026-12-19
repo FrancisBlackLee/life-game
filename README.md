@@ -208,6 +208,7 @@ docs/plans/minimal-playable.md      Proto-Life v0.1 设计与里程碑（英文�
 docs/plans/v0.2-ecology.md          Proto-Life v0.2 环境与生态计划与实测（英文版 .en.md）
 docs/plans/v0.3-genetics.md         Proto-Life v0.3 遗传与演化计划与实测（英文版 .en.md）
 docs/plans/v0.4-kinds.md            Proto-Life v0.4 五种形态与相互作用设计（英文版 .en.md）
+docs/plans/v0.5-medium.md           Proto-Life v0.5 距离相关势能与介质场计划（英文版 .en.md）
 ```
 
 ## 测试与基准
