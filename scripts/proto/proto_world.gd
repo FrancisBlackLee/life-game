@@ -8,9 +8,9 @@ extends RefCounted
 ## units live in a water-like continuous medium field (mass, velocity, pressure,
 ## free volume). Units exchange energy on contact at a pair-specific rate and
 ## cycle through four states as their energy rises and falls under light,
-## metabolism and leakage. The core has no rendering dependency and
-## never uses randomness while stepping, so a seeded run is fully
-## deterministic.
+## metabolism and leakage. The core has no rendering dependency; all
+## randomness comes from seeded RNGs (colony seeding, division mutation,
+## Brownian motion), so a seeded run is fully deterministic.
 
 const ProtoConfig := preload("res://scripts/proto/proto_config.gd")
 
@@ -29,6 +29,8 @@ class Unit:
 	# Cached kind attributes so hot loops do not touch the config arrays.
 	var radius: float = 0.0
 	var mass: float = 1.0
+	## 1 / sqrt(mass), cached for the Brownian velocity kick (v0.9).
+	var thermal_scale: float = 1.0
 	## Moment of inertia of a uniform disc: 0.5 * mass * radius^2.
 	var inertia: float = 0.0
 	var capacity: float = 1.0
@@ -60,6 +62,11 @@ var width: float = ProtoConfig.WORLD_WIDTH
 var height: float = ProtoConfig.WORLD_HEIGHT
 var wrap: bool = false
 var rng := RandomNumberGenerator.new()
+## Separate RNG for thermal (Brownian) velocity kicks so the colony/division
+## RNG stream is untouched; seeded deterministically in _init/seed_random/clear.
+var brownian_rng := RandomNumberGenerator.new()
+## False disables thermal velocity noise (deterministic physics tests).
+var brownian_enabled: bool = true
 var units: Array = []
 
 # Tunable rules (driven by the UI sliders; defaults come from the config).
@@ -136,7 +143,9 @@ var quadrant_active: Array = [0, 0, 0, 0]
 var _next_id: int = 1
 
 
-func _init() -> void:
+func _init(enabled_brownian: bool = true) -> void:
+	brownian_enabled = enabled_brownian
+	brownian_rng.seed = ProtoConfig.BROWNIAN_DEFAULT_SEED
 	reset_nutrient()
 	reset_medium()
 	reset_membranes()
@@ -167,6 +176,7 @@ func spawn_unit(kind: int, pos: Vector2, energy_ratio: float = ProtoConfig.PLANT
 	unit.state = state
 	unit.radius = ProtoConfig.KIND_RADIUS[kind]
 	unit.mass = ProtoConfig.KIND_MASS[kind]
+	unit.thermal_scale = 1.0 / sqrt(unit.mass)
 	unit.inertia = 0.5 * unit.mass * unit.radius * unit.radius
 	unit.capacity = ProtoConfig.KIND_CAPACITY[kind]
 	unit.speed_scale = ProtoConfig.KIND_SPEED_SCALE[kind]
@@ -210,6 +220,7 @@ func seed_random(seed_value: int, count: int = ProtoConfig.SEED_UNIT_COUNT) -> v
 	units.clear()
 	_next_id = 1
 	rng.seed = seed_value
+	brownian_rng.seed = (seed_value * 1103515245 + 12345) & 0x7fffffff
 	reset_goal()
 	reset_nutrient()
 	_fill_complex_uniform(ProtoConfig.COMPLEX_INITIAL_RANDOM)
@@ -266,6 +277,7 @@ func remove_units_within(center: Vector2, radius: float) -> int:
 func clear() -> void:
 	units.clear()
 	_next_id = 1
+	brownian_rng.seed = ProtoConfig.BROWNIAN_DEFAULT_SEED
 	reset_goal()
 	reset_nutrient()
 	reset_medium()
@@ -1203,6 +1215,10 @@ func step() -> void:
 	var gene_min: float = ProtoConfig.GENE_MIN
 	var gene_max: float = ProtoConfig.GENE_MAX
 	var sense_eps_sq: float = ProtoConfig.TAXIS_GRADIENT_EPSILON * ProtoConfig.TAXIS_GRADIENT_EPSILON
+	var brownian_on: bool = brownian_enabled and medium_drag > 0.0
+	var brownian_scale: float = 0.0
+	if brownian_on:
+		brownian_scale = ProtoConfig.BROWNIAN_THERMAL_SPEED * sqrt(2.0 * medium_drag * dt)
 	for i in n:
 		var unit: Unit = units[i]
 		var a_vec: Vector2 = accel[i]
@@ -1218,6 +1234,12 @@ func step() -> void:
 		var rho_ratio := medium_density[cell] / ProtoConfig.MEDIUM_REST_DENSITY
 		var drag_factor := exp(-medium_drag * rho_ratio * dt)
 		unit.vel = med_v + (unit.vel - med_v) * drag_factor
+		if brownian_on and rho_ratio > 0.0:
+			# Langevin thermal kick (v0.9): fluctuation-dissipation scaled by
+			# local medium density and mass; vanishes when medium_drag is 0.
+			var kick_sigma: float = brownian_scale * unit.thermal_scale * sqrt(rho_ratio)
+			unit.vel.x += brownian_rng.randfn(0.0, kick_sigma)
+			unit.vel.y += brownian_rng.randfn(0.0, kick_sigma)
 		var speed := unit.vel.length()
 		var speed_limit := ProtoConfig.MAX_SPEED * clampf(unit.genes[ProtoConfig.Gene.MOTILITY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX) * unit.speed_scale
 		if speed > speed_limit:
@@ -1891,7 +1913,8 @@ func _apply_divisions(fused_flags: Array) -> void:
 		for g in ProtoConfig.GENE_COUNT:
 			child_genes[g] = _mutate_gene(unit.genes[g])
 		var angle := rng.randf_range(-PI, PI)
-		var child_pos := unit.pos + Vector2(cos(angle), sin(angle)) * (unit.radius + 1.0)
+		var split_dir := Vector2(cos(angle), sin(angle))
+		var child_pos := unit.pos + split_dir * (unit.radius * 2.0 + ProtoConfig.DIVISION_SPAWN_GAP)
 		var child: Unit = spawn_unit(unit.kind, child_pos, share / unit.capacity, ProtoConfig.State.REST, unit.heading, child_genes, unit.ang_vel)
 		if child == null:
 			break
@@ -1901,6 +1924,12 @@ func _apply_divisions(fused_flags: Array) -> void:
 		child.division_cooldown = _division_cooldown_for(child)
 		child.fusion_cooldown = 0.0
 		_unit_parts_ready(unit)
+		# v0.9: gentle, momentum-conserving separation instead of spawning
+		# inside the repulsive LJ core and being flung apart at high speed.
+		var common_vel := unit.vel * 0.5
+		var eject_vec := split_dir * (ProtoConfig.DIVISION_EJECT_SPEED * 0.5)
+		unit.vel = common_vel - eject_vec
+		child.vel = common_vel + eject_vec
 		for k in ProtoConfig.MOLECULE_COUNT:
 			var half_gut := unit.gut[k] * 0.5
 			child.gut[k] = half_gut

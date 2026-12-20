@@ -334,3 +334,15 @@ const TAXIS_GRADIENT_EPSILON := 0.001
 const KIND_TAXIS_SCALE := [1.0, 0.8, 0.5, 1.25, 0.35]
 const TAXIS_STRENGTH_TOOL_TIP: String = "单元感知局部养分梯度并主动转向的强度（0 关闭，2 最强）；影响朝向，不改变平移速度"
 
+# --- v0.9 Brownian motion and gentler division ejection --------------------
+## Target RMS thermal speed (px/s) of a mass-1 unit at rest with default drag.
+## Fluctuation-dissipation relation: per-step velocity kick RMS is
+## BROWNIAN_THERMAL_SPEED / sqrt(mass) * sqrt(2 * gamma * dt), where
+## gamma = medium_drag * rho_ratio. Zero when medium_drag is 0.
+const BROWNIAN_THERMAL_SPEED := 12.0
+const BROWNIAN_DEFAULT_SEED := 0x42524F57
+## Division (v0.9): children spawn just beyond contact (2 * radius + gap) so
+## they do not start deep inside the repulsive LJ core. The two bodies then
+## separate at this relative speed (px/s), split symmetrically.
+const DIVISION_SPAWN_GAP := 2.0
+const DIVISION_EJECT_SPEED := 16.0

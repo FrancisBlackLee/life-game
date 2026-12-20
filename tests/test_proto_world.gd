@@ -83,6 +83,8 @@ func _run() -> void:
 	_test_v07_membrane_stats_and_snapshot()
 	_test_v071_rotation()
 	_test_v08_sensing_and_steering()
+	_test_v09_brownian_motion()
+	_test_v09_gentle_division()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -93,7 +95,7 @@ func _run() -> void:
 
 ## A quiet world: no light, no metabolism, no force, no exchange.
 func _quiet_world() -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.light = 0.0
 	w.metabolism_scale = 0.0
 	w.force_strength = 0.0
@@ -115,7 +117,7 @@ func _drag_damp(w: ProtoWorld, unit) -> float:
 
 
 func _test_initialization() -> void:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	_check(w.width == 1280.0 and w.height == 800.0, "world is 1280x800")
 	_check(w.unit_count() == 0, "world starts empty")
 	_check(w.light == 1.0 and w.force_strength == 45.0, "default light and force")
@@ -157,7 +159,7 @@ func _test_initialization() -> void:
 
 func _test_spawn_erase_and_cap() -> void:
 	# Non-wrap erase.
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100))
@@ -180,7 +182,7 @@ func _test_spawn_erase_and_cap() -> void:
 	_check(a != null and b != null, "wrap spawn near seam works")
 
 	# Capacity.
-	var full_world: ProtoWorld = ProtoWorld.new()
+	var full_world: ProtoWorld = ProtoWorld.new(false)
 	full_world.medium_stiffness = 0.0
 	full_world.nutrient_diffusion = 0.0
 	var last = null
@@ -431,7 +433,7 @@ func _test_energy_exchange() -> void:
 
 
 func _test_energy_rates_and_states() -> void:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.force_strength = 0.0
@@ -477,7 +479,7 @@ func _test_energy_rates_and_states() -> void:
 	_check(spent.state == ProtoConfig.State.SPENT, "SPENT holds for its dwell time")
 
 	# Metabolism scale multiplies rates.
-	var scaled: ProtoWorld = ProtoWorld.new()
+	var scaled: ProtoWorld = ProtoWorld.new(false)
 	scaled.medium_stiffness = 0.0
 	scaled.nutrient_diffusion = 0.0
 	scaled.force_strength = 0.0
@@ -492,7 +494,7 @@ func _test_energy_rates_and_states() -> void:
 	_check(_near(fast.energy, scale_expected, 0.0001), "metabolism scale doubles net REST change (got %.4f)" % fast.energy)
 
 	# Darkness removes absorption; REST only leaks.
-	var dark: ProtoWorld = ProtoWorld.new()
+	var dark: ProtoWorld = ProtoWorld.new(false)
 	dark.medium_stiffness = 0.0
 	dark.nutrient_diffusion = 0.0
 	dark.force_strength = 0.0
@@ -546,7 +548,7 @@ func _test_energy_rates_and_states() -> void:
 
 func _test_state_cycle() -> void:
 	# A lone unit in light runs a full cycle REST -> ACTIVE -> CHARGED -> ACTIVE -> SPENT -> REST.
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 1.0
@@ -594,7 +596,7 @@ func _test_state_cycle() -> void:
 
 
 func _test_goal_success_and_reset() -> void:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 0.0
@@ -621,7 +623,7 @@ func _test_goal_success_and_reset() -> void:
 	_check(w.step_count == 301, "step_count counts steps")
 
 	# Dropping below 20 active resets the hold timer.
-	var r: ProtoWorld = ProtoWorld.new()
+	var r: ProtoWorld = ProtoWorld.new(false)
 	r.medium_stiffness = 0.0
 	r.nutrient_diffusion = 0.0
 	r.light = 0.0
@@ -651,7 +653,7 @@ func _test_goal_success_and_reset() -> void:
 
 func _test_goal_dormancy_and_extinction() -> void:
 	# Empty world -> extinction after the first step.
-	var e: ProtoWorld = ProtoWorld.new()
+	var e: ProtoWorld = ProtoWorld.new(false)
 	e.medium_stiffness = 0.0
 	e.nutrient_diffusion = 0.0
 	e.step()
@@ -661,7 +663,7 @@ func _test_goal_dormancy_and_extinction() -> void:
 	e.step()
 	_check(e.goal_state == ProtoConfig.Goal.EXTINCT and _near(e.time, 2.0 / 60.0), "extinction is sticky and time continues")
 	# Clearing a non-empty world resets the goal; empty step extinguishes it again.
-	var c: ProtoWorld = ProtoWorld.new()
+	var c: ProtoWorld = ProtoWorld.new(false)
 	c.medium_stiffness = 0.0
 	c.nutrient_diffusion = 0.0
 	c.seed_random(1, 5)
@@ -671,7 +673,7 @@ func _test_goal_dormancy_and_extinction() -> void:
 	_check(c.goal_state == ProtoConfig.Goal.EXTINCT, "cleared empty world goes EXTINCT on step")
 
 	# Dormancy: no active units for 10 seconds while units still exist.
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 0.0
@@ -692,7 +694,7 @@ func _test_goal_dormancy_and_extinction() -> void:
 	_check(w.goal_state == ProtoConfig.Goal.DORMANT and _near(w.dormant_timer, 10.0, 0.0001), "dormancy is sticky")
 	_check(u != null, "dormant world still contains units")
 	# Any active period breaks a partial dormancy countdown.
-	var p: ProtoWorld = ProtoWorld.new()
+	var p: ProtoWorld = ProtoWorld.new(false)
 	p.medium_stiffness = 0.0
 	p.nutrient_diffusion = 0.0
 	p.light = 0.0
@@ -711,7 +713,7 @@ func _test_goal_dormancy_and_extinction() -> void:
 
 func _test_dark_world_goes_dormant() -> void:
 	# Without light the seeded population has no active units, so it goes dormant.
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 0.0
@@ -727,7 +729,7 @@ func _test_dark_world_goes_dormant() -> void:
 			all_rest = false
 	_check(all_rest, "dark seeded units remain REST without light")
 	# With light, some seeded units activate and the world does not go dormant.
-	var lit: ProtoWorld = ProtoWorld.new()
+	var lit: ProtoWorld = ProtoWorld.new(false)
 	lit.medium_stiffness = 0.0
 	lit.nutrient_diffusion = 0.0
 	lit.light = 1.0
@@ -742,7 +744,7 @@ func _test_dark_world_goes_dormant() -> void:
 
 
 func _test_seed_random() -> void:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.seed_random(5, 1000)
@@ -783,7 +785,7 @@ func _test_seed_random() -> void:
 
 func _test_determinism() -> void:
 	for wrap_mode in [false, true]:
-		var a: ProtoWorld = ProtoWorld.new()
+		var a: ProtoWorld = ProtoWorld.new(false)
 		a.set_wrap(wrap_mode)
 		a.seed_random(4242, 80)
 		for i in 600:
@@ -792,7 +794,7 @@ func _test_determinism() -> void:
 		var goal_a: int = a.goal_state
 		var timer_a: float = a.goal_timer
 
-		var b: ProtoWorld = ProtoWorld.new()
+		var b: ProtoWorld = ProtoWorld.new(false)
 		b.set_wrap(wrap_mode)
 		b.seed_random(4242, 80)
 		for i in 600:
@@ -813,7 +815,7 @@ func _cell_center(col: int, row: int, w: ProtoWorld) -> Vector2:
 
 
 func _test_nutrient_field() -> void:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	_check(w.nutrient.size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "nutrient field is 32x20")
@@ -898,7 +900,7 @@ func _test_nutrient_field() -> void:
 
 
 func _nutrient_world(regrow: float = 0.0) -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.force_strength = 0.0
 	w.exchange_rate = 0.0
 	w.metabolism_scale = 1.0
@@ -1146,7 +1148,7 @@ func _test_nutrient_regeneration() -> void:
 
 
 func _oasis_world() -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 0.0
@@ -1157,7 +1159,7 @@ func _oasis_world() -> ProtoWorld:
 
 
 func _test_goal_modes_and_oasis() -> void:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	_check(w.goal_mode == ProtoConfig.GoalMode.PETRI_DISH, "default goal mode is the Petri dish challenge")
@@ -1175,7 +1177,7 @@ func _test_goal_modes_and_oasis() -> void:
 	_check(m.quadrant_active == [1, 1, 1, 1], "quadrant attribution follows the two midlines (got %s)" % str(m.quadrant_active))
 
 	# Switching mode resets goal state/timers but keeps units, time, steps and nutrient.
-	var s: ProtoWorld = ProtoWorld.new()
+	var s: ProtoWorld = ProtoWorld.new(false)
 	s.medium_stiffness = 0.0
 	s.nutrient_diffusion = 0.0
 	s.seed_random(9, 80)
@@ -1295,7 +1297,7 @@ func _test_goal_modes_and_oasis() -> void:
 
 
 func _test_snapshot_environment() -> void:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.seed_random(21, 20)
@@ -1310,7 +1312,7 @@ func _test_snapshot_environment() -> void:
 	_check(meta[2].size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "snapshot stores the full nutrient field")
 	_check(meta[3] == w.nutrient_regrow_rate and meta[4] == w.nutrient_use_scale, "snapshot stores environment parameters")
 	_check(_near(float(meta[29]), w.taxis_strength), "snapshot metadata stores taxis strength")
-	var other: ProtoWorld = ProtoWorld.new()
+	var other: ProtoWorld = ProtoWorld.new(false)
 	other.medium_stiffness = 0.0
 	other.nutrient_diffusion = 0.0
 	other.seed_random(21, 20)
@@ -1318,7 +1320,7 @@ func _test_snapshot_environment() -> void:
 		other.step()
 	other.paint_nutrient(Vector2(420, 420), 40.0, -0.5)
 	_check(w.snapshot() != other.snapshot(), "snapshot differs when only the nutrient field differs")
-	var third: ProtoWorld = ProtoWorld.new()
+	var third: ProtoWorld = ProtoWorld.new(false)
 	third.medium_stiffness = 0.0
 	third.nutrient_diffusion = 0.0
 	third.seed_random(21, 20)
@@ -1329,7 +1331,7 @@ func _test_snapshot_environment() -> void:
 
 
 func _test_stress_bounds() -> void:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.light = 3.0
 	w.metabolism_scale = 2.0
 	w.force_strength = 120.0
@@ -1360,7 +1362,7 @@ func _genes(eff: float, mot: float, fec: float, lon: float) -> PackedFloat32Arra
 
 
 func _test_genes_spawn_and_seed() -> void:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	var d = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 200), 0.5)
@@ -1373,7 +1375,7 @@ func _test_genes_spawn_and_seed() -> void:
 	var wrong = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(280, 200), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array([1.1, 1.1]))
 	_check(wrong.genes.size() == 4 and _near(wrong.genes[0], 1.0) and _near(wrong.genes[3], 1.0), "wrong-length gene array falls back to defaults")
 
-	var s: ProtoWorld = ProtoWorld.new()
+	var s: ProtoWorld = ProtoWorld.new(false)
 	s.medium_stiffness = 0.0
 	s.nutrient_diffusion = 0.0
 	s.seed_random(123, 40)
@@ -1398,7 +1400,7 @@ func _test_genes_spawn_and_seed() -> void:
 	_check(s.dominant_lineage_count == 1 and s.dominant_lineage_id == 1, "all-equal lineage counts pick the smallest lineage id")
 	_check(_near(s.dominant_lineage_mean_generation, 0.0) and s.dominant_lineage_mean_genes == s.units[0].genes, "dominant lineage metrics come from the first unit")
 
-	var t: ProtoWorld = ProtoWorld.new()
+	var t: ProtoWorld = ProtoWorld.new(false)
 	t.medium_stiffness = 0.0
 	t.nutrient_diffusion = 0.0
 	t.seed_random(123, 40)
@@ -1410,7 +1412,7 @@ func _test_genes_spawn_and_seed() -> void:
 
 func _test_gene_effects() -> void:
 	# Efficiency multiplies light uptake.
-	var e: ProtoWorld = ProtoWorld.new()
+	var e: ProtoWorld = ProtoWorld.new(false)
 	e.medium_stiffness = 0.0
 	e.nutrient_diffusion = 0.0
 	e.force_strength = 0.0
@@ -1491,7 +1493,9 @@ func _test_division() -> void:
 	_check(child.parent_id == parent.id and child.age == 0.0 and child.fusion_cooldown == 0.0, "child records its parent and starts at age 0")
 	_check(_near(parent.division_cooldown, 12.0 / (0.5 + 0.5 * 1.4), 0.0001), "parent gets a fecundity-based division cooldown")
 	_check(_near(child.division_cooldown, 12.0 / (0.5 + 0.5 * child.genes[ProtoConfig.Gene.FECUNDITY]), 0.0001), "child gets a division cooldown from its own fecundity gene")
-	_check(_near(child.pos.distance_to(parent.pos), parent.radius + 1.0, 0.001), "child is spawned one radius + 1 away")
+	_check(_near(child.pos.distance_to(parent.pos), parent.radius * 2.0 + ProtoConfig.DIVISION_SPAWN_GAP, 0.001), "child spawns just beyond contact (2 * radius + gap)")
+	_check(_near((child.vel - parent.vel).length(), ProtoConfig.DIVISION_EJECT_SPEED, 0.001), "division separates the two bodies at the gentle ejection speed")
+	_check((child.vel + parent.vel).length() < 0.0001, "division ejection conserves momentum (symmetric speeds)")
 	_check(not child.genes[0] == 0.0 and child.genes.size() == ProtoConfig.GENE_COUNT, "child carries a full gene array")
 	var genes_ok: bool = true
 	for g in ProtoConfig.GENE_COUNT:
@@ -1505,7 +1509,7 @@ func _test_division() -> void:
 	_check(w.max_generation == 1 and w.living_lineages == 1 and w.unit_count() == 2, "division updates generation and lineage stats")
 
 	# Mutation actually happens over repeated divisions and stays in bounds.
-	var mut: ProtoWorld = ProtoWorld.new()
+	var mut: ProtoWorld = ProtoWorld.new(false)
 	mut.medium_stiffness = 0.0
 	mut.nutrient_diffusion = 0.0
 	mut.rng.seed = 2024
@@ -1913,7 +1917,7 @@ func _test_v05_lj_pair_matrix() -> void:
 	_check(_near(far[0].x, 0.0, 0.0001) and _near(far[1].x, 0.0, 0.0001), "pair beyond effect range feels no LJ force")
 
 func _medium_world() -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.light = 0.0
 	w.metabolism_scale = 0.0
 	w.force_strength = 0.0
@@ -1924,7 +1928,7 @@ func _medium_world() -> ProtoWorld:
 
 
 func _test_v05_medium_initialization() -> void:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	var total: int = ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
 	_check(w.medium_mass.size() == total and w.medium_velocity.size() == total, "medium field arrays cover all grid cells")
 	_check(w.solid_fraction.size() == total and w.free_volume.size() == total, "medium derived arrays cover all grid cells")
@@ -1956,14 +1960,14 @@ func _test_v05_medium_initialization() -> void:
 
 
 func _test_v05_medium_solid_fraction_and_overlap() -> void:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	var pos := Vector2(420, 420)
 	for i in 20:
 		w.spawn_unit(ProtoConfig.Kind.CRYSTAL, pos + Vector2(0.01 * i, 0.0), 0.5, ProtoConfig.State.SPENT)
 	_check(_near(w.cell_solid_fraction_at(pos), ProtoConfig.MEDIUM_MAX_SOLID_FRACTION, 0.00001), "heavy overlap clamps solid fraction at the configured maximum")
 	_check(_near(w.medium_availability_at(pos), 1.0 - ProtoConfig.MEDIUM_MAX_SOLID_FRACTION, 0.00001), "clamped solid fraction leaves the minimum availability")
 	_check(w.medium_free_fraction_at(pos) >= 0.05 - 0.00001, "free volume never collapses to zero")
-	var w2: ProtoWorld = ProtoWorld.new()
+	var w2: ProtoWorld = ProtoWorld.new(false)
 	var p1 := Vector2(420, 420)
 	var p2 := Vector2(430, 430)
 	var u1 = w2.spawn_unit(ProtoConfig.Kind.MOTE, p1, 0.5, ProtoConfig.State.SPENT)
@@ -2123,7 +2127,7 @@ func _test_v05_medium_availability_limits_absorption() -> void:
 
 
 func _test_v05_medium_snapshot_and_reset() -> void:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.set_wrap(true)
 	w.seed_random(5, 30)
 	for i in 5:
@@ -2153,7 +2157,7 @@ func _test_v05_medium_snapshot_and_reset() -> void:
 
 
 func _test_v05_medium_extreme_parameters() -> void:
-	var w: ProtoWorld = ProtoWorld.new()
+	var w: ProtoWorld = ProtoWorld.new(false)
 	w.medium_stiffness = ProtoConfig.MEDIUM_STIFFNESS_MAX
 	w.medium_drag = ProtoConfig.MEDIUM_DRAG_MAX
 	w.nutrient_diffusion = ProtoConfig.NUTRIENT_DIFFUSION_MAX
@@ -2230,12 +2234,12 @@ func _test_v04_death_return_scale() -> void:
 
 
 func _test_v03_determinism() -> void:
-	var a: ProtoWorld = ProtoWorld.new()
+	var a: ProtoWorld = ProtoWorld.new(false)
 	a.set_wrap(true)
 	a.seed_random(31337, 80)
 	for i in 2400:
 		a.step()
-	var b: ProtoWorld = ProtoWorld.new()
+	var b: ProtoWorld = ProtoWorld.new(false)
 	b.set_wrap(true)
 	b.seed_random(31337, 80)
 	for i in 2400:
@@ -2551,7 +2555,7 @@ func _test_v06_snapshot_and_reset() -> void:
 	_check(_near(float(meta[19]), 1.25) and _near(float(meta[20]), 2.5) and _near(float(meta[21]), 0.75), "snapshot metadata includes metabolism totals")
 	_check(int(meta[22]) == w.aggregate_count and int(meta[23]) == w.aggregated_units, "snapshot metadata includes aggregate counters")
 
-	var t: ProtoWorld = ProtoWorld.new()
+	var t: ProtoWorld = ProtoWorld.new(false)
 	t.medium_stiffness = 0.0
 	t.nutrient_diffusion = 0.0
 	t.seed_random(4321, 12)
@@ -2569,7 +2573,7 @@ func _test_v06_snapshot_and_reset() -> void:
 			seed_ok = false
 	_check(seed_ok, "seed_random fills complex molecules uniformly and keeps free channel totals")
 	_check(t.uptake_total == 0.0 and t.digest_total == 0.0 and t.excrete_total == 0.0 and t.aggregate_count == 0 and t.aggregated_units == 0, "seed_random resets complex metabolism and aggregate stats")
-	var t2: ProtoWorld = ProtoWorld.new()
+	var t2: ProtoWorld = ProtoWorld.new(false)
 	t2.medium_stiffness = 0.0
 	t2.nutrient_diffusion = 0.0
 	t2.seed_random(4321, 12)
@@ -2807,8 +2811,8 @@ func _test_v07_membrane_stats_and_snapshot() -> void:
 	_check(w.inside_membrane_at(Vector2(100.0, 100.0)) == false, "empty membrane mask reports outside everywhere")
 
 	# Membrane worlds remain deterministic across full steps.
-	var d1: ProtoWorld = ProtoWorld.new()
-	var d2: ProtoWorld = ProtoWorld.new()
+	var d1: ProtoWorld = ProtoWorld.new(false)
+	var d2: ProtoWorld = ProtoWorld.new(false)
 	d1.seed_random(777, 8)
 	d2.seed_random(777, 8)
 	d1.paint_membrane(Vector2(600.0, 400.0), ProtoConfig.MEMBRANE_BRUSH_RADIUS, true)
@@ -2953,7 +2957,7 @@ func _test_v071_rotation() -> void:
 
 	# seed_random gives non-rods deterministic orientation and spin while
 	# preserving the existing RNG stream for everything else.
-	var seeded: ProtoWorld = ProtoWorld.new()
+	var seeded: ProtoWorld = ProtoWorld.new(false)
 	seeded.seed_random(12345, 60)
 	var spin_ok: bool = true
 	var rod_zero_ok: bool = true
@@ -2972,7 +2976,7 @@ func _test_v071_rotation() -> void:
 	_check(spin_ok, "seeded non-rod headings and spins stay in bounds")
 	_check(rod_zero_ok, "seeded rods start without free spin")
 	_check(non_rod_spinning > 0, "seed_random gives non-rods an initial spin")
-	var seeded2: ProtoWorld = ProtoWorld.new()
+	var seeded2: ProtoWorld = ProtoWorld.new(false)
 	seeded2.seed_random(12345, 60)
 	for i in 5:
 		seeded.step()
@@ -3129,3 +3133,165 @@ func _test_v08_sensing_and_steering() -> void:
 	_check(_near(keep.taxis_strength, 1.4), "clear keeps taxis_strength")
 	keep.seed_random(3, 12)
 	_check(_near(keep.taxis_strength, 1.4), "seed_random keeps taxis_strength")
+
+
+func _brownian_world(enabled: bool = true) -> ProtoWorld:
+	var w: ProtoWorld = ProtoWorld.new(enabled)
+	w.light = 0.0
+	w.metabolism_scale = 0.0
+	w.force_strength = 0.0
+	w.exchange_rate = 0.0
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
+	w.nutrient_regrow_rate = 0.0
+	w.taxis_strength = 0.0
+	return w
+
+
+func _test_v09_brownian_motion() -> void:
+	var center := Vector2(ProtoConfig.WORLD_WIDTH * 0.5, ProtoConfig.WORLD_HEIGHT * 0.5)
+
+	# Isolated units diffuse when thermal noise is enabled.
+	var w: ProtoWorld = _brownian_world(true)
+	var unit = w.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 120:
+		w.step()
+	_check(unit.pos.distance_to(center) > 2.0, "isolated unit random-walks away from rest under Brownian motion")
+	_check(unit.vel.length() > 0.5, "Brownian motion gives isolated units a nonzero velocity")
+	_check(unit.vel.length() <= ProtoConfig.MAX_SPEED * unit.speed_scale * ProtoConfig.GENE_MAX + 0.001, "Brownian motion respects the unit speed cap")
+
+	# Disabled noise leaves a force-free unit exactly at rest.
+	var off: ProtoWorld = _brownian_world(false)
+	var still = off.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 120:
+		off.step()
+	_check(still.pos.distance_to(center) < 0.0001 and still.vel.length() < 0.0001, "brownian_enabled=false keeps force-free units at rest")
+
+	# Fluctuation-dissipation: no medium drag means no thermal noise.
+	var nodrag: ProtoWorld = _brownian_world(true)
+	nodrag.medium_drag = 0.0
+	var calm = nodrag.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 60:
+		nodrag.step()
+	_check(calm.pos.distance_to(center) < 0.0001 and calm.vel.length() < 0.0001, "Brownian noise vanishes when medium drag is zero")
+
+	# All kinds receive translational diffusion (heavier crystals move less).
+	var kinds: ProtoWorld = _brownian_world(true)
+	var starts: Array = []
+	var kind_units: Array = []
+	for kind in ProtoConfig.KIND_COUNT:
+		var pos := Vector2(180.0 + kind * 200.0, 300.0)
+		starts.append(pos)
+		kind_units.append(kinds.spawn_unit(kind, pos, 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0))
+	for i in 90:
+		kinds.step()
+	for kind in ProtoConfig.KIND_COUNT:
+		var ku = kind_units[kind]
+		_check(ku.pos.distance_to(starts[kind]) > 0.5, "kind %d receives Brownian random walk" % kind)
+
+	# Mass scaling: with negligible solid fraction the kick speeds scale as 1/sqrt(mass).
+	var big_a: ProtoWorld = _brownian_world(true)
+	big_a.width = 8000.0
+	big_a.height = 8000.0
+	var big_b: ProtoWorld = _brownian_world(true)
+	big_b.width = 8000.0
+	big_b.height = 8000.0
+	var light_unit = big_a.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(4000, 4000), 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	var heavy_unit = big_b.spawn_unit(ProtoConfig.Kind.CRYSTAL, Vector2(4000, 4000), 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	big_a.step()
+	big_b.step()
+	var speed_ratio: float = light_unit.vel.length() / maxf(0.0001, heavy_unit.vel.length())
+	_check(_near(speed_ratio, sqrt(ProtoConfig.KIND_MASS[ProtoConfig.Kind.CRYSTAL] / ProtoConfig.KIND_MASS[ProtoConfig.Kind.MOTE]), 0.15), "thermal speed scales as 1/sqrt(mass)")
+
+	# Determinism with the default seed and across seed_random/clear.
+	var d1: ProtoWorld = _brownian_world(true)
+	var d2: ProtoWorld = _brownian_world(true)
+	d1.spawn_unit(ProtoConfig.Kind.SPORE, center, 0.2, ProtoConfig.State.REST, 0.3, PackedFloat32Array(), 0.0)
+	d2.spawn_unit(ProtoConfig.Kind.SPORE, center, 0.2, ProtoConfig.State.REST, 0.3, PackedFloat32Array(), 0.0)
+	for i in 90:
+		d1.step()
+		d2.step()
+	_check(d1.snapshot() == d2.snapshot(), "Brownian motion is deterministic for the same seeded world")
+	var ds1: ProtoWorld = ProtoWorld.new(true)
+	var ds2: ProtoWorld = ProtoWorld.new(true)
+	ds1.seed_random(42, 20)
+	ds2.seed_random(42, 20)
+	for i in 30:
+		ds1.step()
+		ds2.step()
+	_check(ds1.snapshot() == ds2.snapshot(), "seed_random makes full Brownian worlds deterministic")
+	var before: Array = ds1.snapshot()
+	ds1.seed_random(42, 20)
+	for i in 30:
+		ds1.step()
+	_check(ds1.snapshot() == before, "seed_random replays the same Brownian stream")
+	var ds3: ProtoWorld = ProtoWorld.new(true)
+	ds3.seed_random(43, 20)
+	for i in 30:
+		ds3.step()
+	_check(ds3.snapshot() != before, "different seeds produce different Brownian histories")
+
+	# clear() resets the thermal stream too.
+	var cw: ProtoWorld = _brownian_world(true)
+	cw.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 40:
+		cw.step()
+	var first_snapshot: Array = cw.snapshot()
+	cw.clear()
+	cw.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 40:
+		cw.step()
+	_check(cw.snapshot() == first_snapshot, "clear resets the Brownian RNG stream for deterministic replays")
+
+
+func _test_v09_gentle_division() -> void:
+	var ejection_half: float = ProtoConfig.DIVISION_EJECT_SPEED * 0.5
+	for kind in ProtoConfig.KIND_COUNT:
+		var w: ProtoWorld = _quiet_world()
+		w.rng.seed = 900 + kind
+		var parent = w.spawn_unit(kind, Vector2(640, 400), 0.9, ProtoConfig.State.CHARGED, 0.3, _genes(1.0, 1.0, 1.0, 1.0))
+		parent.age = 6.0
+		parent.division_cooldown = 0.0
+		parent.vel = Vector2.ZERO
+		w.step()
+		_check(w.unit_count() == 2 and w.births == 1, "kind %d still divides normally" % kind)
+		var child: ProtoWorld.Unit = w.units[1]
+		var expected_dist: float = parent.radius * 2.0 + ProtoConfig.DIVISION_SPAWN_GAP
+		_check(_near(child.pos.distance_to(parent.pos), expected_dist, 0.001), "kind %d child spawns just beyond contact" % kind)
+		_check(_near((child.vel - parent.vel).length(), ProtoConfig.DIVISION_EJECT_SPEED, 0.001), "kind %d separation speed matches DIVISION_EJECT_SPEED" % kind)
+		_check(_near(child.vel.length(), ejection_half, 0.001) and _near(parent.vel.length(), ejection_half, 0.001), "kind %d ejection speed is split symmetrically and kept gentle" % kind)
+		_check((child.vel + parent.vel).length() < 0.0001, "kind %d division ejection conserves momentum" % kind)
+		_check(child.vel.normalized().dot((child.pos - parent.pos).normalized()) > 0.999, "kind %d child moves outward along the split axis" % kind)
+
+		# The parent's velocity is shared; total momentum is unchanged and the
+		# two bodies do not retain the old ballistic pop.
+		var move_w: ProtoWorld = _quiet_world()
+		move_w.rng.seed = 910 + kind
+		var mover = move_w.spawn_unit(kind, Vector2(640, 400), 0.9, ProtoConfig.State.CHARGED, 0.0, _genes(1.0, 1.0, 1.0, 1.0))
+		mover.age = 6.0
+		mover.division_cooldown = 0.0
+		mover.vel = Vector2(30.0, -12.0)
+		move_w.step()
+		var mchild: ProtoWorld.Unit = move_w.units[1]
+		_check((mover.vel + mchild.vel).length() <= mover.speed_scale * 100.0, "kind %d moving parent division keeps the speed split bounded" % kind)
+		_check((mchild.vel - mover.vel).length() >= ProtoConfig.DIVISION_EJECT_SPEED - 0.001, "kind %d moving division still separates at least the ejection speed" % kind)
+		_check(mover.vel.length() < 40.0 and mchild.vel.length() < 40.0, "kind %d moving division does not produce a fast pop" % kind)
+
+	# With the LJ force active, the default-parameter division stays gentle.
+	var fw: ProtoWorld = ProtoWorld.new(false)
+	fw.light = 0.0
+	fw.metabolism_scale = 0.0
+	fw.exchange_rate = 0.0
+	var fparent = fw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.9, ProtoConfig.State.CHARGED, 0.0, _genes(1.0, 1.0, 1.0, 1.0))
+	fparent.age = 6.0
+	fparent.division_cooldown = 0.0
+	fw.step()
+	_check(fw.unit_count() == 2, "default-force world divides the ready parent")
+	var fchild: ProtoWorld.Unit = fw.units[1]
+	var max_speed: float = maxf(fparent.vel.length(), fchild.vel.length())
+	for i in 6:
+		max_speed = maxf(max_speed, maxf(fparent.vel.length(), fchild.vel.length()))
+		fw.step()
+		max_speed = maxf(max_speed, maxf(fparent.vel.length(), fchild.vel.length()))
+	_check(max_speed < ProtoConfig.DIVISION_EJECT_SPEED * 2.5, "gentle division avoids a high-speed LJ ejection pop")
+	_check(max_speed < 60.0, "division pop speed stays below the old extreme ejection regime")

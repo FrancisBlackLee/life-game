@@ -99,6 +99,7 @@ func _run() -> void:
 
 func _test_initial_state(main) -> void:
 	_check(main._world != null and main._view != null, "main creates world and view")
+	_check(main._world.brownian_enabled, "game world enables Brownian motion by default")
 	_check(main._view.world == main._world, "view is bound to the world")
 	_check(main._world.unit_count() == ProtoConfig.SEED_UNIT_COUNT, "opening scene seeds 80 units")
 	_check(main._running == false, "opening scene is paused")
@@ -603,6 +604,9 @@ func _click_cell(main, cx: int, cy: int, button_index: int = MOUSE_BUTTON_LEFT) 
 
 
 func _quiet_eco(main) -> void:
+	# Deterministic scenario isolation: disable thermal random walk while
+	# testing goal/energy wiring with hand-placed clusters.
+	main._world.brownian_enabled = false
 	main._light_slider.value = 0.0
 	main._force_slider.value = 0.0
 	main._exchange_slider.value = 0.0
