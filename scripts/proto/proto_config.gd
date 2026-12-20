@@ -43,6 +43,16 @@ const LJ_MAX_ACCEL := 3000.0
 const LJ_SWITCH_FRACTION := 0.85
 const HEADING_TURN_RATE := 8.0
 const HEADING_MIN_SPEED := 5.0
+## Rotational degrees of freedom (v0.7.1): initial spin range (rad/s), a
+## per-kind spin scale, angular drag per unit of medium drag, and the cap on
+## angular speed. The rod keeps its existing velocity-facing steering rule;
+## the other four kinds integrate free rotation from ang_vel.
+const SPIN_SEED_MAX := 1.6
+const KIND_SPIN_SCALE := [1.0, 0.6, 0.45, 1.4, 0.3]
+const ANGULAR_DRAG_SCALE := 0.08
+const MAX_ANGULAR_SPEED := 4.0
+## Fraction of tangential contact slip removed per contact pair per step.
+const CONTACT_SPIN_COUPLING := 0.2
 
 # --- Kinds -----------------------------------------------------------------
 enum Kind { MOTE, ROD, PLATE, SPORE, CRYSTAL }

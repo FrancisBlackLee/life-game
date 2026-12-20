@@ -167,20 +167,17 @@ func _draw() -> void:
 			var core := body.lightened(0.35)
 			match unit.kind:
 				ProtoConfig.Kind.MOTE:
-					draw_circle(p + Vector2(-2.0, -2.0) * _scale, 2.4 * _scale, Color(core.r, core.g, core.b, 0.75))
+					draw_circle(p + Vector2(-2.0, -2.0).rotated(unit.heading) * _scale, 2.4 * _scale, Color(core.r, core.g, core.b, 0.75))
 				ProtoConfig.Kind.ROD:
 					var dir := Vector2.from_angle(unit.heading)
 					draw_line(p - dir * 6.0 * _scale, p + dir * 6.0 * _scale, Color(core.r, core.g, core.b, 0.75), maxf(1.0, 2.4 * _scale), true)
 				ProtoConfig.Kind.PLATE:
-					draw_rect(Rect2(p - Vector2(4.5, 4.5) * _scale, Vector2(9.0, 9.0) * _scale), Color(core.r, core.g, core.b, 0.55))
+					draw_colored_polygon(_shape_points(p, 4.5 * sqrt(2.0) * _scale, 4, unit.heading + PI / 4.0), Color(core.r, core.g, core.b, 0.55))
 				ProtoConfig.Kind.SPORE:
 					var s_r := ProtoConfig.SPORE_DRAW_RADIUS * 0.5 * _scale
-					draw_colored_polygon(PackedVector2Array([
-						p + Vector2(0.0, -s_r), p + Vector2(s_r, 0.0),
-						p + Vector2(0.0, s_r), p + Vector2(-s_r, 0.0),
-					]), Color(core.r, core.g, core.b, 0.8))
+					draw_colored_polygon(_shape_points(p, s_r, 4, unit.heading - PI / 2.0), Color(core.r, core.g, core.b, 0.8))
 				ProtoConfig.Kind.CRYSTAL:
-					draw_colored_polygon(_shape_points(p, ProtoConfig.CRYSTAL_DRAW_RADIUS * 0.5 * _scale, 6, PI / 6.0), Color(core.r, core.g, core.b, 0.5))
+					draw_colored_polygon(_shape_points(p, ProtoConfig.CRYSTAL_DRAW_RADIUS * 0.5 * _scale, 6, PI / 6.0 + unit.heading), Color(core.r, core.g, core.b, 0.5))
 
 	# Brush preview at the pointer, matching the active tool.
 	if _hover_valid and rect.has_point(world_to_screen(_hover_world)):
@@ -333,22 +330,23 @@ func _draw_shape(center: Vector2, kind: int, heading: float, color: Color, alpha
 	var col := Color(color.r, color.g, color.b, color.a * alpha)
 	match kind:
 		ProtoConfig.Kind.MOTE:
-			draw_circle(center, ProtoConfig.MOTE_DRAW_RADIUS * _scale, col)
+			var r := ProtoConfig.MOTE_DRAW_RADIUS * _scale
+			draw_circle(center, r, col)
+			# Dark radial mark makes the mote's rotation readable.
+			var mark := Color(col.r * 0.35, col.g * 0.35, col.b * 0.35, col.a)
+			draw_line(center, center + Vector2.from_angle(heading) * r * 0.85, mark, maxf(1.0, 1.6 * _scale), true)
 		ProtoConfig.Kind.ROD:
-			var dir := Vector2.from_angle(heading) if alpha >= 1.0 else Vector2.RIGHT
+			var dir := Vector2.from_angle(heading)
 			var half := (ProtoConfig.ROD_LENGTH - ProtoConfig.ROD_THICKNESS) * 0.5 * _scale
 			draw_line(center - dir * half, center + dir * half, col, maxf(1.0, ProtoConfig.ROD_THICKNESS * _scale), true)
 		ProtoConfig.Kind.PLATE:
-			var half := ProtoConfig.PLATE_SIZE * 0.5 * _scale
-			draw_rect(Rect2(center - Vector2(half, half), Vector2(half * 2.0, half * 2.0)), col)
+			var half := ProtoConfig.PLATE_SIZE * 0.5 * sqrt(2.0) * _scale
+			draw_colored_polygon(_shape_points(center, half, 4, heading + PI / 4.0), col)
 		ProtoConfig.Kind.SPORE:
 			var r := ProtoConfig.SPORE_DRAW_RADIUS * _scale
-			draw_colored_polygon(PackedVector2Array([
-				center + Vector2(0.0, -r), center + Vector2(r, 0.0),
-				center + Vector2(0.0, r), center + Vector2(-r, 0.0),
-			]), col)
+			draw_colored_polygon(_shape_points(center, r, 4, heading - PI / 2.0), col)
 		ProtoConfig.Kind.CRYSTAL:
-			draw_colored_polygon(_shape_points(center, ProtoConfig.CRYSTAL_DRAW_RADIUS * _scale, 6, PI / 6.0), col)
+			draw_colored_polygon(_shape_points(center, ProtoConfig.CRYSTAL_DRAW_RADIUS * _scale, 6, PI / 6.0 + heading), col)
 
 
 func _shape_points(center: Vector2, radius: float, sides: int, rotation: float) -> PackedVector2Array:
@@ -430,7 +428,9 @@ func _plant_at(point: Vector2, first: bool) -> void:
 	if world.is_full():
 		limit_reached.emit()
 		return
-	var unit = world.spawn_unit(brush_kind, wp, ProtoConfig.PLANT_ENERGY)
+	var heading := world.rng.randf_range(-PI, PI)
+	var spin: float = world.rng.randf_range(-ProtoConfig.SPIN_SEED_MAX, ProtoConfig.SPIN_SEED_MAX) * ProtoConfig.KIND_SPIN_SCALE[brush_kind]
+	var unit = world.spawn_unit(brush_kind, wp, ProtoConfig.PLANT_ENERGY, ProtoConfig.State.REST, heading, PackedFloat32Array(), spin)
 	if unit == null:
 		limit_reached.emit()
 		return

@@ -23,10 +23,14 @@ class Unit:
 	var pos: Vector2 = Vector2.ZERO
 	var vel: Vector2 = Vector2.ZERO
 	var heading: float = 0.0
+	## Angular velocity in rad/s (v0.7.1 rotational DOF).
+	var ang_vel: float = 0.0
 	var state_timer: float = 0.0
 	# Cached kind attributes so hot loops do not touch the config arrays.
 	var radius: float = 0.0
 	var mass: float = 1.0
+	## Moment of inertia of a uniform disc: 0.5 * mass * radius^2.
+	var inertia: float = 0.0
 	var capacity: float = 1.0
 	var speed_scale: float = 1.0
 	var kind_metabolism: float = 1.0
@@ -149,7 +153,7 @@ func is_full() -> bool:
 
 ## Places a unit at a world position. Returns null when the unit cap is
 ## reached. Position is clamped so the body stays inside the dish.
-func spawn_unit(kind: int, pos: Vector2, energy_ratio: float = ProtoConfig.PLANT_ENERGY, state: int = ProtoConfig.State.REST, heading: float = 0.0, genes: PackedFloat32Array = PackedFloat32Array()) -> Unit:
+func spawn_unit(kind: int, pos: Vector2, energy_ratio: float = ProtoConfig.PLANT_ENERGY, state: int = ProtoConfig.State.REST, heading: float = 0.0, genes: PackedFloat32Array = PackedFloat32Array(), ang_vel: float = 0.0) -> Unit:
 	if is_full():
 		return null
 	kind = clampi(kind, 0, ProtoConfig.KIND_COUNT - 1)
@@ -162,6 +166,7 @@ func spawn_unit(kind: int, pos: Vector2, energy_ratio: float = ProtoConfig.PLANT
 	unit.state = state
 	unit.radius = ProtoConfig.KIND_RADIUS[kind]
 	unit.mass = ProtoConfig.KIND_MASS[kind]
+	unit.inertia = 0.5 * unit.mass * unit.radius * unit.radius
 	unit.capacity = ProtoConfig.KIND_CAPACITY[kind]
 	unit.speed_scale = ProtoConfig.KIND_SPEED_SCALE[kind]
 	unit.kind_metabolism = ProtoConfig.KIND_METABOLISM_SCALE[kind]
@@ -189,7 +194,8 @@ func spawn_unit(kind: int, pos: Vector2, energy_ratio: float = ProtoConfig.PLANT
 			clampf(pos.x, unit.radius, width - unit.radius),
 			clampf(pos.y, unit.radius, height - unit.radius)
 		)
-	unit.heading = heading
+	unit.heading = wrapf(heading, -PI, PI)
+	unit.ang_vel = ang_vel
 	units.append(unit)
 	_solid_dirty = true
 	_recount()
@@ -219,11 +225,27 @@ func seed_random(seed_value: int, count: int = ProtoConfig.SEED_UNIT_COUNT) -> v
 			rng.randf_range(r, height - r)
 		)
 		var heading := 0.0
+		var ang_vel := 0.0
 		if kind == ProtoConfig.Kind.ROD:
 			heading = rng.randf_range(-PI, PI)
+		else:
+			# Deterministic hash (no extra rng draws) so the seeded RNG stream,
+			# and therefore all translational/energy results, stay unchanged.
+			var uid := _next_id
+			heading = lerpf(-PI, PI, _seed_hash(seed_value, uid, 1))
+			ang_vel = lerpf(-ProtoConfig.SPIN_SEED_MAX, ProtoConfig.SPIN_SEED_MAX, _seed_hash(seed_value, uid, 2)) * ProtoConfig.KIND_SPIN_SCALE[kind]
 		var genes := _random_seed_genes()
-		spawn_unit(kind, pos, ratio, ProtoConfig.State.REST, heading, genes)
+		spawn_unit(kind, pos, ratio, ProtoConfig.State.REST, heading, genes, ang_vel)
 	_recount()
+
+
+## Deterministic [0, 1] hash of a seed, a unit id and a salt (no RNG draws).
+func _seed_hash(seed_value: int, unit_id: int, salt: int) -> float:
+	var h: int = (seed_value * 374761393 + unit_id * 668265263 + salt * 2147483647) & 0x7fffffff
+	h = (h ^ (h >> 13)) * 1274126177
+	h = h & 0x7fffffff
+	h = h ^ (h >> 16)
+	return float(h & 0xffff) / 65535.0
 
 
 ## Removes every unit whose centre lies within [param radius] of [param center].
@@ -1131,7 +1153,15 @@ func step() -> void:
 		if membrane_cell_count > 0:
 			_apply_membrane_collision(unit, old_pos, dt)
 		if unit.kind == ProtoConfig.Kind.ROD and unit.vel.length_squared() > ProtoConfig.HEADING_MIN_SPEED * ProtoConfig.HEADING_MIN_SPEED:
+			# The rod keeps its original velocity-facing steering rule.
 			unit.heading = lerp_angle(unit.heading, unit.vel.angle(), heading_blend)
+			unit.ang_vel = 0.0
+		else:
+			var spin_drag := exp(-ProtoConfig.ANGULAR_DRAG_SCALE * medium_drag * rho_ratio * dt)
+			unit.ang_vel *= spin_drag
+			var spin_limit: float = ProtoConfig.MAX_ANGULAR_SPEED * ProtoConfig.KIND_SPIN_SCALE[unit.kind]
+			unit.ang_vel = clampf(unit.ang_vel, -spin_limit, spin_limit)
+			unit.heading = wrapf(unit.heading + unit.ang_vel * dt, -PI, PI)
 
 	# Recompute fields at the new positions: free volume limits nutrient uptake.
 	_update_medium_fields()
@@ -1477,6 +1507,7 @@ func _process_pair(i: int, j: int, accel: Array, ignite: Array, dt: float, fusio
 	if dist <= reach * ProtoConfig.AGGREGATE_LINK_FACTOR:
 		_agg_union(agg_parent, i, j)
 	if dist < reach:
+		_apply_contact_spin(a, b, dir)
 		if a.state == ProtoConfig.State.CHARGED and b.state == ProtoConfig.State.CHARGED and a.fusion_cooldown <= 0.0 and b.fusion_cooldown <= 0.0:
 			fusion_candidates.append([i, j])
 		# Contact energy exchange (SPENT units are inert to energy exchange).
@@ -1501,6 +1532,26 @@ func _process_pair(i: int, j: int, accel: Array, ignite: Array, dt: float, fusio
 	if pair_force != 0.0:
 		accel[i] -= dir * (pair_force / a.mass)
 		accel[j] += dir * (pair_force / b.mass)
+
+
+## Tangential contact friction transfers linear slip into spin (v0.7.1).
+## It changes angular velocities only, so translational trajectories and
+## energy balances from v0.7 are preserved.
+func _apply_contact_spin(a: Unit, b: Unit, dir: Vector2) -> void:
+	var tangent := Vector2(-dir.y, dir.x)
+	var slip := (a.vel - b.vel).dot(tangent) + a.ang_vel * a.radius + b.ang_vel * b.radius
+	if absf(slip) < 0.000001:
+		return
+	var ia := maxf(a.inertia, 0.000001)
+	var ib := maxf(b.inertia, 0.000001)
+	var inv_a := a.radius * a.radius / ia
+	var inv_b := b.radius * b.radius / ib
+	var denom := inv_a + inv_b
+	if denom <= 0.0:
+		return
+	var impulse := slip * ProtoConfig.CONTACT_SPIN_COUPLING / denom
+	a.ang_vel -= impulse * a.radius / ia
+	b.ang_vel -= impulse * b.radius / ib
 
 func _apply_boundary(unit: Unit) -> void:
 	if wrap:
@@ -1645,6 +1696,9 @@ func _apply_fusions(candidates: Array, dead: Array, fused: Array) -> void:
 		for g in ProtoConfig.GENE_COUNT:
 			new_genes[g] = _mutate_gene(a.genes[g] * w + b.genes[g] * (1.0 - w))
 		keeper.genes = new_genes
+		var merged_inertia := a.inertia + b.inertia
+		if merged_inertia > 0.0:
+			keeper.ang_vel = (a.inertia * a.ang_vel + b.inertia * b.ang_vel) / merged_inertia
 		keeper.energy = minf(keeper.capacity, energy_sum * ProtoConfig.FUSION_ENERGY_KEEP)
 		var new_pos := a.pos + _delta(a.pos, b.pos) * (1.0 - w)
 		keeper.pos = new_pos
@@ -1713,7 +1767,7 @@ func _apply_divisions(fused_flags: Array) -> void:
 			child_genes[g] = _mutate_gene(unit.genes[g])
 		var angle := rng.randf_range(-PI, PI)
 		var child_pos := unit.pos + Vector2(cos(angle), sin(angle)) * (unit.radius + 1.0)
-		var child: Unit = spawn_unit(unit.kind, child_pos, share / unit.capacity, ProtoConfig.State.REST, unit.heading, child_genes)
+		var child: Unit = spawn_unit(unit.kind, child_pos, share / unit.capacity, ProtoConfig.State.REST, unit.heading, child_genes, unit.ang_vel)
 		if child == null:
 			break
 		child.generation = unit.generation + 1
@@ -1855,7 +1909,7 @@ func snapshot() -> Array:
 			unit.genes[0], unit.genes[1], unit.genes[2], unit.genes[3],
 			unit.age, unit.generation, unit.lineage_id, unit.parent_id,
 			unit.division_cooldown, unit.fusion_cooldown,
-			Array(unit.gut), Array(unit.waste), unit.aggregate_size,
+			Array(unit.gut), Array(unit.waste), unit.aggregate_size, unit.ang_vel,
 		])
 	# Final entry: environment, evolution stats, medium state and goal state.
 	out.append([

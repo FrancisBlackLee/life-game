@@ -2,7 +2,7 @@
 
 # Life · Proto-Life (Godot Edition)
 
-A Godot 4 project based on Conway's Game of Life. The main version, **Proto-Life v0.7**, replaces the binary live/dead grid with a continuous 2D "petri dish": units have different shapes, states, energy, and heritable genes, and are driven by light, metabolism, contact exchange, a spatial nutrient field, complex-molecule nutrients, a continuous medium field, and cell membranes; they move, self-organize, reproduce, mutate, and evolve under a reciprocal Lennard-Jones-style distance potential. Building on the medium and nutrient molecules, v0.7 adds paintable cell membranes: adjacent membrane cells form closed compartments, membrane walls block bulk medium flow and unit passage, and an adjustable membrane permeability scales nutrient diffusion across the membrane; the toolbar gains a "Paint membrane" brush, the parameters panel gains a permeability slider, and the top stats show compartment and enclosed-unit counts. The classic Conway's Game of Life is still available as a separate scene.
+A Godot 4 project based on Conway's Game of Life. The main version, **Proto-Life v0.7.1**, replaces the binary live/dead grid with a continuous 2D "petri dish": units have different shapes, states, energy, and heritable genes, and are driven by light, metabolism, contact exchange, a spatial nutrient field, complex-molecule nutrients, a continuous medium field, and cell membranes; they move, self-organize, reproduce, mutate, and evolve under a reciprocal Lennard-Jones-style distance potential. Building on the medium and nutrient molecules, v0.7 adds paintable cell membranes: adjacent membrane cells form closed compartments, membrane walls block bulk medium flow and unit passage, and an adjustable membrane permeability scales nutrient diffusion across the membrane; the toolbar gains a "Paint membrane" brush, the parameters panel gains a permeability slider, and the top stats show compartment and enclosed-unit counts. v0.7.1 further gives every kind except rods independent angular velocity and orientation degrees of freedom: motes, plates, spores and crystals can spin, their rendering rotates with orientation, contacts exchange tangential angular momentum, and rods keep their existing velocity-aligned steering. The classic Conway's Game of Life is still available as a separate scene.
 
 ![Proto-Life screenshot](docs/screenshot.png)
 
@@ -26,7 +26,7 @@ To play the classic Conway version: open `scenes/main.tscn` in the editor and pr
 | Kind | Appearance | Radius | Mass | Capacity | Role and traits |
 | --- | --- | --- | --- | --- | --- |
 | Mote (MOTE) | Circle | 7 | 1.0 | 60 | Neutral baseline: smallest and lightest, all kind-trait multipliers are 1.0 |
-| Rod (ROD) | Capsule | 11 | 1.8 | 90 | Light harvester: absorption +15%, nutrient use -10%, prefers nutrient-rich cells; heading follows its velocity |
+| Rod (ROD) | Capsule | 11 | 1.8 | 90 | Light harvester: absorption +15%, nutrient use -10%, prefers nutrient-rich cells; heading follows its velocity, does not spin |
 | Plate (PLATE) | Square | 10 | 3.0 | 120 | Nutrient tank: slow, low metabolism, tolerant of poor nutrient, returns +30% nutrient on death |
 | Spore (SPORE) | Diamond | 6 | 0.6 | 45 | Fast opportunist: fastest mover, absorption +20%, short division cooldown, but high metabolism and short lifespan |
 | Crystal (CRYSTAL) | Hexagon | 13 | 4.0 | 150 | Recycler: slowest mover, highest mass and capacity, long lifespan, returns +50% nutrient on death |
@@ -44,7 +44,7 @@ A kind also influences physical, environmental, and lifecycle rules through a se
 | Lifespan multiplier | 1.0 | 0.95 | 1.25 | 0.7 | 1.5 |
 | Division-cooldown multiplier | 1.0 | 1.0 | 1.3 | 0.65 | 1.5 |
 
-See the energy, genetics, and motion rules below for where each trait applies: absorption is multiplied by `absorption multiplier × efficiency × q^nutrient exponent`, nutrient use by the `nutrient-use multiplier`, lifespan by the `lifespan multiplier`, and division cooldown by the `division-cooldown multiplier`.
+See the energy, genetics, and motion rules below for where each trait applies: absorption is multiplied by `absorption multiplier × efficiency × q^nutrient exponent`, nutrient use by the `nutrient-use multiplier`, lifespan by the `lifespan multiplier`, and division cooldown by the `division-cooldown multiplier`. For rotation, non-rod kinds have independent angular velocity, with kind maximum-angular-speed multipliers of 1.0 for Mote, 0.6 for Rod, 0.45 for Plate, 1.4 for Spore and 0.3 for Crystal; rods do not spin and keep a velocity-driven heading.
 
 ### Four States
 
@@ -136,6 +136,9 @@ Every unit carries 4 heritable traits (genes) with values in `0.5..1.5`; manuall
   - For short-range stability a softening kernel is used: `soft = 0.35 × r_eq`, `σ = sqrt(r_eq² + soft²) / 2^(1/6)`, `r_eff = sqrt(r² + soft²)`; the cutoff radius is the "Effect range" slider (at least 1 px), with the force tapered smoothly to zero by smoothstep between `0.85 × cutoff` and the cutoff.
   - If the kind-pair affinity `A_ij = 0`, only short-range repulsion exists: `F = (24 × force strength × σ / r_eff) × 2 × (σ / r_eff)^12`; otherwise the well depth is `ε = force strength × A_ij × σ` and the force is `F = (24 × ε / r_eff) × (2 × (σ / r_eff)^12 − (σ / r_eff)^6)`. Along the line of action a positive scalar is repulsive and a negative one attractive; the "Force strength" slider is the global multiplier.
   - Each step, the total acceleration of a unit (LJ force + medium pressure) is capped at `LJ_MAX_ACCEL = 3000 px/s²`; coincident positions use a deterministic direction derived from unit IDs to avoid NaNs. The old direct positional overlap correction and asymmetric triangular force matrix are removed and replaced by LJ short-range repulsion.
+- Rotational degrees of freedom: every unit has angular velocity `ang_vel` and inertia `inertia = 0.5 × mass × radius²`. Non-rod units integrate `heading += ang_vel × dt` and normalize to (-π, π]; angular velocity decays under medium damping `exp(-ANGULAR_DRAG_SCALE × medium_drag × rho_ratio × dt)` and is capped at `MAX_ANGULAR_SPEED × KIND_SPIN_SCALE[kind]` (`MAX_ANGULAR_SPEED = 4.0`, `ANGULAR_DRAG_SCALE = 0.08`, `KIND_SPIN_SCALE = [1.0, 0.6, 0.45, 1.4, 0.3]`). Rods moving faster than `HEADING_MIN_SPEED` keep their velocity-aligned steering and have angular velocity cleared to zero.
+- Contact coupling: pairs within the LJ effect range exchange angular momentum along the tangent (`CONTACT_SPIN_COUPLING = 0.2`), reducing tangential slip without changing linear velocity or energy; division children inherit the parent's heading and angular velocity, and the surviving fusion partner takes the inertia-weighted average of both angular velocities. Random seeding preserves the existing RNG sequence: rods keep the original random heading and never spin, while non-rod heading and initial spin come from a deterministic hash of seed, unit ID and salt (initial spin at most `SPIN_SEED_MAX = 1.6` times the kind multiplier); manually planted units get a random heading and spin.
+- Rendering: motes draw a radial tick rotated with heading; rods always draw along heading; plates, spores and crystals draw squares, diamonds and hexagons rotated with heading, with their inner highlights rotated likewise.
 - When the centre distance between two units is at most the sum of their radii, contact energy exchange and fusion still trigger (separate from the LJ force). Contact energy exchange is scaled by the kind-pair multiplier (table below), computed from the difference in energy ratios without overshooting the single-step equilibrium, keeping total energy conserved.
 
 **Kind-pair affinity matrix** (symmetric, used as `A_ij` in the LJ well depth):
@@ -191,7 +194,7 @@ The dropdown on the left of the goal bar switches between three modes; switching
 - **Evolution Challenge**: have at least 5 living units at generation 3 or higher for 5 consecutive seconds; while waiting for seeding it shows "等待播种 · 世代≥3 0/5", in progress it shows "世代≥3 X/5 · 连续维持 T/5.0 s", and on success it shows "演化形成 ✓ · 可继续自由观察".
 - **Failure** (shared by all three modes): the board is emptied (extinction), or no ACTIVE/CHARGED unit exists for 10 consecutive seconds (dormancy); after failure, press "Random seeding" to retry.
 - Random seeding clears the dish and uniformly places 80 units (an equal-probability mix of the five kinds; initial energy 0.2..0.45×capacity, each gene sampled uniformly in 0.75..1.25), restores free nutrient to full, sets complex molecules to 0.25 per cell, zeros evolution and metabolism statistics, then pauses.
-- Measured with default parameters (v0.7, 20 random seeds, wrap edges off):
+- Measured with default parameters (v0.7/v0.7.1, 20 random seeds, wrap edges off; v0.7.1 adds angular degrees of freedom only, so translational results match v0.7):
   - Petri Dish Challenge 20/20 achieved in 8.30–9.23 s (median 8.75 s).
   - Oasis Challenge 20/20 achieved in 8.78–9.97 s (median 9.23 s).
   - Evolution Challenge 20/20 achieved in 56.38–105.07 s (median 81.38 s); without membranes the transmembrane branches use the fast path, so the result matches v0.6 and every seed succeeds within 120 s with no extinction, dormancy, or numerical instability.
@@ -208,7 +211,7 @@ The dropdown on the left of the goal bar switches between three modes; switching
 
 | Action | Description |
 | --- | --- |
-| Left click / drag | Acts by current tool: **Seed** plants the current shape (energy 0.35×capacity, all genes 1.0, not counted as births); **Fertilize** affects cells within 40 px of the cursor, +0.25 free nutrient each; **Deplete** does the same range with −0.25 each; **Feed** adds +0.25 complex molecules per cell in the same range (composition follows the current kind: 0.6 own, 0.1 each other); **Paint membrane** marks membrane cells whose centres lie within 100 px of the cursor as inside; minimum spacing while dragging is 18 px for Seed/Fertilize/Deplete/Feed and 24 px for Paint membrane |
+| Left click / drag | Acts by current tool: **Seed** plants the current shape (energy 0.35×capacity, all genes 1.0, not counted as births); **Fertilize** affects cells within 40 px of the cursor, +0.25 free nutrient each; **Deplete** does the same range with −0.25 each; **Feed** adds +0.25 complex molecules per cell in the same range (composition follows the current kind: 0.6 own, 0.1 each other); **Paint membrane** marks membrane cells whose centres lie within 100 px of the cursor as inside; manually planted units get a random heading and spin; minimum spacing while dragging is 18 px for Seed/Fertilize/Deplete/Feed and 24 px for Paint membrane |
 | Right click / drag | Erase units within a cursor radius of 18 px (does not change nutrient, not counted as deaths); with **Paint membrane** active, erase membrane cells within a 100 px radius instead |
 | Start / Pause, Space | Play or pause the simulation |
 | Step, N | Pause and advance one simulation step |
@@ -234,19 +237,19 @@ The entry scene is `scenes/main.tscn` and keeps the original features: adjustabl
 project.godot              Project config (entry scene: scenes/proto.tscn)
 scenes/proto.tscn          Proto-Life main scene: a Control root node with proto_main.gd attached
 scenes/main.tscn           Classic Conway mode scene
-scripts/proto/proto_config.gd  Constants: five kinds, kind-trait multipliers, affinity/exchange matrices, LJ potential and softening/cutoff, states/thresholds/energy rates/palette/environment/tools/goal/genes/medium/nutrient molecules/aggregates and metabolism/cell membranes
-scripts/proto/proto_world.gd   Proto-Life simulation core (no rendering dependency, runs headless; includes kind traits, nutrient molecules and medium fields, cell membranes and transmembrane transport, LJ potential, aggregates and metabolism, goal modes, genes, and evolution)
-scripts/proto/proto_view.gd    Dish rendering, nutrient molecule and medium overlays, membrane overlay and walls, aggregate outlines, tool brushes, canvas interaction
+scripts/proto/proto_config.gd  Constants: five kinds, kind-trait multipliers, rotational degrees of freedom, affinity/exchange matrices, LJ potential and softening/cutoff, states/thresholds/energy rates/palette/environment/tools/goal/genes/medium/nutrient molecules/aggregates and metabolism/cell membranes
+scripts/proto/proto_world.gd   Proto-Life simulation core (no rendering dependency, runs headless; includes kind traits, angular velocity and orientation integration, nutrient molecules and medium fields, cell membranes and transmembrane transport, LJ potential, aggregates and metabolism, goal modes, genes, and evolution)
+scripts/proto/proto_view.gd    Dish rendering (including kinds and highlights rotated with heading), nutrient molecule and medium overlays, membrane overlay and walls, aggregate outlines, tool brushes, canvas interaction
 scripts/proto/proto_main.gd    UI construction, controls (tools/sliders/goal selector/evolution panel/right-side parameter panel/show-medium and show-nutrient toggles), shortcuts, objective status bar
 scripts/life_grid.gd       Classic mode: grid size, evolution, wrapping, pattern placement
 scripts/board_view.gd      Classic mode: board rendering and mouse interaction
 scripts/main.gd            Classic mode: UI, stats, speed, and shortcuts
-tests/test_proto_world.gd  Simulation core tests (669 assertions)
+tests/test_proto_world.gd  Simulation core tests (714 assertions)
 tests/test_proto_ui.gd     Proto-Life UI integration tests (506 assertions)
 tests/test_life_grid.gd    Classic mode grid-logic tests (91 assertions)
 tests/test_ui.gd           Classic mode UI integration tests (63 assertions)
 tests/bench_proto_world.gd Simulation core performance benchmark
-docs/screenshot.png        Proto-Life v0.7 screenshot
+docs/screenshot.png        Proto-Life screenshot
 docs/plans/minimal-playable.md      Proto-Life v0.1 design and milestones (English version: .en.md)
 docs/plans/v0.2-ecology.md          Proto-Life v0.2 environment and ecology plan and measurements (English version: .en.md)
 docs/plans/v0.3-genetics.md         Proto-Life v0.3 genetics and evolution plan and measurements (English version: .en.md)
@@ -254,6 +257,7 @@ docs/plans/v0.4-kinds.md            Proto-Life v0.4 five kinds and interactions 
 docs/plans/v0.5-medium.md           Proto-Life v0.5 distance-dependent potential and medium field plan and measurements (English version: .en.md)
 docs/plans/v0.6-molecules.md        Proto-Life v0.6 nutrient molecules, aggregates, and metabolism design and measurements (English version: .en.md)
 docs/plans/v0.7-membranes.md        Proto-Life v0.7 cell membranes, closed compartments, and transmembrane transport design and measurements (English version: .en.md)
+docs/plans/v0.7.1-rotation.md       Proto-Life v0.7.1 rotational degrees of freedom for all kinds design and measurements (English version: .en.md)
 ```
 
 ## Tests and Benchmark
@@ -268,14 +272,14 @@ Godot_v4.7.2-stable_win64_console.exe --headless --path . --script res://tests/t
 Godot_v4.7.2-stable_win64_console.exe --headless --path . --script res://tests/bench_proto_world.gd
 ```
 
-Benchmark results on the development machine (headless, including five kinds, lifecycle statistics, LJ potential, nutrient and medium fields, complex molecules, aggregates, metabolism, and the membrane fast path):
+Benchmark results on the development machine (headless, including five kinds, lifecycle statistics, LJ potential, nutrient and medium fields, complex molecules, aggregates, metabolism, the membrane fast path, and rotational degrees of freedom):
 
 | Case | Time/step | Speed | Relative to real time (60 steps/s) |
 | --- | --- | --- | --- |
-| 80 units × 600 steps (default params) | 8.272 ms | ~121 steps/s | 2.0× |
-| 300 units × 300 steps (default params) | 16.438 ms | ~61 steps/s | 1.0× |
-| 600 units × 120 steps (default params) | 35.483 ms | ~28 steps/s | 0.5× |
-| 600 units × 120 steps (all parameters extreme, including extreme medium params) | 59.197 ms | ~17 steps/s | 0.3× |
+| 80 units × 600 steps (default params) | 8.280 ms | ~121 steps/s | 2.0× |
+| 300 units × 300 steps (default params) | 16.534 ms | ~61 steps/s | 1.0× |
+| 600 units × 120 steps (default params) | 35.797 ms | ~28 steps/s | 0.5× |
+| 600 units × 120 steps (all parameters extreme, including extreme medium params) | 59.568 ms | ~17 steps/s | 0.3× |
 
 The benchmark script exits non-zero if 300 units fail to reach 60 steps/s. If the `.godot` cache is missing on first run, execute `--import` once first.
 

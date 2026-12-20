@@ -81,6 +81,7 @@ func _run() -> void:
 	_test_v07_membrane_nutrient_transport()
 	_test_v07_membrane_medium_flow_and_collision()
 	_test_v07_membrane_stats_and_snapshot()
+	_test_v071_rotation()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -267,14 +268,15 @@ func _test_speed_damping_and_heading() -> void:
 	var before: float = rod.heading
 	w.step()
 	_check(rod.heading == before, "slow rod keeps its heading")
-	# Plate heading is also updated, motes are not.
+	# Non-rod kinds do not steer toward velocity; their rotation comes from
+	# angular velocity (tested in _test_v071_rotation).
 	var plate = w.spawn_unit(ProtoConfig.Kind.PLATE, Vector2(200, 200), 0.5, ProtoConfig.State.REST, 0.0)
 	plate.vel = Vector2(0, -100)
 	var mote = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(800, 600), 0.5, ProtoConfig.State.REST, 0.0)
 	mote.vel = Vector2(0, -100)
 	w.step()
-	_check(plate.heading == 0.0, "plate heading is ignored")
-	_check(mote.heading == 0.0, "mote heading is ignored")
+	_check(plate.heading == 0.0, "plate without spin does not steer toward velocity")
+	_check(mote.heading == 0.0, "mote without spin does not steer toward velocity")
 
 
 func _test_lj_potential_and_reciprocity() -> void:
@@ -2536,7 +2538,7 @@ func _test_v06_snapshot_and_reset() -> void:
 	var snap: Array = w.snapshot()
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
-	_check(entry.size() == 23, "unit snapshot entry has twenty-three fields")
+	_check(entry.size() == 24, "unit snapshot entry has twenty-four fields")
 	_check(meta.size() == 29, "snapshot metadata has twenty-nine fields")
 	_check(typeof(entry[20]) == TYPE_ARRAY and entry[20].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[20][0]), 0.12), "snapshot stores a copy of gut channels")
 	_check(typeof(entry[21]) == TYPE_ARRAY and entry[21].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[21][2]), 0.07), "snapshot stores a copy of waste channels")
@@ -2776,7 +2778,7 @@ func _test_v07_membrane_stats_and_snapshot() -> void:
 
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
-	_check(snap[0].size() == 23, "membrane snapshot keeps unit entries at twenty-three fields")
+	_check(snap[0].size() == 24, "membrane snapshot keeps unit entries at twenty-four fields")
 	_check(meta.size() == 29, "membrane snapshot metadata has twenty-nine fields")
 	_check(meta[24] == w.membrane_inside and _near(float(meta[25]), w.membrane_permeability) and int(meta[26]) == 1 and int(meta[27]) == 1 and int(meta[28]) == 2, "snapshot metadata includes membrane mask, permeability, compartments, enclosed units and cell count")
 
@@ -2840,3 +2842,137 @@ func _test_v06_full_step_metabolism() -> void:
 		if not _near(_sum_parts(w.complex_parts, base), w.complex_nutrient[c], 0.0005):
 			consistent = false
 	_check(consistent, "full step keeps free and complex channel sums consistent")
+
+
+func _test_v071_rotation() -> void:
+	var w: ProtoWorld = _quiet_world()
+	var dt: float = ProtoConfig.FIXED_DT
+	var rho: float = w.medium_density_at(Vector2(600.0, 400.0)) / ProtoConfig.MEDIUM_REST_DENSITY
+
+	# Inertia and angular integration for every non-rod kind.
+	for kind in ProtoConfig.KIND_COUNT:
+		var initial_spin := 0.0 if kind == ProtoConfig.Kind.ROD else 1.0
+		var probe = w.spawn_unit(kind, Vector2(100.0 + float(kind) * 180.0, 100.0), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), initial_spin)
+		_check(_near(probe.inertia, 0.5 * probe.mass * probe.radius * probe.radius, 0.0001), "kind %d caches disc inertia" % kind)
+		if kind != ProtoConfig.Kind.ROD:
+			var expected_spin: float = 1.0 * exp(-ProtoConfig.ANGULAR_DRAG_SCALE * w.medium_drag * rho * dt)
+			w.step()
+			_check(_near(probe.ang_vel, expected_spin, 0.001), "non-rod kind %d integrates angular velocity" % kind)
+			_check(_near(probe.heading, wrapf(expected_spin * dt, -PI, PI), 0.001), "non-rod kind %d turns its heading by ang_vel*dt" % kind)
+			_check(absf(probe.heading) > 0.001, "non-rod kind %d visibly rotates" % kind)
+		else:
+			w.step()
+			_check(probe.ang_vel == 0.0, "resting rod with zero spin keeps zero ang_vel")
+			_check(probe.heading == 0.0, "resting rod with zero spin keeps heading")
+
+	# Angular speed cap is scaled per kind.
+	var cap_world: ProtoWorld = _quiet_world()
+	var fast_mote = cap_world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200.0, 200.0), 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 99.0)
+	var fast_crystal = cap_world.spawn_unit(ProtoConfig.Kind.CRYSTAL, Vector2(400.0, 200.0), 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 99.0)
+	cap_world.step()
+	_check(_near(fast_mote.ang_vel, ProtoConfig.MAX_ANGULAR_SPEED * ProtoConfig.KIND_SPIN_SCALE[ProtoConfig.Kind.MOTE], 0.001), "mote angular speed is capped")
+	_check(_near(fast_crystal.ang_vel, ProtoConfig.MAX_ANGULAR_SPEED * ProtoConfig.KIND_SPIN_SCALE[ProtoConfig.Kind.CRYSTAL], 0.001), "crystal angular speed uses its kind scale cap")
+
+	# Medium drag controls angular damping; zero drag preserves the spin.
+	var no_drag: ProtoWorld = _quiet_world()
+	no_drag.medium_drag = 0.0
+	var free_spinner = no_drag.spawn_unit(ProtoConfig.Kind.SPORE, Vector2(400.0, 400.0), 0.2, ProtoConfig.State.REST, 0.25, PackedFloat32Array(), 2.0)
+	no_drag.step()
+	_check(_near(free_spinner.ang_vel, 2.0, 0.0001), "zero medium drag preserves angular velocity")
+	_check(_near(free_spinner.heading, wrapf(0.25 + 2.0 * dt, -PI, PI), 0.001), "zero drag integrates heading directly")
+	var heavy_drag: ProtoWorld = _quiet_world()
+	heavy_drag.medium_drag = 2.0
+	var damped_spinner = heavy_drag.spawn_unit(ProtoConfig.Kind.SPORE, Vector2(400.0, 400.0), 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 2.0)
+	heavy_drag.step()
+	_check(damped_spinner.ang_vel < free_spinner.ang_vel and damped_spinner.ang_vel > 0.0, "higher medium drag damps spin faster")
+
+	# Heading wraps across -PI/+PI for a freely spinning unit.
+	var wrap_world: ProtoWorld = _quiet_world()
+	var wrapper = wrap_world.spawn_unit(ProtoConfig.Kind.SPORE, Vector2(400.0, 400.0), 0.2, ProtoConfig.State.REST, PI - 0.01, PackedFloat32Array(), 5.0)
+	wrap_world.step()
+	_check(wrapper.heading >= -PI and wrapper.heading < PI, "heading stays wrapped inside [-PI, PI]")
+	var wrap_expected: float = wrapf(PI - 0.01 + 5.0 * exp(-ProtoConfig.ANGULAR_DRAG_SCALE * wrap_world.medium_drag * rho * dt) * dt, -PI, PI)
+	_check(_near(wrapper.heading, wrap_expected, 0.001), "heading wraps by ang_vel*dt across the seam")
+
+	# Rod keeps its velocity-facing steering; only non-rods free-spin.
+	var rod_world: ProtoWorld = _quiet_world()
+	var rod = rod_world.spawn_unit(ProtoConfig.Kind.ROD, Vector2(400.0, 400.0), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 2.0)
+	rod.vel = Vector2(0.0, 100.0)
+	rod_world.step()
+	var rod_expected: float = lerp_angle(0.0, PI / 2.0, 1.0 - exp(-ProtoConfig.HEADING_TURN_RATE * dt))
+	_check(_near(rod.heading, rod_expected, 0.001), "moving rod still turns toward velocity")
+	_check(rod.ang_vel == 0.0, "moving rod clears residual ang_vel while steering")
+
+	# Tangential contact slip induces spin on both contacting bodies.
+	var slip_world: ProtoWorld = _quiet_world()
+	var sa = slip_world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300.0, 400.0), 0.2, ProtoConfig.State.REST)
+	var sb = slip_world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(311.0, 400.0), 0.2, ProtoConfig.State.REST)
+	sa.vel = Vector2(0.0, 50.0)
+	sb.vel = Vector2(0.0, -50.0)
+	slip_world.step()
+	_check(sa.ang_vel < 0.0 and sb.ang_vel < 0.0, "tangential contact slip induces spin on both units")
+
+	# A spinning unit transfers spin to a touching, non-spinning unit.
+	var spin_world: ProtoWorld = _quiet_world()
+	var s1 = spin_world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(600.0, 400.0), 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 1.0)
+	var s2 = spin_world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(611.0, 400.0), 0.2, ProtoConfig.State.REST)
+	spin_world.step()
+	_check(s1.ang_vel > 0.0 and s1.ang_vel < 1.0, "spinning unit loses part of its angular velocity in contact")
+	_check(s2.ang_vel < 0.0, "touching unit gains opposite-signed angular velocity")
+	_check(absf(s1.ang_vel + s2.ang_vel) < 1.0, "contact spin coupling reduces angular slip")
+	_check(s1.vel.length() < 0.001 and s2.vel.length() < 0.001, "contact spin coupling leaves linear velocities untouched")
+
+	# Division passes heading and angular velocity to the child.
+	var div_world: ProtoWorld = _quiet_world()
+	div_world.rng.seed = 777
+	var mother = div_world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300.0, 300.0), 0.9, ProtoConfig.State.CHARGED, 0.7, PackedFloat32Array(), 1.5)
+	mother.age = 6.0
+	mother.division_cooldown = 0.0
+	div_world.step()
+	_check(div_world.unit_count() == 2 and div_world.births == 1, "rotating charged unit divides")
+	if div_world.unit_count() == 2:
+		var child = div_world.units[1]
+		_check(_near(child.heading, mother.heading, 0.0001), "division child inherits heading")
+		_check(_near(child.ang_vel, mother.ang_vel, 0.0001) and child.ang_vel != 0.0, "division child inherits angular velocity")
+
+	# Fusion blends angular velocity by inertia.
+	var fuse_world: ProtoWorld = _quiet_world()
+	var fa = fuse_world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300.0, 300.0), 0.9, ProtoConfig.State.CHARGED, 0.0, PackedFloat32Array(), 1.0)
+	var fb = fuse_world.spawn_unit(ProtoConfig.Kind.PLATE, Vector2(305.0, 300.0), 0.9, ProtoConfig.State.CHARGED, 0.0, PackedFloat32Array(), 1.5)
+	var expected_fused_spin: float = (fa.inertia * 1.0 + fb.inertia * 1.5) / (fa.inertia + fb.inertia)
+	var dead_f: Array = [false, false]
+	var fused_f: Array = [false, false]
+	fuse_world._apply_fusions([[0, 1]], dead_f, fused_f)
+	_check(fuse_world.fusions == 1 and dead_f[0] == true and fused_f[1] == true, "touching charged units fuse directly")
+	_check(fuse_world.units[1] == fb, "fusion keeps the heavier plate as keeper")
+	_check(_near(fb.ang_vel, expected_fused_spin, 0.0001), "fusion blends angular velocity by inertia")
+	_check(_near(fb.inertia, 0.5 * fb.mass * fb.radius * fb.radius, 0.0001), "keeper inertia matches its kind")
+
+	# seed_random gives non-rods deterministic orientation and spin while
+	# preserving the existing RNG stream for everything else.
+	var seeded: ProtoWorld = ProtoWorld.new()
+	seeded.seed_random(12345, 60)
+	var spin_ok: bool = true
+	var rod_zero_ok: bool = true
+	var non_rod_spinning: int = 0
+	for unit in seeded.units:
+		if unit.kind == ProtoConfig.Kind.ROD:
+			if unit.ang_vel != 0.0:
+				rod_zero_ok = false
+		else:
+			if absf(unit.ang_vel) > ProtoConfig.MAX_ANGULAR_SPEED * ProtoConfig.KIND_SPIN_SCALE[unit.kind] + 0.0001:
+				spin_ok = false
+			if unit.heading < -PI - 0.0001 or unit.heading > PI + 0.0001:
+				spin_ok = false
+			if absf(unit.ang_vel) > 0.0001:
+				non_rod_spinning += 1
+	_check(spin_ok, "seeded non-rod headings and spins stay in bounds")
+	_check(rod_zero_ok, "seeded rods start without free spin")
+	_check(non_rod_spinning > 0, "seed_random gives non-rods an initial spin")
+	var seeded2: ProtoWorld = ProtoWorld.new()
+	seeded2.seed_random(12345, 60)
+	for i in 5:
+		seeded.step()
+		seeded2.step()
+	_check(seeded.snapshot() == seeded2.snapshot(), "seeded rotational worlds stay deterministic")
+	_check(seeded.snapshot()[0].size() == 24 and _near(float(seeded.snapshot()[0][23]), seeded.units[0].ang_vel), "snapshot stores angular velocity as the 24th unit field")
