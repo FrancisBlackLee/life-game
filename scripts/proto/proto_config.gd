@@ -316,3 +316,21 @@ const COLOR_MEMBRANE_FILL: Color = Color(0.35, 0.88, 1.0, 0.07)
 const MEMBRANE_TOOL_TIP: String = "左键拖动铺设细胞膜（半径 100 px，相邻膜格围出封闭区室）；右键拖动擦除膜"
 const MEMBRANE_PERMEABILITY_TOOL_TIP: String = "养分穿过细胞膜扩散的倍率（0 完全封闭，1 与膜内外同样通透）；介质整体流动始终被膜阻挡"
 
+# --- v0.8 Sensing & active steering (taxis) --------------------------------
+## Units sense the local gradient of free + complex nutrient and steer their
+## heading toward it. Strength is a global 0..2 multiplier (0 disables active
+## steering). Steering only changes heading / angular velocity; it never
+## changes linear velocity or energy.
+const TAXIS_STRENGTH_DEFAULT := 1.0
+const TAXIS_STRENGTH_MIN := 0.0
+const TAXIS_STRENGTH_MAX := 2.0
+## Desired angular velocity per radian of heading error (1/s).
+const TAXIS_TURN_GAIN := 4.0
+## Maximum change of angular velocity per second (rad/s²).
+const TAXIS_ANGULAR_ACCEL := 24.0
+## Minimum gradient magnitude that triggers steering.
+const TAXIS_GRADIENT_EPSILON := 0.001
+## Per-kind steering responsiveness (MOTE, ROD, PLATE, SPORE, CRYSTAL).
+const KIND_TAXIS_SCALE := [1.0, 0.8, 0.5, 1.25, 0.35]
+const TAXIS_STRENGTH_TOOL_TIP: String = "单元感知局部养分梯度并主动转向的强度（0 关闭，2 最强）；影响朝向，不改变平移速度"
+

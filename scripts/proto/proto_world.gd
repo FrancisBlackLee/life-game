@@ -74,6 +74,7 @@ var medium_drag: float = ProtoConfig.MEDIUM_DRAG_DEFAULT
 var medium_stiffness: float = ProtoConfig.MEDIUM_STIFFNESS_DEFAULT
 var nutrient_diffusion: float = ProtoConfig.NUTRIENT_DIFFUSION_DEFAULT
 var membrane_permeability: float = ProtoConfig.MEMBRANE_PERMEABILITY_DEFAULT
+var taxis_strength: float = ProtoConfig.TAXIS_STRENGTH_DEFAULT
 
 # Statistics.
 var time: float = 0.0
@@ -479,6 +480,59 @@ func complex_at(pos: Vector2) -> float:
 	return complex_nutrient[cell_index_at(pos)]
 
 
+## Local resource gradient (free + complex nutrient) at [param pos], in world
+## coordinates (+x right, +y down). Uniform fields return zero. A membrane
+## wall blocks sensing across it, and wrap mode uses wrapped neighbours.
+func resource_gradient_at(pos: Vector2) -> Vector2:
+	var center := cell_index_at(pos)
+	var cols: int = ProtoConfig.ENV_COLS
+	var rows: int = ProtoConfig.ENV_ROWS
+	var cx := center % cols
+	var cy := center / cols
+	var has_membrane := membrane_cell_count > 0 and membrane_inside.size() == cols * rows
+	# Fast path: the common interior, non-wrapping, membrane-free case. The
+	# weighted neighbour sum cancels the centre term, so only neighbour
+	# resources are needed.
+	if not wrap and not has_membrane and cx > 0 and cx < cols - 1 and cy > 0 and cy < rows - 1:
+		var c_l := center - 1
+		var c_r := center + 1
+		var c_u := center - cols
+		var c_d := center + cols
+		var c_ul := c_u - 1
+		var c_ur := c_u + 1
+		var c_dl := c_d - 1
+		var c_dr := c_d + 1
+		var r_l: float = nutrient[c_l] + complex_nutrient[c_l]
+		var r_r: float = nutrient[c_r] + complex_nutrient[c_r]
+		var r_u: float = nutrient[c_u] + complex_nutrient[c_u]
+		var r_d: float = nutrient[c_d] + complex_nutrient[c_d]
+		var r_ul: float = nutrient[c_ul] + complex_nutrient[c_ul]
+		var r_ur: float = nutrient[c_ur] + complex_nutrient[c_ur]
+		var r_dl: float = nutrient[c_dl] + complex_nutrient[c_dl]
+		var r_dr: float = nutrient[c_dr] + complex_nutrient[c_dr]
+		return Vector2((r_r - r_l) + 0.5 * (r_ur - r_ul + r_dr - r_dl), (r_d - r_u) + 0.5 * (r_dr - r_ur + r_dl - r_ul))
+	var center_resource := nutrient[center] + complex_nutrient[center]
+	var grad := Vector2.ZERO
+	for oy in range(-1, 2):
+		for ox in range(-1, 2):
+			if ox == 0 and oy == 0:
+				continue
+			var nx := cx + ox
+			var ny := cy + oy
+			if wrap:
+				nx = posmod(nx, cols)
+				ny = posmod(ny, rows)
+			elif nx < 0 or ny < 0 or nx >= cols or ny >= rows:
+				continue
+			var ncell := ny * cols + nx
+			if has_membrane and membrane_inside[ncell] != membrane_inside[center]:
+				continue
+			var diff: float = nutrient[ncell] + complex_nutrient[ncell] - center_resource
+			var weight: float = 1.0 if ox == 0 or oy == 0 else 0.5
+			grad += Vector2(float(ox), float(oy)) * diff * weight
+	return grad
+
+
 func set_nutrient_at(pos: Vector2, value: float) -> void:
 	var cell := cell_index_at(pos)
 	var clamped := clampf(value, 0.0, 1.0)
@@ -679,27 +733,37 @@ func _compute_pressure_accel() -> void:
 	var cell_w := width / float(cols)
 	var cell_h := height / float(rows)
 	if membrane_cell_count <= 0:
+		if not wrap:
+			# Fast path for the common non-wrapping medium: same one-sided edge
+			# and centred interior gradients as the general loop, without
+			# per-neighbour index helper calls.
+			var two_cell_w: float = 2.0 * cell_w
+			var two_cell_h: float = 2.0 * cell_h
+			for row in rows:
+				var row_base: int = row * cols
+				for col in cols:
+					var idx: int = row_base + col
+					var gx: float = 0.0
+					if col == 0:
+						gx = (medium_pressure[idx + 1] - medium_pressure[idx]) / cell_w
+					elif col == cols - 1:
+						gx = (medium_pressure[idx] - medium_pressure[idx - 1]) / cell_w
+					else:
+						gx = (medium_pressure[idx + 1] - medium_pressure[idx - 1]) / two_cell_w
+					var gy: float = 0.0
+					if row == 0:
+						gy = (medium_pressure[idx + cols] - medium_pressure[idx]) / cell_h
+					elif row == rows - 1:
+						gy = (medium_pressure[idx] - medium_pressure[idx - cols]) / cell_h
+					else:
+						gy = (medium_pressure[idx + cols] - medium_pressure[idx - cols]) / two_cell_h
+					_pressure_accel[idx] = -Vector2(gx, gy) / maxf(medium_density[idx], 0.1)
+			return
 		for row in rows:
 			for col in cols:
 				var idx := row * cols + col
-				var gx := 0.0
-				if wrap or col == 0:
-					gx = (medium_pressure[_medium_index(col + 1, row)] - medium_pressure[idx]) / cell_w
-				elif col == cols - 1:
-					gx = (medium_pressure[idx] - medium_pressure[_medium_index(col - 1, row)]) / cell_w
-				else:
-					gx = (medium_pressure[_medium_index(col + 1, row)] - medium_pressure[_medium_index(col - 1, row)]) / (2.0 * cell_w)
-				if wrap:
-					gx = (medium_pressure[_medium_index(col + 1, row)] - medium_pressure[_medium_index(col - 1, row)]) / (2.0 * cell_w)
-				var gy := 0.0
-				if wrap or row == 0:
-					gy = (medium_pressure[_medium_index(col, row + 1)] - medium_pressure[idx]) / cell_h
-				elif row == rows - 1:
-					gy = (medium_pressure[idx] - medium_pressure[_medium_index(col, row - 1)]) / cell_h
-				else:
-					gy = (medium_pressure[_medium_index(col, row + 1)] - medium_pressure[_medium_index(col, row - 1)]) / (2.0 * cell_h)
-				if wrap:
-					gy = (medium_pressure[_medium_index(col, row + 1)] - medium_pressure[_medium_index(col, row - 1)]) / (2.0 * cell_h)
+				var gx := (medium_pressure[_medium_index(col + 1, row)] - medium_pressure[_medium_index(col - 1, row)]) / (2.0 * cell_w)
+				var gy := (medium_pressure[_medium_index(col, row + 1)] - medium_pressure[_medium_index(col, row - 1)]) / (2.0 * cell_h)
 				var rho := maxf(medium_density[idx], 0.1)
 				_pressure_accel[idx] = -Vector2(gx, gy) / rho
 		return
@@ -1128,6 +1192,17 @@ func step() -> void:
 
 	# 3. Integrate motion: LJ + pressure acceleration, medium drag, speed cap.
 	var heading_blend := 1.0 - exp(-ProtoConfig.HEADING_TURN_RATE * dt)
+	var sense_cols: int = ProtoConfig.ENV_COLS
+	var sense_rows: int = ProtoConfig.ENV_ROWS
+	var sense_inv_w: float = float(sense_cols) / width
+	var sense_inv_h: float = float(sense_rows) / height
+	var sense_fast: bool = not wrap and membrane_cell_count == 0
+	var taxis_active: bool = taxis_strength > 0.0
+	var taxis_base: float = taxis_strength
+	var kind_taxis = ProtoConfig.KIND_TAXIS_SCALE
+	var gene_min: float = ProtoConfig.GENE_MIN
+	var gene_max: float = ProtoConfig.GENE_MAX
+	var sense_eps_sq: float = ProtoConfig.TAXIS_GRADIENT_EPSILON * ProtoConfig.TAXIS_GRADIENT_EPSILON
 	for i in n:
 		var unit: Unit = units[i]
 		var a_vec: Vector2 = accel[i]
@@ -1152,8 +1227,54 @@ func step() -> void:
 		_apply_boundary(unit)
 		if membrane_cell_count > 0:
 			_apply_membrane_collision(unit, old_pos, dt)
-		if unit.kind == ProtoConfig.Kind.ROD and unit.vel.length_squared() > ProtoConfig.HEADING_MIN_SPEED * ProtoConfig.HEADING_MIN_SPEED:
-			# The rod keeps its original velocity-facing steering rule.
+		# Active steering (v0.8): sense the local resource gradient and steer
+		# the heading toward it. Steering never alters linear velocity/energy.
+		var steering := false
+		var steering_angle := 0.0
+		var steering_scale: float = 0.0
+		if taxis_active:
+			steering_scale = taxis_base * kind_taxis[unit.kind] * clampf(unit.genes[ProtoConfig.Gene.MOTILITY], gene_min, gene_max)
+		if steering_scale > 0.0:
+			var gxs: float = 0.0
+			var gys: float = 0.0
+			var have_grad := false
+			if sense_fast:
+				var gcx := clampi(int(floor(unit.pos.x * sense_inv_w)), 0, sense_cols - 1)
+				var gcy := clampi(int(floor(unit.pos.y * sense_inv_h)), 0, sense_rows - 1)
+				if gcx > 0 and gcx < sense_cols - 1 and gcy > 0 and gcy < sense_rows - 1:
+					# Same weighted 3x3 stencil as resource_gradient_at(), inlined
+					# for the common interior, non-wrapping, membrane-free case.
+					var sc: int = gcy * sense_cols + gcx
+					var c_l := sc - 1
+					var c_r := sc + 1
+					var c_u := sc - sense_cols
+					var c_d := sc + sense_cols
+					var c_ul := c_u - 1
+					var c_ur := c_u + 1
+					var c_dl := c_d - 1
+					var c_dr := c_d + 1
+					var r_l: float = nutrient[c_l] + complex_nutrient[c_l]
+					var r_r: float = nutrient[c_r] + complex_nutrient[c_r]
+					var r_u: float = nutrient[c_u] + complex_nutrient[c_u]
+					var r_d: float = nutrient[c_d] + complex_nutrient[c_d]
+					var r_ul: float = nutrient[c_ul] + complex_nutrient[c_ul]
+					var r_ur: float = nutrient[c_ur] + complex_nutrient[c_ur]
+					var r_dl: float = nutrient[c_dl] + complex_nutrient[c_dl]
+					var r_dr: float = nutrient[c_dr] + complex_nutrient[c_dr]
+					gxs = (r_r - r_l) + 0.5 * (r_ur - r_ul + r_dr - r_dl)
+					gys = (r_d - r_u) + 0.5 * (r_dr - r_ur + r_dl - r_ul)
+					have_grad = true
+			if not have_grad:
+				var grad := resource_gradient_at(unit.pos)
+				gxs = grad.x
+				gys = grad.y
+			if gxs * gxs + gys * gys >= sense_eps_sq:
+				steering = true
+				steering_angle = atan2(gys, gxs)
+		var rod_follows_velocity: bool = unit.kind == ProtoConfig.Kind.ROD and unit.vel.length_squared() > ProtoConfig.HEADING_MIN_SPEED * ProtoConfig.HEADING_MIN_SPEED and not steering
+		if rod_follows_velocity:
+			# The rod keeps its original velocity-facing steering rule when it
+			# is not actively steering toward a sensed gradient.
 			unit.heading = lerp_angle(unit.heading, unit.vel.angle(), heading_blend)
 			unit.ang_vel = 0.0
 		else:
@@ -1161,6 +1282,10 @@ func step() -> void:
 			unit.ang_vel *= spin_drag
 			var spin_limit: float = ProtoConfig.MAX_ANGULAR_SPEED * ProtoConfig.KIND_SPIN_SCALE[unit.kind]
 			unit.ang_vel = clampf(unit.ang_vel, -spin_limit, spin_limit)
+			if steering:
+				var angle_err := wrapf(steering_angle - unit.heading, -PI, PI)
+				var desired_spin := clampf(angle_err * ProtoConfig.TAXIS_TURN_GAIN * steering_scale, -spin_limit, spin_limit)
+				unit.ang_vel = move_toward(unit.ang_vel, desired_spin, ProtoConfig.TAXIS_ANGULAR_ACCEL * steering_scale * dt)
 			unit.heading = wrapf(unit.heading + unit.ang_vel * dt, -PI, PI)
 
 	# Recompute fields at the new positions: free volume limits nutrient uptake.
@@ -1920,5 +2045,6 @@ func snapshot() -> Array:
 		complex_nutrient.duplicate(), free_parts.duplicate(), complex_parts.duplicate(),
 		uptake_total, digest_total, excrete_total, aggregate_count, aggregated_units,
 		membrane_inside.duplicate(), membrane_permeability, compartment_count, enclosed_units, membrane_cell_count,
+		taxis_strength,
 	])
 	return out

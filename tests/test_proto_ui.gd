@@ -84,6 +84,8 @@ func _run() -> void:
 	await _test_v06_molecules_ui(main)
 	await _test_v07_membranes_ui(main)
 	await _test_v07_layout(main)
+	await _test_v08_taxis_ui(main)
+	await _test_v08_layout(main)
 
 	main.queue_free()
 	await process_frame
@@ -113,6 +115,8 @@ func _test_initial_state(main) -> void:
 	_check(main._membrane_label.text == "区室  0 · 膜内 0", "membrane stat label starts empty")
 	_check(_near(main._membrane_permeability_slider.value, 0.25) and main._membrane_permeability_value.text == "0.25", "membrane permeability slider default")
 	_check(_near(main._world.membrane_permeability, ProtoConfig.MEMBRANE_PERMEABILITY_DEFAULT), "world membrane permeability default")
+	_check(_near(main._taxis_strength_slider.value, ProtoConfig.TAXIS_STRENGTH_DEFAULT) and main._taxis_strength_value.text == "%.2f" % ProtoConfig.TAXIS_STRENGTH_DEFAULT, "taxis strength slider default")
+	_check(_near(main._world.taxis_strength, ProtoConfig.TAXIS_STRENGTH_DEFAULT), "world taxis strength default")
 	_check(main._show_nutrient_button.button_pressed == true and main._view.show_nutrient == true, "nutrient overlay is shown by default")
 	_check(_near(main._world.nutrient_regrow_rate, 0.04) and _near(main._world.nutrient_use_scale, 1.0), "world nutrient parameter defaults")
 	_check(_near(main._nutrient_regrow_slider.value, 0.04) and main._nutrient_regrow_value.text == "0.04/s", "nutrient regrow slider default")
@@ -1325,6 +1329,81 @@ func _test_v07_layout(main) -> void:
 		_check(panel_rect.end.x <= main.size.x + 0.5 and panel_rect.end.y <= main.size.y + 0.5, "params panel stays inside the window at %dx%d" % [win_size.x, win_size.y])
 		_check(view.size.x >= 480.0 - 0.5 and view.size.y >= 260.0 - 0.5, "board keeps usable size with membrane controls at %dx%d" % [win_size.x, win_size.y])
 		_check(_inside(view.world_rect(), Rect2(Vector2.ZERO, view.size)), "world rect fits with membrane controls at %dx%d" % [win_size.x, win_size.y])
+	main._params_button.button_pressed = false
+	main._evolution_button.button_pressed = false
+	root.size = Vector2i(1280, 800)
+	for i in 4:
+		await process_frame
+
+
+func _test_v08_taxis_ui(main) -> void:
+	var world = main._world
+	main._clear()
+	_quiet_eco(main)
+	main._select_tool(ProtoConfig.Tool.SEED)
+	main._select_kind(ProtoConfig.Kind.MOTE)
+
+	# Taxis strength slider range, step and tooltip.
+	_check(_near(main._taxis_strength_slider.min_value, ProtoConfig.TAXIS_STRENGTH_MIN) and _near(main._taxis_strength_slider.max_value, ProtoConfig.TAXIS_STRENGTH_MAX), "taxis strength slider range matches config")
+	_check(_near(main._taxis_strength_slider.step, 0.01), "taxis strength slider step is 0.01")
+	_check(main._taxis_strength_slider.tooltip_text == ProtoConfig.TAXIS_STRENGTH_TOOL_TIP and main._taxis_strength_slider.tooltip_text.contains("梯度"), "taxis strength slider tooltip explains sensing")
+
+	# Slider values write through to the world and label.
+	main._taxis_strength_slider.value = 0.0
+	_check(_near(world.taxis_strength, 0.0) and main._taxis_strength_value.text == "0.00", "taxis strength 0 disables sensing in the world")
+	main._taxis_strength_slider.value = ProtoConfig.TAXIS_STRENGTH_MAX
+	_check(_near(world.taxis_strength, ProtoConfig.TAXIS_STRENGTH_MAX) and main._taxis_strength_value.text == "%.2f" % ProtoConfig.TAXIS_STRENGTH_MAX, "maximum taxis strength updates the world and label")
+	main._taxis_strength_slider.value = 0.75
+	_check(_near(world.taxis_strength, 0.75) and main._taxis_strength_value.text == "0.75", "fractional taxis strength updates the world and label")
+	main._taxis_strength_slider.value = ProtoConfig.TAXIS_STRENGTH_DEFAULT
+
+	# A unit seeded with taxis off keeps its heading because no steering acts.
+	main._taxis_strength_slider.value = 0.0
+	_click_cell(main, 10, 10)
+	_check(world.unit_count() == 1, "precondition: a unit is seeded for the steering UI check")
+	var seeded = world.units[0]
+	seeded.heading = -PI / 2.0
+	seeded.ang_vel = 0.0
+	world.step()
+	_check(seeded.ang_vel == 0.0 and _near(seeded.heading, -PI / 2.0), "taxis strength 0 through the slider leaves seeded units unsteered")
+
+	# Clear and random keep the current taxis setting.
+	main._taxis_strength_slider.value = 1.5
+	main._clear()
+	_check(_near(world.taxis_strength, 1.5) and main._taxis_strength_value.text == "1.50", "clear keeps the taxis strength setting")
+	_click_random(main)
+	_check(_near(world.taxis_strength, 1.5) and _near(main._taxis_strength_slider.value, 1.5), "random seeding keeps the taxis strength setting")
+
+	main._taxis_strength_slider.value = ProtoConfig.TAXIS_STRENGTH_DEFAULT
+	main._select_tool(ProtoConfig.Tool.SEED)
+	main._select_kind(ProtoConfig.Kind.MOTE)
+	main._clear()
+	await process_frame
+
+
+func _test_v08_layout(main) -> void:
+	var view = main._view
+	root.size = Vector2i(1280, 800)
+	for i in 4:
+		await process_frame
+	main._params_button.button_pressed = true
+	main._evolution_button.button_pressed = true
+	for i in 4:
+		await process_frame
+	for win_size in [Vector2i(1080, 700), Vector2i(1280, 800)]:
+		root.size = win_size
+		for i in 4:
+			await process_frame
+		var toolbar_rect: Rect2 = main._toolbar_panel.get_global_rect()
+		_check(_all_controls_fit(main._toolbar_panel, toolbar_rect, "toolbar-v08@%dx%d" % [win_size.x, win_size.y]) == 0, "toolbar with taxis controls fits at %dx%d" % [win_size.x, win_size.y])
+		var panel_rect: Rect2 = main._params_panel.get_global_rect()
+		_check(_all_controls_fit(main._params_panel, panel_rect, "params-v08@%dx%d" % [win_size.x, win_size.y]) == 0, "params panel with taxis slider fits at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(main._taxis_strength_slider.get_global_rect(), panel_rect), "taxis strength slider stays inside the params panel at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(main._membrane_permeability_slider.get_global_rect(), panel_rect), "permeability slider stays inside the params panel at %dx%d" % [win_size.x, win_size.y])
+		_check(panel_rect.position.x >= view.get_global_rect().end.x - 0.5, "params panel still docks right of the view with taxis controls at %dx%d" % [win_size.x, win_size.y])
+		_check(panel_rect.end.x <= main.size.x + 0.5 and panel_rect.end.y <= main.size.y + 0.5, "params panel stays inside the window with taxis controls at %dx%d" % [win_size.x, win_size.y])
+		_check(view.size.x >= 480.0 - 0.5 and view.size.y >= 260.0 - 0.5, "board keeps usable size with taxis controls at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(view.world_rect(), Rect2(Vector2.ZERO, view.size)), "world rect fits with taxis controls at %dx%d" % [win_size.x, win_size.y])
 	main._params_button.button_pressed = false
 	main._evolution_button.button_pressed = false
 	root.size = Vector2i(1280, 800)

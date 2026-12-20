@@ -67,6 +67,8 @@ var _nutrient_diffusion_slider: HSlider
 var _nutrient_diffusion_value: Label
 var _membrane_permeability_slider: HSlider
 var _membrane_permeability_value: Label
+var _taxis_strength_slider: HSlider
+var _taxis_strength_value: Label
 
 # Evolution statistics panel (collapsed by default).
 var _evolution_panel: PanelContainer
@@ -407,6 +409,12 @@ func _build_params_panel() -> PanelContainer:
 	_membrane_permeability_value = membrane_col[1]
 	_membrane_permeability_slider.tooltip_text = ProtoConfig.MEMBRANE_PERMEABILITY_TOOL_TIP
 	_membrane_permeability_slider.value_changed.connect(_on_membrane_permeability_changed)
+
+	var taxis_col := _make_param_column(grid, "趋性强度", ProtoConfig.TAXIS_STRENGTH_MIN, ProtoConfig.TAXIS_STRENGTH_MAX, 0.01, ProtoConfig.TAXIS_STRENGTH_DEFAULT, "%.2f")
+	_taxis_strength_slider = taxis_col[0]
+	_taxis_strength_value = taxis_col[1]
+	_taxis_strength_slider.tooltip_text = ProtoConfig.TAXIS_STRENGTH_TOOL_TIP
+	_taxis_strength_slider.value_changed.connect(_on_taxis_strength_changed)
 
 	return panel
 
@@ -920,6 +928,11 @@ func _on_membrane_permeability_changed(value: float) -> void:
 	_world.membrane_permeability = clampf(value, ProtoConfig.MEMBRANE_PERMEABILITY_MIN, ProtoConfig.MEMBRANE_PERMEABILITY_MAX)
 	_membrane_permeability_value.text = "%.2f" % value
 	_view.refresh()
+
+
+func _on_taxis_strength_changed(value: float) -> void:
+	_world.taxis_strength = clampf(value, ProtoConfig.TAXIS_STRENGTH_MIN, ProtoConfig.TAXIS_STRENGTH_MAX)
+	_taxis_strength_value.text = "%.2f" % value
 
 
 func _on_goal_mode_selected(index: int) -> void:

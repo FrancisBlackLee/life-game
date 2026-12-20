@@ -82,6 +82,7 @@ func _run() -> void:
 	_test_v07_membrane_medium_flow_and_collision()
 	_test_v07_membrane_stats_and_snapshot()
 	_test_v071_rotation()
+	_test_v08_sensing_and_steering()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -1303,11 +1304,12 @@ func _test_snapshot_environment() -> void:
 	var snap: Array = w.snapshot()
 	_check(snap.size() == 21, "snapshot has one entry per unit plus environment metadata")
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 29, "snapshot metadata has twenty-nine fields")
+	_check(meta.size() == 30, "snapshot metadata has thirty fields")
 	_check(meta[0] == w.goal_mode, "snapshot stores goal_mode")
 	_check(meta[1] == w.quadrant_active, "snapshot stores quadrant_active")
 	_check(meta[2].size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "snapshot stores the full nutrient field")
 	_check(meta[3] == w.nutrient_regrow_rate and meta[4] == w.nutrient_use_scale, "snapshot stores environment parameters")
+	_check(_near(float(meta[29]), w.taxis_strength), "snapshot metadata stores taxis strength")
 	var other: ProtoWorld = ProtoWorld.new()
 	other.medium_stiffness = 0.0
 	other.nutrient_diffusion = 0.0
@@ -2128,7 +2130,7 @@ func _test_v05_medium_snapshot_and_reset() -> void:
 		w.step()
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 29, "snapshot metadata has twenty-nine fields")
+	_check(meta.size() == 30, "snapshot metadata has thirty fields")
 	_check(meta[11] == w.medium_mass, "snapshot stores a copy of medium mass")
 	_check(meta[12] == Array(w.medium_velocity), "snapshot stores medium velocity")
 	_check(_near(meta[13], w.medium_drag) and _near(meta[14], w.medium_stiffness) and _near(meta[15], w.nutrient_diffusion), "snapshot stores medium parameters")
@@ -2187,7 +2189,7 @@ func _test_v05_medium_extreme_parameters() -> void:
 			units_ok = false
 	_check(units_ok, "extreme parameters keep units finite and in bounds")
 	var snap: Array = w.snapshot()
-	_check(snap[snap.size() - 1].size() == 29, "extreme world snapshot keeps twenty-nine metadata fields")
+	_check(snap[snap.size() - 1].size() == 30, "extreme world snapshot keeps thirty metadata fields")
 
 
 func _test_v04_exchange_matrix() -> void:
@@ -2539,7 +2541,7 @@ func _test_v06_snapshot_and_reset() -> void:
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
 	_check(entry.size() == 24, "unit snapshot entry has twenty-four fields")
-	_check(meta.size() == 29, "snapshot metadata has twenty-nine fields")
+	_check(meta.size() == 30, "snapshot metadata has thirty fields")
 	_check(typeof(entry[20]) == TYPE_ARRAY and entry[20].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[20][0]), 0.12), "snapshot stores a copy of gut channels")
 	_check(typeof(entry[21]) == TYPE_ARRAY and entry[21].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[21][2]), 0.07), "snapshot stores a copy of waste channels")
 	_check(int(entry[22]) == u.aggregate_size, "snapshot stores aggregate size")
@@ -2779,8 +2781,9 @@ func _test_v07_membrane_stats_and_snapshot() -> void:
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
 	_check(snap[0].size() == 24, "membrane snapshot keeps unit entries at twenty-four fields")
-	_check(meta.size() == 29, "membrane snapshot metadata has twenty-nine fields")
+	_check(meta.size() == 30, "membrane snapshot metadata has thirty fields")
 	_check(meta[24] == w.membrane_inside and _near(float(meta[25]), w.membrane_permeability) and int(meta[26]) == 1 and int(meta[27]) == 1 and int(meta[28]) == 2, "snapshot metadata includes membrane mask, permeability, compartments, enclosed units and cell count")
+	_check(_near(float(meta[29]), w.taxis_strength), "snapshot metadata includes taxis strength")
 
 	var w2: ProtoWorld = _quiet_world()
 	_set_membrane_cell(w2, 4, 4, 1)
@@ -2976,3 +2979,153 @@ func _test_v071_rotation() -> void:
 		seeded2.step()
 	_check(seeded.snapshot() == seeded2.snapshot(), "seeded rotational worlds stay deterministic")
 	_check(seeded.snapshot()[0].size() == 24 and _near(float(seeded.snapshot()[0][23]), seeded.units[0].ang_vel), "snapshot stores angular velocity as the 24th unit field")
+
+
+## Quiet world with a uniform low resource field and a +x gradient at cell
+## (10, 10): centre 0.5, east neighbour 1.0, all other cells 0.2.
+func _taxis_world() -> ProtoWorld:
+	var w: ProtoWorld = _quiet_world()
+	var cell_w: float = w.width / float(ProtoConfig.ENV_COLS)
+	var cell_h: float = w.height / float(ProtoConfig.ENV_ROWS)
+	for c in ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS:
+		var pos := Vector2(
+			(float(c % ProtoConfig.ENV_COLS) + 0.5) * cell_w,
+			(float(c / ProtoConfig.ENV_COLS) + 0.5) * cell_h,
+		)
+		w.set_nutrient_at(pos, 0.2)
+	w.set_nutrient_at(Vector2(10.5 * cell_w, 10.5 * cell_h), 0.5)
+	w.set_nutrient_at(Vector2(11.5 * cell_w, 10.5 * cell_h), 1.0)
+	return w
+
+
+func _test_v08_sensing_and_steering() -> void:
+	var cell_w: float = ProtoConfig.WORLD_WIDTH / float(ProtoConfig.ENV_COLS)
+	var cell_h: float = ProtoConfig.WORLD_HEIGHT / float(ProtoConfig.ENV_ROWS)
+	var center := Vector2(10.5 * cell_w, 10.5 * cell_h)
+
+	# Uniform resource fields have no gradient.
+	var uniform: ProtoWorld = _quiet_world()
+	var flat_grad: Vector2 = uniform.resource_gradient_at(center)
+	_check(flat_grad.length() < 0.0001, "uniform nutrient fields have zero resource gradient")
+
+	# Gradient points toward higher free nutrient (+x in the fixture).
+	var gw: ProtoWorld = _taxis_world()
+	var grad: Vector2 = gw.resource_gradient_at(center)
+	_check(grad.x > 0.4 and absf(grad.y) < 0.0001, "resource gradient points toward the richer neighbouring cell")
+	_check(_near(grad.angle(), 0.0, 0.0001), "gradient angle points along +x")
+
+	# Complex nutrient contributes to the sensed resource field.
+	var cw: ProtoWorld = _taxis_world()
+	cw.set_nutrient_at(Vector2(11.5 * cell_w, 10.5 * cell_h), 0.2)
+	cw.set_complex_at(Vector2(11.5 * cell_w, 10.5 * cell_h), 0.8, ProtoConfig.Kind.ROD)
+	var cgrad: Vector2 = cw.resource_gradient_at(center)
+	_check(cgrad.x > 0.2, "complex nutrient contributes to the sensed resource gradient")
+
+	# Membrane walls block sensing across the boundary.
+	var mw: ProtoWorld = _taxis_world()
+	_set_membrane_cell(mw, 10, 10, 1)
+	mw._refresh_membranes()
+	_check(mw.resource_gradient_at(center).length() < 0.0001, "membrane walls block sensing across the boundary")
+
+	# Wrapped neighbours participate when wrap is enabled.
+	var ww: ProtoWorld = _quiet_world()
+	ww.set_wrap(true)
+	for c in ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS:
+		var pos := Vector2(
+			(float(c % ProtoConfig.ENV_COLS) + 0.5) * cell_w,
+			(float(c / ProtoConfig.ENV_COLS) + 0.5) * cell_h,
+		)
+		ww.set_nutrient_at(pos, 0.0)
+	ww.set_nutrient_at(Vector2(31.5 * cell_w, 10.5 * cell_h), 1.0)
+	var wgrad: Vector2 = ww.resource_gradient_at(Vector2(0.5 * cell_w, 10.5 * cell_h))
+	_check(wgrad.x < -0.5, "wrap mode senses a high-resource wrapped neighbour across the edge")
+
+	# taxis_strength = 0 disables active steering completely.
+	var off: ProtoWorld = _taxis_world()
+	off.taxis_strength = 0.0
+	var still = off.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.2, ProtoConfig.State.REST, -PI / 2.0, PackedFloat32Array(), 0.0)
+	off.step()
+	_check(still.ang_vel == 0.0 and _near(still.heading, -PI / 2.0), "taxis strength 0 disables active steering")
+
+	# A unit facing away from the gradient steers toward it (+x = angle 0).
+	var on: ProtoWorld = _taxis_world()
+	var turner = on.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.2, ProtoConfig.State.REST, -PI / 2.0, PackedFloat32Array(), 0.0)
+	on.step()
+	_check(turner.ang_vel > 0.0, "active steering accelerates angular velocity toward the gradient")
+	_check(turner.heading > -PI / 2.0 and turner.heading < 0.0, "active steering turns heading toward the target angle")
+	_check(absf(wrapf(turner.heading, -PI, PI)) < PI / 2.0, "steering reduces the heading error")
+
+	# Repeated steps converge on the gradient direction.
+	var converge: ProtoWorld = _taxis_world()
+	var learner = converge.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.2, ProtoConfig.State.REST, -PI / 2.0, PackedFloat32Array(), 0.0)
+	for i in 120:
+		converge.step()
+	_check(absf(wrapf(learner.heading, -PI, PI)) < 0.05, "active steering converges on the gradient direction")
+	_check(absf(learner.ang_vel) < 0.1, "active steering settles near zero angular velocity at the target")
+
+	# Motility gene, kind scale and global taxis_strength all scale steering.
+	var low_mot: ProtoWorld = _taxis_world()
+	var high_mot: ProtoWorld = _taxis_world()
+	var low_u = low_mot.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.2, ProtoConfig.State.REST, -PI / 2.0, PackedFloat32Array([1.0, 0.5, 1.0, 1.0]), 0.0)
+	var high_u = high_mot.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.2, ProtoConfig.State.REST, -PI / 2.0, PackedFloat32Array([1.0, 1.5, 1.0, 1.0]), 0.0)
+	low_mot.step()
+	high_mot.step()
+	_check(high_u.ang_vel > low_u.ang_vel and low_u.ang_vel > 0.0, "motility gene scales active steering")
+
+	var mote_world: ProtoWorld = _taxis_world()
+	var crystal_world: ProtoWorld = _taxis_world()
+	var kind_mote = mote_world.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.2, ProtoConfig.State.REST, -PI / 2.0, PackedFloat32Array(), 0.0)
+	var kind_crystal = crystal_world.spawn_unit(ProtoConfig.Kind.CRYSTAL, center, 0.2, ProtoConfig.State.REST, -PI / 2.0, PackedFloat32Array(), 0.0)
+	mote_world.step()
+	crystal_world.step()
+	_check(kind_mote.ang_vel > kind_crystal.ang_vel and kind_crystal.ang_vel > 0.0, "per-kind scale makes steering differ between kinds")
+
+	var weak_world: ProtoWorld = _taxis_world()
+	var strong_world: ProtoWorld = _taxis_world()
+	weak_world.taxis_strength = 0.5
+	strong_world.taxis_strength = 1.5
+	var weak_u = weak_world.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.2, ProtoConfig.State.REST, -PI / 2.0, PackedFloat32Array(), 0.0)
+	var strong_u = strong_world.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.2, ProtoConfig.State.REST, -PI / 2.0, PackedFloat32Array(), 0.0)
+	weak_world.step()
+	strong_world.step()
+	_check(strong_u.ang_vel > weak_u.ang_vel and weak_u.ang_vel > 0.0, "higher taxis_strength steers faster")
+
+	# A moving rod follows velocity when no gradient is sensed, but active
+	# steering takes precedence when a gradient is present.
+	var rod_world: ProtoWorld = _taxis_world()
+	var rod = rod_world.spawn_unit(ProtoConfig.Kind.ROD, center, 0.2, ProtoConfig.State.REST, -PI / 2.0, PackedFloat32Array(), 0.0)
+	rod.vel = Vector2(-80.0, 0.0)
+	rod_world.step()
+	_check(rod.ang_vel > 0.0 and rod.heading > -PI / 2.0, "moving rod steers toward the gradient instead of only following velocity")
+
+	var rod_off: ProtoWorld = _taxis_world()
+	rod_off.taxis_strength = 0.0
+	var rod2 = rod_off.spawn_unit(ProtoConfig.Kind.ROD, center, 0.2, ProtoConfig.State.REST, -PI / 2.0, PackedFloat32Array(), 0.0)
+	rod2.vel = Vector2(-80.0, 0.0)
+	rod_off.step()
+	_check(rod2.ang_vel == 0.0 and rod2.heading < -PI / 2.0, "taxis-off rod keeps velocity-facing steering")
+
+	# Snapshot records taxis_strength and gradient worlds stay deterministic.
+	var snap_world: ProtoWorld = _taxis_world()
+	snap_world.taxis_strength = 1.75
+	var snap_meta: Array = snap_world.snapshot()
+	_check(snap_meta[snap_meta.size() - 1].size() == 30, "taxis snapshot metadata has thirty fields")
+	_check(_near(float(snap_meta[snap_meta.size() - 1][29]), 1.75), "snapshot stores taxis_strength")
+	var d1: ProtoWorld = _taxis_world()
+	var d2: ProtoWorld = _taxis_world()
+	d1.taxis_strength = 1.3
+	d2.taxis_strength = 1.3
+	d1.spawn_unit(ProtoConfig.Kind.SPORE, center, 0.2, ProtoConfig.State.REST, -PI / 2.0, PackedFloat32Array(), 0.5)
+	d2.spawn_unit(ProtoConfig.Kind.SPORE, center, 0.2, ProtoConfig.State.REST, -PI / 2.0, PackedFloat32Array(), 0.5)
+	for i in 10:
+		d1.step()
+		d2.step()
+	_check(d1.snapshot() == d2.snapshot(), "taxis worlds stay deterministic across steps")
+
+	# Tunable taxis strength survives clear and seed_random.
+	var keep: ProtoWorld = _taxis_world()
+	keep.taxis_strength = 1.4
+	keep.clear()
+	_check(_near(keep.taxis_strength, 1.4), "clear keeps taxis_strength")
+	keep.seed_random(3, 12)
+	_check(_near(keep.taxis_strength, 1.4), "seed_random keeps taxis_strength")
