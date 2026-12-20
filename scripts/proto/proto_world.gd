@@ -67,6 +67,9 @@ var rng := RandomNumberGenerator.new()
 var brownian_rng := RandomNumberGenerator.new()
 ## False disables thermal velocity noise (deterministic physics tests).
 var brownian_enabled: bool = true
+## v0.10: chemical signal field. False disables emission, transport and all
+## signal steering/quorum responses (deterministic legacy tests).
+var signal_enabled: bool = true
 var units: Array = []
 
 # Tunable rules (driven by the UI sliders; defaults come from the config).
@@ -82,6 +85,9 @@ var medium_stiffness: float = ProtoConfig.MEDIUM_STIFFNESS_DEFAULT
 var nutrient_diffusion: float = ProtoConfig.NUTRIENT_DIFFUSION_DEFAULT
 var membrane_permeability: float = ProtoConfig.MEMBRANE_PERMEABILITY_DEFAULT
 var taxis_strength: float = ProtoConfig.TAXIS_STRENGTH_DEFAULT
+var signal_diffusion: float = ProtoConfig.SIGNAL_DIFFUSION_DEFAULT
+var signal_decay: float = ProtoConfig.SIGNAL_DECAY_DEFAULT
+var signal_sensitivity: float = ProtoConfig.SIGNAL_SENSITIVITY_DEFAULT
 
 # Statistics.
 var time: float = 0.0
@@ -107,6 +113,7 @@ var aggregated_units: int = 0
 var compartment_count: int = 0
 var enclosed_units: int = 0
 var membrane_cell_count: int = 0
+var quorum_units: int = 0
 
 # Environment: nutrient field on a coarse grid (values in [0, 1]).
 ## nutrient = dissolved free monomers (total). complex_nutrient = larger
@@ -132,6 +139,9 @@ var _solid_dirty := true
 # impermeable walls; adjacent inside cells form one compartment.
 var membrane_inside := PackedByteArray()
 
+# v0.10 chemical signal field on the same 32x20 grid as nutrient/medium.
+var signal_field := PackedFloat32Array()
+
 # Goals: Petri dish challenge or Oasis challenge.
 var goal_mode: int = ProtoConfig.GoalMode.PETRI_DISH
 var goal_state: int = ProtoConfig.Goal.IN_PROGRESS
@@ -143,12 +153,14 @@ var quadrant_active: Array = [0, 0, 0, 0]
 var _next_id: int = 1
 
 
-func _init(enabled_brownian: bool = true) -> void:
+func _init(enabled_brownian: bool = true, enabled_signal: bool = true) -> void:
 	brownian_enabled = enabled_brownian
+	signal_enabled = enabled_signal
 	brownian_rng.seed = ProtoConfig.BROWNIAN_DEFAULT_SEED
 	reset_nutrient()
 	reset_medium()
 	reset_membranes()
+	reset_signal()
 
 
 # --- Units and seeding -----------------------------------------------------
@@ -226,6 +238,7 @@ func seed_random(seed_value: int, count: int = ProtoConfig.SEED_UNIT_COUNT) -> v
 	_fill_complex_uniform(ProtoConfig.COMPLEX_INITIAL_RANDOM)
 	reset_medium()
 	reset_membranes()
+	reset_signal()
 	reset_evolution_stats()
 	count = clampi(count, 0, ProtoConfig.MAX_UNITS)
 	for _i in count:
@@ -282,6 +295,7 @@ func clear() -> void:
 	reset_nutrient()
 	reset_medium()
 	reset_membranes()
+	reset_signal()
 	reset_evolution_stats()
 	_recount()
 
@@ -311,6 +325,7 @@ func reset_evolution_stats() -> void:
 	excrete_total = 0.0
 	aggregate_count = 0
 	aggregated_units = 0
+	quorum_units = 0
 
 
 ## Switches the active goal mode. Resets goal state and timers but keeps
@@ -428,6 +443,87 @@ func _refresh_membranes() -> void:
 				if membrane_inside[ni] != 0 and visited[ni] == 0:
 					visited[ni] = 1
 					stack.append(ni)
+
+
+# --- Chemical signal field (v0.10) -----------------------------------------
+
+## Clears the signal field and quorum statistics.
+func reset_signal() -> void:
+	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	signal_field.resize(total)
+	signal_field.fill(0.0)
+	quorum_units = 0
+
+
+## Signal concentration in the grid cell containing [param pos].
+func signal_at(pos: Vector2) -> float:
+	if signal_field.is_empty():
+		return 0.0
+	return signal_field[cell_index_at(pos)]
+
+
+func total_signal() -> float:
+	var total := 0.0
+	for value in signal_field:
+		total += value
+	return total
+
+
+func average_signal() -> float:
+	if signal_field.is_empty():
+		return 0.0
+	return total_signal() / float(signal_field.size())
+
+
+## Local signal gradient at [param pos] (+x right, +y down). Uniform fields
+## return zero; membrane walls block sensing; wrap mode uses wrapped
+## neighbours. Mirrors resource_gradient_at() with the same weighted 3x3
+## stencil.
+func signal_gradient_at(pos: Vector2) -> Vector2:
+	var center := cell_index_at(pos)
+	var cols: int = ProtoConfig.ENV_COLS
+	var rows: int = ProtoConfig.ENV_ROWS
+	var cx := center % cols
+	var cy := center / cols
+	var has_membrane := membrane_cell_count > 0 and membrane_inside.size() == cols * rows
+	if not wrap and not has_membrane and cx > 0 and cx < cols - 1 and cy > 0 and cy < rows - 1:
+		var c_l := center - 1
+		var c_r := center + 1
+		var c_u := center - cols
+		var c_d := center + cols
+		var c_ul := c_u - 1
+		var c_ur := c_u + 1
+		var c_dl := c_d - 1
+		var c_dr := c_d + 1
+		var s_l: float = signal_field[c_l]
+		var s_r: float = signal_field[c_r]
+		var s_u: float = signal_field[c_u]
+		var s_d: float = signal_field[c_d]
+		var s_ul: float = signal_field[c_ul]
+		var s_ur: float = signal_field[c_ur]
+		var s_dl: float = signal_field[c_dl]
+		var s_dr: float = signal_field[c_dr]
+		return Vector2((s_r - s_l) + 0.5 * (s_ur - s_ul + s_dr - s_dl), (s_d - s_u) + 0.5 * (s_dr - s_ur + s_dl - s_ul))
+	var center_signal := signal_field[center]
+	var grad := Vector2.ZERO
+	for oy in range(-1, 2):
+		for ox in range(-1, 2):
+			if ox == 0 and oy == 0:
+				continue
+			var nx := cx + ox
+			var ny := cy + oy
+			if wrap:
+				nx = posmod(nx, cols)
+				ny = posmod(ny, rows)
+			elif nx < 0 or ny < 0 or nx >= cols or ny >= rows:
+				continue
+			var ncell := ny * cols + nx
+			if has_membrane and membrane_inside[ncell] != membrane_inside[center]:
+				continue
+			var diff: float = signal_field[ncell] - center_signal
+			var weight: float = 1.0 if ox == 0 or oy == 0 else 0.5
+			grad += Vector2(float(ox), float(oy)) * diff * weight
+	return grad
 
 
 # --- Nutrient field --------------------------------------------------------
@@ -1117,6 +1213,185 @@ func _evolve_nutrients(dt: float) -> void:
 		complex_parts = out_complex
 
 
+## Adds this step's chemical emission from every living unit into its cell.
+func _emit_signal(dt: float) -> void:
+	if not signal_enabled:
+		return
+	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	if signal_field.size() != total:
+		reset_signal()
+	var scale := ProtoConfig.SIGNAL_EMISSION_RATE * dt
+	for unit in units:
+		var idx := cell_index_at(unit.pos)
+		var amount: float = scale * float(ProtoConfig.SIGNAL_STATE_EMISSION[unit.state]) * float(ProtoConfig.KIND_SIGNAL_EMISSION[unit.kind])
+		signal_field[idx] = minf(ProtoConfig.SIGNAL_MAX, signal_field[idx] + amount)
+
+
+## Advances the signal field: upwind advection by medium flow (blocked by
+## membrane walls), diffusion scaled by membrane permeability, and exponential
+## decay. Deterministic and independent of the colony RNG.
+func _evolve_signal(dt: float) -> void:
+	if not signal_enabled or signal_field.is_empty():
+		return
+	var cols := ProtoConfig.ENV_COLS
+	var rows := ProtoConfig.ENV_ROWS
+	var total := cols * rows
+	if signal_field.size() != total:
+		reset_signal()
+	var out := PackedFloat32Array()
+	out.resize(total)
+	var has_flow := _has_medium_flow()
+	var max_signal: float = ProtoConfig.SIGNAL_MAX
+	var coupled_done := false
+	if has_flow:
+		var fw := dt * float(cols) / width
+		var fh := dt * float(rows) / height
+		var mem := membrane_cell_count > 0 and membrane_inside.size() == total
+		var coupled := signal_diffusion > 0.0
+		var coeff := minf(1.0, signal_diffusion * dt) if coupled else 0.0
+		var spread := coeff * 0.25
+		var coupled_decay := exp(-signal_decay * dt) if signal_decay > 0.0 else 1.0
+		var perm := membrane_permeability
+		if coupled and not mem and not wrap:
+			for row in rows:
+				var base := row * cols
+				for col in cols:
+					var idx := base + col
+					var vx := medium_velocity[idx].x
+					var vy := medium_velocity[idx].y
+					var f := signal_field[idx]
+					var value := f
+					if vx > 0.0:
+						if col > 0:
+							value += vx * fw * (signal_field[idx - 1] - f)
+					elif vx < 0.0:
+						if col < cols - 1:
+							value += (-vx) * fw * (signal_field[idx + 1] - f)
+					if vy > 0.0:
+						if row > 0:
+							value += vy * fh * (signal_field[idx - cols] - f)
+					elif vy < 0.0:
+						if row < rows - 1:
+							value += (-vy) * fh * (signal_field[idx + cols] - f)
+					var lb := idx - 1 if col > 0 else idx
+					var rb := idx + 1 if col < cols - 1 else idx
+					var tb := idx - cols if row > 0 else idx
+					var bb := idx + cols if row < rows - 1 else idx
+					value += spread * (signal_field[lb] + signal_field[rb] + signal_field[tb] + signal_field[bb] - 4.0 * f)
+					value *= coupled_decay
+					out[idx] = clampf(value, 0.0, max_signal)
+			coupled_done = true
+		else:
+			for row in rows:
+				for col in cols:
+					var idx := row * cols + col
+					var vx := medium_velocity[idx].x
+					var vy := medium_velocity[idx].y
+					var f := signal_field[idx]
+					var side := membrane_inside[idx] if mem else 0
+					var value := f
+					if vx > 0.0:
+						if wrap or col > 0:
+							var li := row * cols + (posmod(col - 1, cols) if wrap else col - 1)
+							if not mem or membrane_inside[li] == side:
+								value += vx * fw * (signal_field[li] - f)
+					elif vx < 0.0:
+						if wrap or col < cols - 1:
+							var ri := row * cols + (posmod(col + 1, cols) if wrap else col + 1)
+							if not mem or membrane_inside[ri] == side:
+								value += (-vx) * fw * (signal_field[ri] - f)
+					if vy > 0.0:
+						if wrap or row > 0:
+							var ti := (posmod(row - 1, rows) if wrap else row - 1) * cols + col
+							if not mem or membrane_inside[ti] == side:
+								value += vy * fh * (signal_field[ti] - f)
+					elif vy < 0.0:
+						if wrap or row < rows - 1:
+							var bi := (posmod(row + 1, rows) if wrap else row + 1) * cols + col
+							if not mem or membrane_inside[bi] == side:
+								value += (-vy) * fh * (signal_field[bi] - f)
+					if coupled:
+						var lb := _medium_index(col - 1, row)
+						var rb := _medium_index(col + 1, row)
+						var tb := _medium_index(col, row - 1)
+						var bb := _medium_index(col, row + 1)
+						var pl := 1.0 if (not mem or membrane_inside[lb] == side) else perm
+						var pr := 1.0 if (not mem or membrane_inside[rb] == side) else perm
+						var pt := 1.0 if (not mem or membrane_inside[tb] == side) else perm
+						var pb := 1.0 if (not mem or membrane_inside[bb] == side) else perm
+						value += spread * (pl * (signal_field[lb] - f) + pr * (signal_field[rb] - f) + pt * (signal_field[tb] - f) + pb * (signal_field[bb] - f))
+						value *= coupled_decay
+					out[idx] = clampf(value, 0.0, max_signal)
+			if coupled:
+				coupled_done = true
+	else:
+		out = signal_field.duplicate()
+
+	var decay_factor := 1.0
+	var decay_on := signal_decay > 0.0
+	if decay_on:
+		decay_factor = exp(-signal_decay * dt)
+
+	if coupled_done:
+		signal_field = out
+		return
+	if signal_diffusion > 0.0:
+		var coeff := minf(1.0, signal_diffusion * dt)
+		var spread := coeff * 0.25
+		var next := PackedFloat32Array()
+		next.resize(total)
+		if membrane_cell_count <= 0:
+			var keep := 1.0 - coeff
+			if not wrap:
+				for row in rows:
+					var base := row * cols
+					for col in cols:
+						var idx := base + col
+						var lb := idx - 1 if col > 0 else idx
+						var rb := idx + 1 if col < cols - 1 else idx
+						var tb := idx - cols if row > 0 else idx
+						var bb := idx + cols if row < rows - 1 else idx
+						var value := keep * out[idx] + spread * (out[lb] + out[rb] + out[tb] + out[bb])
+						if decay_on:
+							value *= decay_factor
+						next[idx] = clampf(value, 0.0, max_signal)
+			else:
+				for row in rows:
+					for col in cols:
+						var idx := row * cols + col
+						var lb := row * cols + posmod(col - 1, cols)
+						var rb := row * cols + posmod(col + 1, cols)
+						var tb := posmod(row - 1, rows) * cols + col
+						var bb := posmod(row + 1, rows) * cols + col
+						var value := keep * out[idx] + spread * (out[lb] + out[rb] + out[tb] + out[bb])
+						if decay_on:
+							value *= decay_factor
+						next[idx] = clampf(value, 0.0, max_signal)
+		else:
+			var perm := membrane_permeability
+			for row in rows:
+				for col in cols:
+					var idx := row * cols + col
+					var li := _medium_index(col - 1, row)
+					var ri := _medium_index(col + 1, row)
+					var ti := _medium_index(col, row - 1)
+					var bi := _medium_index(col, row + 1)
+					var side := membrane_inside[idx]
+					var pl := 1.0 if membrane_inside[li] == side else perm
+					var pr := 1.0 if membrane_inside[ri] == side else perm
+					var pt := 1.0 if membrane_inside[ti] == side else perm
+					var pb := 1.0 if membrane_inside[bi] == side else perm
+					var f := out[idx]
+					var value := f + spread * (pl * (out[li] - f) + pr * (out[ri] - f) + pt * (out[ti] - f) + pb * (out[bi] - f))
+					if decay_on:
+						value *= decay_factor
+					next[idx] = clampf(value, 0.0, max_signal)
+		out = next
+	elif decay_on:
+		for i in total:
+			out[i] = clampf(out[i] * decay_factor, 0.0, max_signal)
+	signal_field = out
+
 func _totals_from_parts(parts: PackedFloat32Array, max_value: float) -> PackedFloat32Array:
 	var total_cells := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
 	var totals := PackedFloat32Array()
@@ -1142,8 +1417,10 @@ func step() -> void:
 	_update_medium_fields()
 	var n := units.size()
 	if n == 0:
+		_emit_signal(dt)
 		_evolve_medium(dt)
 		_evolve_nutrients(dt)
+		_evolve_signal(dt)
 		_regenerate_nutrient(dt)
 		_update_medium_fields()
 		time += dt
@@ -1212,6 +1489,8 @@ func step() -> void:
 	var taxis_active: bool = taxis_strength > 0.0
 	var taxis_base: float = taxis_strength
 	var kind_taxis = ProtoConfig.KIND_TAXIS_SCALE
+	var signal_active: bool = signal_enabled and not signal_field.is_empty() and signal_sensitivity > 0.0
+	var kind_signal = ProtoConfig.KIND_SIGNAL_SENSE
 	var gene_min: float = ProtoConfig.GENE_MIN
 	var gene_max: float = ProtoConfig.GENE_MAX
 	var sense_eps_sq: float = ProtoConfig.TAXIS_GRADIENT_EPSILON * ProtoConfig.TAXIS_GRADIENT_EPSILON
@@ -1254,45 +1533,89 @@ func step() -> void:
 		var steering := false
 		var steering_angle := 0.0
 		var steering_scale: float = 0.0
+		var taxis_weight: float = 0.0
+		var signal_weight: float = 0.0
 		if taxis_active:
-			steering_scale = taxis_base * kind_taxis[unit.kind] * clampf(unit.genes[ProtoConfig.Gene.MOTILITY], gene_min, gene_max)
-		if steering_scale > 0.0:
-			var gxs: float = 0.0
-			var gys: float = 0.0
-			var have_grad := false
-			if sense_fast:
-				var gcx := clampi(int(floor(unit.pos.x * sense_inv_w)), 0, sense_cols - 1)
-				var gcy := clampi(int(floor(unit.pos.y * sense_inv_h)), 0, sense_rows - 1)
-				if gcx > 0 and gcx < sense_cols - 1 and gcy > 0 and gcy < sense_rows - 1:
-					# Same weighted 3x3 stencil as resource_gradient_at(), inlined
-					# for the common interior, non-wrapping, membrane-free case.
-					var sc: int = gcy * sense_cols + gcx
-					var c_l := sc - 1
-					var c_r := sc + 1
-					var c_u := sc - sense_cols
-					var c_d := sc + sense_cols
-					var c_ul := c_u - 1
-					var c_ur := c_u + 1
-					var c_dl := c_d - 1
-					var c_dr := c_d + 1
-					var r_l: float = nutrient[c_l] + complex_nutrient[c_l]
-					var r_r: float = nutrient[c_r] + complex_nutrient[c_r]
-					var r_u: float = nutrient[c_u] + complex_nutrient[c_u]
-					var r_d: float = nutrient[c_d] + complex_nutrient[c_d]
-					var r_ul: float = nutrient[c_ul] + complex_nutrient[c_ul]
-					var r_ur: float = nutrient[c_ur] + complex_nutrient[c_ur]
-					var r_dl: float = nutrient[c_dl] + complex_nutrient[c_dl]
-					var r_dr: float = nutrient[c_dr] + complex_nutrient[c_dr]
-					gxs = (r_r - r_l) + 0.5 * (r_ur - r_ul + r_dr - r_dl)
-					gys = (r_d - r_u) + 0.5 * (r_dr - r_ur + r_dl - r_ul)
-					have_grad = true
-			if not have_grad:
-				var grad := resource_gradient_at(unit.pos)
-				gxs = grad.x
-				gys = grad.y
+			taxis_weight = taxis_base * kind_taxis[unit.kind]
+		if signal_active:
+			signal_weight = signal_sensitivity * kind_signal[unit.kind]
+		var gxs: float = 0.0
+		var gys: float = 0.0
+		if taxis_weight > 0.0 or signal_weight > 0.0:
+			if taxis_weight > 0.0:
+				var raw_x: float = 0.0
+				var raw_y: float = 0.0
+				var have_grad := false
+				if sense_fast:
+					var gcx := clampi(int(floor(unit.pos.x * sense_inv_w)), 0, sense_cols - 1)
+					var gcy := clampi(int(floor(unit.pos.y * sense_inv_h)), 0, sense_rows - 1)
+					if gcx > 0 and gcx < sense_cols - 1 and gcy > 0 and gcy < sense_rows - 1:
+						# Same weighted 3x3 stencil as resource_gradient_at(), inlined
+						# for the common interior, non-wrapping, membrane-free case.
+						var sc: int = gcy * sense_cols + gcx
+						var c_l := sc - 1
+						var c_r := sc + 1
+						var c_u := sc - sense_cols
+						var c_d := sc + sense_cols
+						var c_ul := c_u - 1
+						var c_ur := c_u + 1
+						var c_dl := c_d - 1
+						var c_dr := c_d + 1
+						var r_l: float = nutrient[c_l] + complex_nutrient[c_l]
+						var r_r: float = nutrient[c_r] + complex_nutrient[c_r]
+						var r_u: float = nutrient[c_u] + complex_nutrient[c_u]
+						var r_d: float = nutrient[c_d] + complex_nutrient[c_d]
+						var r_ul: float = nutrient[c_ul] + complex_nutrient[c_ul]
+						var r_ur: float = nutrient[c_ur] + complex_nutrient[c_ur]
+						var r_dl: float = nutrient[c_dl] + complex_nutrient[c_dl]
+						var r_dr: float = nutrient[c_dr] + complex_nutrient[c_dr]
+						raw_x = (r_r - r_l) + 0.5 * (r_ur - r_ul + r_dr - r_dl)
+						raw_y = (r_d - r_u) + 0.5 * (r_dr - r_ur + r_dl - r_ul)
+						have_grad = true
+				if not have_grad:
+					var grad := resource_gradient_at(unit.pos)
+					raw_x = grad.x
+					raw_y = grad.y
+				gxs += raw_x * taxis_weight
+				gys += raw_y * taxis_weight
+			if signal_weight > 0.0:
+				var sgx: float = 0.0
+				var sgy: float = 0.0
+				var s_inline := false
+				if sense_fast and signal_field.size() == sense_cols * sense_rows:
+					var scx := clampi(int(floor(unit.pos.x * sense_inv_w)), 0, sense_cols - 1)
+					var scy := clampi(int(floor(unit.pos.y * sense_inv_h)), 0, sense_rows - 1)
+					if scx > 0 and scx < sense_cols - 1 and scy > 0 and scy < sense_rows - 1:
+						var scell: int = scy * sense_cols + scx
+						var sl: int = scell - 1
+						var sr: int = scell + 1
+						var su: int = scell - sense_cols
+						var sd: int = scell + sense_cols
+						var sul: int = su - 1
+						var sur: int = su + 1
+						var sdl: int = sd - 1
+						var sdr: int = sd + 1
+						var v_l: float = signal_field[sl]
+						var v_r: float = signal_field[sr]
+						var v_u: float = signal_field[su]
+						var v_d: float = signal_field[sd]
+						var v_ul: float = signal_field[sul]
+						var v_ur: float = signal_field[sur]
+						var v_dl: float = signal_field[sdl]
+						var v_dr: float = signal_field[sdr]
+						sgx = (v_r - v_l) + 0.5 * (v_ur - v_ul + v_dr - v_dl)
+						sgy = (v_d - v_u) + 0.5 * (v_dr - v_ur + v_dl - v_ul)
+						s_inline = true
+				if not s_inline:
+					var sgrad := signal_gradient_at(unit.pos)
+					sgx = sgrad.x
+					sgy = sgrad.y
+				gxs += sgx * signal_weight
+				gys += sgy * signal_weight
 			if gxs * gxs + gys * gys >= sense_eps_sq:
 				steering = true
 				steering_angle = atan2(gys, gxs)
+				steering_scale = maxf(taxis_weight, signal_weight) * clampf(unit.genes[ProtoConfig.Gene.MOTILITY], gene_min, gene_max)
 		var rod_follows_velocity: bool = unit.kind == ProtoConfig.Kind.ROD and unit.vel.length_squared() > ProtoConfig.HEADING_MIN_SPEED * ProtoConfig.HEADING_MIN_SPEED and not steering
 		if rod_follows_velocity:
 			# The rod keeps its original velocity-facing steering rule when it
@@ -1354,8 +1677,10 @@ func step() -> void:
 	for i in nutrient.size():
 		nutrient[i] = clampf(nutrient[i] - _consumption[i], 0.0, 1.0)
 	_apply_complex_metabolism(dt)
+	_emit_signal(dt)
 	_evolve_medium(dt)
 	_evolve_nutrients(dt)
+	_evolve_signal(dt)
 	_regenerate_nutrient(dt)
 
 	# 5. State machine and state timers.
@@ -1662,7 +1987,15 @@ func _process_pair(i: int, j: int, accel: Array, ignite: Array, dt: float, fusio
 			var diff := a.energy / a.capacity - b.energy / b.capacity
 			if absf(diff) > 0.000001:
 				var pair_exchange: float = ProtoConfig.EXCHANGE_MATRIX[a.kind][b.kind]
-				var flow := exchange_rate * diff * dt * 0.5 * (a.capacity + b.capacity) * pair_exchange
+				var quorum_bonus := 1.0
+				if signal_enabled and not signal_field.is_empty():
+					var local_a := signal_field[cell_index_at(a.pos)]
+					var local_b := signal_field[cell_index_at(b.pos)]
+					var local_max := maxf(local_a, local_b)
+					if local_max > ProtoConfig.SIGNAL_QUORUM_THRESHOLD:
+						var span := ProtoConfig.SIGNAL_MAX - ProtoConfig.SIGNAL_QUORUM_THRESHOLD
+						quorum_bonus += ProtoConfig.SIGNAL_QUORUM_EXCHANGE_BONUS * clampf((local_max - ProtoConfig.SIGNAL_QUORUM_THRESHOLD) / maxf(span, 0.0001), 0.0, 1.0)
+				var flow := exchange_rate * diff * dt * 0.5 * (a.capacity + b.capacity) * pair_exchange * quorum_bonus
 				var max_flow := diff * (a.capacity * b.capacity) / (a.capacity + b.capacity)
 				flow = clampf(flow, -absf(max_flow), absf(max_flow))
 				if flow > 0.0:
@@ -1954,6 +2287,7 @@ func _recount() -> void:
 	aggregate_count = 0
 	aggregated_units = 0
 	enclosed_units = 0
+	quorum_units = 0
 	var agg_keys := {}
 	var half_w := width * 0.5
 	var half_h := height * 0.5
@@ -1980,6 +2314,8 @@ func _recount() -> void:
 			agg_keys[unit.aggregate_key] = true
 		if membrane_cell_count > 0 and membrane_inside[cell_index_at(unit.pos)] != 0:
 			enclosed_units += 1
+		if signal_enabled and not signal_field.is_empty() and signal_field[cell_index_at(unit.pos)] >= ProtoConfig.SIGNAL_QUORUM_THRESHOLD:
+			quorum_units += 1
 	aggregate_count = agg_keys.size()
 	living_lineages = lineage_counts.size()
 	mean_genes = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
@@ -2075,5 +2411,6 @@ func snapshot() -> Array:
 		uptake_total, digest_total, excrete_total, aggregate_count, aggregated_units,
 		membrane_inside.duplicate(), membrane_permeability, compartment_count, enclosed_units, membrane_cell_count,
 		taxis_strength,
+		signal_field.duplicate(), signal_diffusion, signal_decay, signal_sensitivity, signal_enabled,
 	])
 	return out

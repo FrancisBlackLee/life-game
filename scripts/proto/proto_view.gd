@@ -21,6 +21,7 @@ var brush_kind: int = ProtoConfig.Kind.MOTE
 var tool: int = ProtoConfig.Tool.SEED
 var show_nutrient: bool = true
 var show_medium: bool = true
+var show_signal: bool = true
 
 var _scale: float = 1.0
 var _origin := Vector2.ZERO
@@ -63,6 +64,11 @@ func set_show_nutrient(enabled: bool) -> void:
 
 func set_show_medium(enabled: bool) -> void:
 	show_medium = enabled
+	queue_redraw()
+
+
+func set_show_signal(enabled: bool) -> void:
+	show_signal = enabled
 	queue_redraw()
 
 
@@ -132,6 +138,10 @@ func _draw() -> void:
 	# independently.
 	if show_medium:
 		_draw_medium_field(rect)
+
+	# Chemical signal overlay: translucent purple cells scaled by concentration.
+	if show_signal:
+		_draw_signal_field(rect)
 
 	# Cell membrane overlay: tinted compartment cells and drawn walls.
 	_draw_membranes(rect)
@@ -252,6 +262,28 @@ func _draw_medium_field(rect: Rect2) -> void:
 			var length_px := (3.0 + 13.0 * sqrt(norm)) * _scale
 			var half := dir * length_px * 0.5
 			draw_line(center - half, center + half, Color(flow_color.r, flow_color.g, flow_color.b, 0.35 + 0.45 * norm), maxf(1.0, 1.3 * _scale), true)
+
+
+func _draw_signal_field(rect: Rect2) -> void:
+	if world.signal_field.is_empty() or _scale < 0.2:
+		return
+	var col_w: float = world.width / float(ProtoConfig.ENV_COLS)
+	var row_h: float = world.height / float(ProtoConfig.ENV_ROWS)
+	var cell_size := Vector2(col_w, row_h) * _scale
+	var low: Color = ProtoConfig.COLOR_SIGNAL_LOW
+	var high: Color = ProtoConfig.COLOR_SIGNAL_HIGH
+	for row in ProtoConfig.ENV_ROWS:
+		for col in ProtoConfig.ENV_COLS:
+			var idx := row * ProtoConfig.ENV_COLS + col
+			var ratio := clampf(world.signal_field[idx] / ProtoConfig.SIGNAL_MAX, 0.0, 1.0)
+			if ratio <= 0.01:
+				continue
+			var tint := low.lerp(high, sqrt(ratio))
+			var pos := rect.position + Vector2(col * col_w, row * row_h) * _scale
+			draw_rect(Rect2(pos, cell_size), Color(tint.r, tint.g, tint.b, 0.10 + 0.28 * ratio))
+			if _scale >= 0.45 and ratio > 0.12:
+				var center := pos + cell_size * 0.5
+				draw_circle(center, (0.8 + 1.6 * sqrt(ratio)) * _scale, Color(high.r, high.g, high.b, 0.25 + 0.4 * ratio))
 
 
 func _draw_membranes(rect: Rect2) -> void:

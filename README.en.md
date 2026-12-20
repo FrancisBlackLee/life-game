@@ -2,7 +2,7 @@
 
 # Life · Proto-Life (Godot Edition)
 
-A Godot 4 project based on Conway's Game of Life. The main version, **Proto-Life v0.9**, replaces the binary live/dead grid with a continuous 2D "petri dish": units have different shapes, states, energy, and heritable genes, and are driven by light, metabolism, contact exchange, a spatial nutrient field, complex-molecule nutrients, a continuous medium field, and cell membranes; they move, self-organize, reproduce, mutate, and evolve under a reciprocal Lennard-Jones-style distance potential. Building on the medium and nutrient molecules, v0.7 adds paintable cell membranes: adjacent membrane cells form closed compartments, membrane walls block bulk medium flow and unit passage, and an adjustable membrane permeability scales nutrient diffusion across the membrane; the toolbar gains a "Paint membrane" brush, the parameters panel gains a permeability slider, and the top stats show compartment and enclosed-unit counts. v0.7.1 further gives every kind except rods independent angular velocity and orientation degrees of freedom: motes, plates, spores and crystals can spin, their rendering rotates with orientation, contacts exchange tangential angular momentum, and rods keep their existing velocity-aligned steering. v0.8 adds active taxis based on the local nutrient gradient: units sense the resource gradient formed by free nutrient and complex-molecule nutrient at their position and actively turn toward higher nutrient, with steering strength scaled by kind and motility gene and adjustable live through the "Taxis strength" slider in the parameter panel; taxis changes only heading and angular velocity, not translational velocity or energy directly. v0.9 adds Brownian-like random walking (Langevin thermal kicks scaled by medium drag and mass) to the basic units and reduces the division ejection speed so offspring separate gently with momentum conservation. The classic Conway's Game of Life is still available as a separate scene.
+A Godot 4 project based on Conway's Game of Life. The main version, **Proto-Life v0.10**, replaces the binary live/dead grid with a continuous 2D "petri dish": units have different shapes, states, energy, and heritable genes, and are driven by light, metabolism, contact exchange, a spatial nutrient field, complex-molecule nutrients, a continuous medium field, and cell membranes; they move, self-organize, reproduce, mutate, and evolve under a reciprocal Lennard-Jones-style distance potential. Building on the medium and nutrient molecules, v0.7 adds paintable cell membranes: adjacent membrane cells form closed compartments, membrane walls block bulk medium flow and unit passage, and an adjustable membrane permeability scales nutrient diffusion across the membrane; the toolbar gains a "Paint membrane" brush, the parameters panel gains a permeability slider, and the top stats show compartment and enclosed-unit counts. v0.7.1 further gives every kind except rods independent angular velocity and orientation degrees of freedom: motes, plates, spores and crystals can spin, their rendering rotates with orientation, contacts exchange tangential angular momentum, and rods keep their existing velocity-aligned steering. v0.8 adds active taxis based on the local nutrient gradient: units sense the resource gradient formed by free nutrient and complex-molecule nutrient at their position and actively turn toward higher nutrient, with steering strength scaled by kind and motility gene and adjustable live through the "Taxis strength" slider in the parameter panel; taxis changes only heading and angular velocity, not translational velocity or energy directly. v0.9 adds Brownian-like random walking (Langevin thermal kicks scaled by medium drag and mass) to the basic units and reduces the division ejection speed so offspring separate gently with momentum conservation. v0.10 adds a pheromone signal field, signal-gradient chemotaxis, and quorum sensing: units secrete pheromone by state and kind, the signal is advected by the medium, diffuses to neighbouring cells (affected by membrane permeability), and decays exponentially; units steer by a weighted combination of the pheromone gradient and nutrient taxis, and high-concentration regions also boost contact energy exchange; the toolbar adds a "显示信号" (show signal) overlay toggle, the parameter panel expands to 3 columns with diffusion, decay, and sensitivity sliders, and the top stats show the average signal and quorum-sensing unit count. The classic Conway's Game of Life is still available as a separate scene.
 
 ![Proto-Life screenshot](docs/screenshot.png)
 
@@ -140,6 +140,8 @@ Every unit carries 4 heritable traits (genes) with values in `0.5..1.5`; manuall
 - Rotational degrees of freedom: every unit has angular velocity `ang_vel` and inertia `inertia = 0.5 × mass × radius²`. Non-rod units integrate `heading += ang_vel × dt` and normalize to (-π, π]; angular velocity decays under medium damping `exp(-ANGULAR_DRAG_SCALE × medium_drag × rho_ratio × dt)` and is capped at `MAX_ANGULAR_SPEED × KIND_SPIN_SCALE[kind]` (`MAX_ANGULAR_SPEED = 4.0`, `ANGULAR_DRAG_SCALE = 0.08`, `KIND_SPIN_SCALE = [1.0, 0.6, 0.45, 1.4, 0.3]`). Rods moving faster than `HEADING_MIN_SPEED` keep their velocity-aligned steering and have angular velocity cleared to zero.
 - Contact coupling: pairs within the LJ effect range exchange angular momentum along the tangent (`CONTACT_SPIN_COUPLING = 0.2`), reducing tangential slip without changing linear velocity or energy; division children inherit the parent's heading and angular velocity, and the surviving fusion partner takes the inertia-weighted average of both angular velocities. Random seeding preserves the existing RNG sequence: rods keep the original random heading and never spin, while non-rod heading and initial spin come from a deterministic hash of seed, unit ID and salt (initial spin at most `SPIN_SEED_MAX = 1.6` times the kind multiplier); manually planted units get a random heading and spin.
 - Active taxis (v0.8): a unit senses the gradient of local resource `q = free nutrient + complex-molecule nutrient` through `resource_gradient_at(pos)`, using a weighted 3×3 difference on the 32×20 environment grid (orthogonal weights 1.0, diagonal weights 0.5); with "Wrap edges" enabled it uses wrapped neighbours, and it does not sense across a membrane wall between the unit and a neighbour. When `taxis_strength > 0` and the gradient magnitude exceeds `TAXIS_GRADIENT_EPSILON = 0.001`, the target heading is the gradient direction and the effective steering strength is `taxis_strength × KIND_TAXIS_SCALE[kind] × clamp(motility gene, 0.5, 1.5)`; with existing angular damping and maximum angular speed, angular velocity is driven with `move_toward` toward desired spin `clamp(heading error × TAXIS_TURN_GAIN × effective strength, ±kind maximum angular speed)`, with angular acceleration cap `TAXIS_ANGULAR_ACCEL × effective strength` (`TAXIS_TURN_GAIN = 4.0`, `TAXIS_ANGULAR_ACCEL = 24.0`). With taxis on, rods also turn along the gradient; with taxis 0, the v0.7.1 rotation and rod-steering rules are retained. Taxis changes only heading and angular velocity, not translational velocity, energy, nutrient budgets, or collision rules directly.
+- Pheromone signal and quorum sensing (v0.10): the world keeps a 32×20 `signal_field` (0..1), and each step every living unit secretes `SIGNAL_EMISSION_RATE × dt × SIGNAL_STATE_EMISSION[state] × KIND_SIGNAL_EMISSION[kind]` into its cell (state multipliers REST 0.8 / ACTIVE 1.0 / CHARGED 1.6 / SPENT 0.25; kind multipliers Mote 1.0 / Rod 0.85 / Plate 0.9 / Spore 1.2 / Crystal 0.65). The signal is first upwind-advected by medium velocity (membrane walls block cross-membrane advection), then diffuses to the four orthogonal neighbours with `coeff = min(1, signal_diffusion × dt)` (cross-membrane flux is multiplied by `membrane_permeability`), and finally is multiplied by `exp(-signal_decay × dt)` and clamped to 0..1. Units sense the signal gradient through `signal_gradient_at(pos)` using a weighted 3×3 difference (weights and membrane/wrap rules match nutrient gradients); the steering target is the weighted sum of nutrient gradient × `taxis_strength × KIND_TAXIS_SCALE[kind]` and signal gradient × `signal_sensitivity × KIND_SIGNAL_SENSE[kind]` (kind sensitivity multipliers Mote 1.0 / Rod 0.8 / Plate 0.6 / Spore 1.25 / Crystal 0.45); when the combined magnitude exceeds `SIGNAL_GRADIENT_EPSILON = 0.001`, units steer with the v0.8 angular-velocity rules, with the steering multiplier being the larger of the two effective weights times motility-gene scaling. Signal sensing changes only heading and angular velocity, not translational velocity or energy directly.
+- Quorum sensing (v0.10): living units whose cell signal concentration reaches `SIGNAL_QUORUM_THRESHOLD = 0.45` count toward `quorum_units`; when two touching units exchange energy, if the larger signal value at their cells exceeds the threshold, the exchange rate gains a linear bonus `1 + SIGNAL_QUORUM_EXCHANGE_BONUS × clamp((local_max − threshold) / (1.0 − threshold), 0, 1)` (`SIGNAL_QUORUM_EXCHANGE_BONUS = 0.4`, up to 1.4×), still bounded by the single-step equilibrium and available energy while conserving total energy. With `signal_enabled = false`, signal evolution, sensing, and quorum sensing are disabled; `clear` and random seeding zero the signal field but keep the three signal parameters.
 - Rendering: motes draw a radial tick rotated with heading; rods always draw along heading; plates, spores and crystals draw squares, diamonds and hexagons rotated with heading, with their inner highlights rotated likewise.
 - When the centre distance between two units is at most the sum of their radii, contact energy exchange and fusion still trigger (separate from the LJ force). Contact energy exchange is scaled by the kind-pair multiplier (table below), computed from the difference in energy ratios without overshooting the single-step equilibrium, keeping total energy conserved.
 
@@ -169,7 +171,7 @@ For example, Rods and Spores exchange fastest (1.3×), Plates and Spores slowest
 
 ### Parameter Panel
 
-Click the "Parameter panel" button on the right of the toolbar to expand/collapse 12 live-adjustable sliders docked on the right side of the dish (arranged in a two-column grid). When the panel is open, the dish narrows to make room horizontally while keeping its aspect ratio and minimum usable size; everything remains usable at the minimum 1080×700 window.
+Click the "Parameter panel" button on the right of the toolbar to expand/collapse 15 live-adjustable sliders docked on the right side of the dish (arranged in a three-column grid; panel width 440 px). When the panel is open, the dish narrows to make room horizontally while keeping its aspect ratio and minimum usable size; everything remains usable at the minimum 1080×700 window.
 
 | Parameter | Range | Default |
 | --- | --- | --- |
@@ -185,8 +187,11 @@ Click the "Parameter panel" button on the right of the toolbar to expand/collaps
 | Nutrient diffusion | 0..1, step 0.01 | 0.05 |
 | Membrane permeability | 0..1, step 0.01 | 0.25 |
 | Taxis strength | 0..2, step 0.01 | 1.00 |
+| Signal diffusion | 0..0.5, step 0.01 | 0.08 |
+| Signal decay | 0..2 /s, step 0.01 | 0.25 /s |
+| Signal sensitivity | 0..2, step 0.01 | 1.00 |
 
-Nutrient regeneration and nutrient-use multiplier only affect the environment layer: the former does not scale unit metabolism, and the latter only scales nutrient deduction from light absorption without changing the absorbed amount. Medium drag controls how strongly units are carried or damped by the medium; medium stiffness determines the pressure produced by density changes (0 disables pressure while the medium keeps its mass and velocity); nutrient diffusion controls spreading of both free and complex nutrients in the medium, and 0 leaves only advection with the medium; membrane permeability scales cross-membrane nutrient diffusion, where 0 is fully sealed and 1 is as permeable as the membrane interior, without changing the rule that membranes block bulk medium flow; taxis strength controls how strongly units actively turn along the local nutrient gradient (0 off, 2 strongest) and affects only heading and angular velocity, not translational velocity, energy, or nutrient budgets.
+Nutrient regeneration and nutrient-use multiplier only affect the environment layer: the former does not scale unit metabolism, and the latter only scales nutrient deduction from light absorption without changing the absorbed amount. Medium drag controls how strongly units are carried or damped by the medium; medium stiffness determines the pressure produced by density changes (0 disables pressure while the medium keeps its mass and velocity); nutrient diffusion controls spreading of both free and complex nutrients in the medium, and 0 leaves only advection with the medium; membrane permeability scales cross-membrane nutrient diffusion, where 0 is fully sealed and 1 is as permeable as the membrane interior, without changing the rule that membranes block bulk medium flow; taxis strength controls how strongly units actively turn along the local nutrient gradient (0 off, 2 strongest) and affects only heading and angular velocity, not translational velocity, energy, or nutrient budgets. Signal diffusion controls the rate at which pheromone diffuses to the four orthogonal neighbours (multiplied by membrane permeability across membranes); signal decay controls the exponential pheromone decay rate (0 means no decay); signal sensitivity controls the strength of signal-gradient steering and the quorum-sensing energy-sharing bonus (0 disables signal sensing and the quorum bonus); none of the three affects pheromone secretion, nutrients, energy budgets, or translational velocity.
 
 ### Challenge Goals
 
@@ -197,14 +202,14 @@ The dropdown on the left of the goal bar switches between three modes; switching
 - **Evolution Challenge**: have at least 5 living units at generation 3 or higher for 5 consecutive seconds; while waiting for seeding it shows "等待播种 · 世代≥3 0/5", in progress it shows "世代≥3 X/5 · 连续维持 T/5.0 s", and on success it shows "演化形成 ✓ · 可继续自由观察".
 - **Failure** (shared by all three modes): the board is emptied (extinction), or no ACTIVE/CHARGED unit exists for 10 consecutive seconds (dormancy); after failure, press "Random seeding" to retry.
 - Random seeding clears the dish and uniformly places 80 units (an equal-probability mix of the five kinds; initial energy 0.2..0.45×capacity, each gene sampled uniformly in 0.75..1.25), restores free nutrient to full, sets complex molecules to 0.25 per cell, zeros evolution and metabolism statistics, then pauses.
-- Measured with default parameters (v0.9, 20 random seeds, wrap edges off, Brownian random walk enabled; existing balance parameters were not retuned in v0.9):
+Measured under default parameters (v0.10, 20 random seeds, wrapping off, Brownian motion and pheromone signal enabled; v0.10 did not retune existing balance parameters):
   - Petri Dish Challenge 20/20 achieved in 8.27–9.23 s (median 8.79 s).
-  - Oasis Challenge 20/20 achieved in 9.00–10.87 s (median 9.27 s).
-  - Evolution Challenge 20/20 achieved in 21.55–47.23 s (median 29.40 s); every seed succeeds within 120 s with no extinction, dormancy, or numerical instability.
+  - Oasis Challenge 20/20 achieved in 9.00–13.58 s (median 9.31 s).
+  - Evolution Challenge 20/20 achieved in 24.00–42.37 s (median 28.11 s); every seed succeeds within 120 s with no extinction, dormancy, or numerical instability.
 
 ### UI and Statistics
 
-- After "units / resting / active / charged / spent / time / nutrient", the top stats bar adds `世代` (highest generation), `谱系` (number of living lineages) and cyan `区室 X · 膜内 Y` (number of closed compartments and living units inside membranes).
+- After "units / resting / active / charged / spent / time / nutrient", the top stats bar adds `世代` (highest generation), `谱系` (number of living lineages), cyan `区室 X · 膜内 Y` (number of closed compartments and living units inside membranes) and purple `信号 X% · 感应 N` (average pheromone concentration percentage and number of living units at or above the quorum-sensing threshold).
 - The "演化" button on the right of the toolbar expands/collapses the evolution panel, whose content uses a wrapping flow layout (one line on wide screens, wrapped on narrow windows). It can be open together with the parameter panel docked on the right side of the dish, and the dish area rescales automatically:
   - History and genes: `出生 X · 衰老 X · 融合 X · 最大世代 X · 现存谱系 X`, followed by `平均基因：效率 1.02 · 运动 0.98 · 繁殖 1.01 · 寿命 1.00`
   - Dominant lineage: `优势谱系 #12：23 个单元 · 平均世代 2.1` (shows `优势谱系：—` when no units are alive)
@@ -218,15 +223,16 @@ The dropdown on the left of the goal bar switches between three modes; switching
 | Right click / drag | Erase units within a cursor radius of 18 px (does not change nutrient, not counted as deaths); with **Paint membrane** active, erase membrane cells within a 100 px radius instead |
 | Start / Pause, Space | Play or pause the simulation |
 | Step, N | Pause and advance one simulation step |
-| Random, R | Clear, randomly seed 80 units (an equal-probability mix of the five kinds), reset free nutrient to full, set complex molecules to 0.25 per cell, zero evolution and metabolism statistics, then pause |
-| Clear, C | Clear the dish, reset free nutrient to full, zero complex molecules, zero evolution and metabolism statistics, and pause |
+| Random, R | Clear, randomly seed 80 units (an equal-probability mix of the five kinds), reset free nutrient to full, set complex molecules to 0.25 per cell, zero the pheromone field, zero evolution and metabolism statistics (signal parameters are kept), then pause |
+| Clear, C | Clear the dish, reset free nutrient to full, zero complex molecules, zero the pheromone field, zero evolution and metabolism statistics (signal parameters are kept), and pause |
 | Kind buttons, 1 / 2 / 3 / 4 / 5 | Select Mote / Rod / Plate / Spore / Crystal (main keyboard or numpad) and switch back to the seed tool |
 | Tool buttons, Q / E / F / M | Select the Seed / Fertilize / Deplete / Feed / Paint membrane brush (Q fertilize, E deplete, F feed, M membrane) |
 | Speed slider | 1–60 steps/s, default 60 |
 | Show nutrients | Toggle the nutrient field overlay (on by default): free-nutrient background and complex-molecule dots |
 | Show medium | Toggle the medium field overlay (on by default): blue depth shows density, light streaks show flow |
+| Show signal | Toggle the pheromone overlay (on by default): brighter purple means higher concentration, with bright dots on high-concentration cells |
 | Wrap edges | When enabled, left/right and top/bottom edges connect |
-| Parameter panel | Expand/collapse the 12 force, energy, environment, medium, membrane-permeability, and taxis parameters docked on the right side of the dish |
+| Parameter panel | Expand/collapse the 15 force, energy, environment, medium, membrane-permeability, taxis, and pheromone parameters docked on the right side of the dish |
 | Evolution panel | Expand/collapse births/deaths/fusions, mean genes, dominant lineage, and metabolism/aggregate information |
 | Goal selector | Switch between Petri Dish Challenge, Oasis Challenge, and Evolution Challenge (resets timing, keeps units, nutrients, and evolution statistics) |
 
@@ -240,15 +246,15 @@ The entry scene is `scenes/main.tscn` and keeps the original features: adjustabl
 project.godot              Project config (entry scene: scenes/proto.tscn)
 scenes/proto.tscn          Proto-Life main scene: a Control root node with proto_main.gd attached
 scenes/main.tscn           Classic Conway mode scene
-scripts/proto/proto_config.gd  Constants: five kinds, kind-trait multipliers, rotational degrees of freedom, taxis steering, affinity/exchange matrices, LJ potential and softening/cutoff, states/thresholds/energy rates/palette/environment/tools/goal/genes/medium/nutrient molecules/aggregates and metabolism/cell membranes/Brownian kicks and division ejection
-scripts/proto/proto_world.gd   Proto-Life simulation core (no rendering dependency, runs headless; includes kind traits, angular velocity and orientation integration, local nutrient-gradient sensing and taxis steering, Brownian random walk, nutrient molecules and medium fields, cell membranes and transmembrane transport, LJ potential, gentle division ejection, aggregates and metabolism, goal modes, genes, and evolution)
-scripts/proto/proto_view.gd    Dish rendering (including kinds and highlights rotated with heading), nutrient molecule and medium overlays, membrane overlay and walls, aggregate outlines, tool brushes, canvas interaction
-scripts/proto/proto_main.gd    UI construction, controls (tools/sliders/goal selector/evolution panel/right-side parameter panel/show-medium and show-nutrient toggles), shortcuts, objective status bar
+scripts/proto/proto_config.gd  Constants: five kinds, kind-trait multipliers, rotational degrees of freedom, taxis steering, pheromone signal, affinity/exchange matrices, LJ potential and softening/cutoff, states/thresholds/energy rates/palette/environment/tools/goal/genes/medium/nutrient molecules/aggregates and metabolism/cell membranes/Brownian kicks and division ejection
+scripts/proto/proto_world.gd   Proto-Life simulation core (no rendering dependency, runs headless; includes kind traits, angular velocity and orientation integration, local nutrient/pheromone-gradient sensing and taxis steering, pheromone field and quorum sensing, Brownian random walk, nutrient molecules and medium fields, cell membranes and transmembrane transport, LJ potential, gentle division ejection, aggregates and metabolism, goal modes, genes, and evolution)
+scripts/proto/proto_view.gd    Dish rendering (including kinds and highlights rotated with heading), nutrient molecule, medium, and pheromone overlays, membrane overlay and walls, aggregate outlines, tool brushes, canvas interaction
+scripts/proto/proto_main.gd    UI construction, controls (tools/sliders/goal selector/evolution panel/right-side 3-column parameter panel/show-medium, show-nutrient, and show-signal toggles), shortcuts, objective status bar
 scripts/life_grid.gd       Classic mode: grid size, evolution, wrapping, pattern placement
 scripts/board_view.gd      Classic mode: board rendering and mouse interaction
 scripts/main.gd            Classic mode: UI, stats, speed, and shortcuts
-tests/test_proto_world.gd  Simulation core tests (804 assertions)
-tests/test_proto_ui.gd     Proto-Life UI integration tests (535 assertions)
+tests/test_proto_world.gd  Simulation core tests (855 assertions)
+tests/test_proto_ui.gd     Proto-Life UI integration tests (591 assertions)
 tests/test_life_grid.gd    Classic mode grid-logic tests (91 assertions)
 tests/test_ui.gd           Classic mode UI integration tests (63 assertions)
 tests/bench_proto_world.gd Simulation core performance benchmark
@@ -263,6 +269,7 @@ docs/plans/v0.7-membranes.md        Proto-Life v0.7 cell membranes, closed compa
 docs/plans/v0.7.1-rotation.md       Proto-Life v0.7.1 rotational degrees of freedom for all kinds design and measurements (English version: .en.md)
 docs/plans/v0.8-taxis.md            Proto-Life v0.8 gradient-seeking active taxis design and measurements (English version: .en.md)
 docs/plans/v0.9-brownian.md         Proto-Life v0.9 Brownian random walk and gentle division ejection design and measurements (English version: .en.md)
+docs/plans/v0.10-signal.md          Proto-Life v0.10 pheromone signal field, chemotaxis, and quorum sensing design and measurements (English version: .en.md)
 ```
 
 ## Tests and Benchmark
@@ -277,14 +284,14 @@ Godot_v4.7.2-stable_win64_console.exe --headless --path . --script res://tests/t
 Godot_v4.7.2-stable_win64_console.exe --headless --path . --script res://tests/bench_proto_world.gd
 ```
 
-Benchmark results on the development machine (headless, including five kinds, lifecycle statistics, LJ potential, nutrient and medium fields, complex molecules, aggregates, metabolism, the membrane fast path, rotational degrees of freedom, taxis sensing, and Brownian thermal kicks):
+Benchmark results on the development machine (headless, including five kinds, lifecycle statistics, LJ potential, nutrient and medium fields, complex molecules, aggregates, metabolism, the membrane fast path, rotational degrees of freedom, taxis sensing, Brownian thermal kicks, pheromone field, and quorum sensing):
 
 | Case | Time/step | Speed | Relative to real time (60 steps/s) |
 | --- | --- | --- | --- |
-| 80 units × 600 steps (default params) | 6.731 ms | ~149 steps/s | 2.5× |
-| 300 units × 300 steps (default params) | 15.374 ms | ~65 steps/s | 1.1× |
-| 600 units × 120 steps (default params) | 35.144 ms | ~28 steps/s | 0.5× |
-| 600 units × 120 steps (all parameters extreme, including extreme medium params) | 58.128 ms | ~17 steps/s | 0.3× |
+| 80 units × 600 steps (default params) | 7.144 ms | ~140 steps/s | 2.3× |
+| 300 units × 300 steps (default params) | 16.251 ms | ~61.5 steps/s | 1.0× |
+| 600 units × 120 steps (default params) | 36.656 ms | ~27 steps/s | 0.5× |
+| 600 units × 120 steps (all parameters extreme, including extreme medium params) | 59.337 ms | ~17 steps/s | 0.3× |
 
 The benchmark script exits non-zero if 300 units fail to reach 60 steps/s. If the `.godot` cache is missing on first run, execute `--import` once first.
 

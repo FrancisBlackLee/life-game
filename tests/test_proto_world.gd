@@ -85,6 +85,8 @@ func _run() -> void:
 	_test_v08_sensing_and_steering()
 	_test_v09_brownian_motion()
 	_test_v09_gentle_division()
+	_test_v010_signal_field()
+	_test_v010_signal_steering_and_quorum()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -95,7 +97,7 @@ func _run() -> void:
 
 ## A quiet world: no light, no metabolism, no force, no exchange.
 func _quiet_world() -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.light = 0.0
 	w.metabolism_scale = 0.0
 	w.force_strength = 0.0
@@ -117,7 +119,7 @@ func _drag_damp(w: ProtoWorld, unit) -> float:
 
 
 func _test_initialization() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	_check(w.width == 1280.0 and w.height == 800.0, "world is 1280x800")
 	_check(w.unit_count() == 0, "world starts empty")
 	_check(w.light == 1.0 and w.force_strength == 45.0, "default light and force")
@@ -159,7 +161,7 @@ func _test_initialization() -> void:
 
 func _test_spawn_erase_and_cap() -> void:
 	# Non-wrap erase.
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100))
@@ -182,7 +184,7 @@ func _test_spawn_erase_and_cap() -> void:
 	_check(a != null and b != null, "wrap spawn near seam works")
 
 	# Capacity.
-	var full_world: ProtoWorld = ProtoWorld.new(false)
+	var full_world: ProtoWorld = ProtoWorld.new(false, false)
 	full_world.medium_stiffness = 0.0
 	full_world.nutrient_diffusion = 0.0
 	var last = null
@@ -433,7 +435,7 @@ func _test_energy_exchange() -> void:
 
 
 func _test_energy_rates_and_states() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.force_strength = 0.0
@@ -479,7 +481,7 @@ func _test_energy_rates_and_states() -> void:
 	_check(spent.state == ProtoConfig.State.SPENT, "SPENT holds for its dwell time")
 
 	# Metabolism scale multiplies rates.
-	var scaled: ProtoWorld = ProtoWorld.new(false)
+	var scaled: ProtoWorld = ProtoWorld.new(false, false)
 	scaled.medium_stiffness = 0.0
 	scaled.nutrient_diffusion = 0.0
 	scaled.force_strength = 0.0
@@ -494,7 +496,7 @@ func _test_energy_rates_and_states() -> void:
 	_check(_near(fast.energy, scale_expected, 0.0001), "metabolism scale doubles net REST change (got %.4f)" % fast.energy)
 
 	# Darkness removes absorption; REST only leaks.
-	var dark: ProtoWorld = ProtoWorld.new(false)
+	var dark: ProtoWorld = ProtoWorld.new(false, false)
 	dark.medium_stiffness = 0.0
 	dark.nutrient_diffusion = 0.0
 	dark.force_strength = 0.0
@@ -548,7 +550,7 @@ func _test_energy_rates_and_states() -> void:
 
 func _test_state_cycle() -> void:
 	# A lone unit in light runs a full cycle REST -> ACTIVE -> CHARGED -> ACTIVE -> SPENT -> REST.
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 1.0
@@ -596,7 +598,7 @@ func _test_state_cycle() -> void:
 
 
 func _test_goal_success_and_reset() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 0.0
@@ -623,7 +625,7 @@ func _test_goal_success_and_reset() -> void:
 	_check(w.step_count == 301, "step_count counts steps")
 
 	# Dropping below 20 active resets the hold timer.
-	var r: ProtoWorld = ProtoWorld.new(false)
+	var r: ProtoWorld = ProtoWorld.new(false, false)
 	r.medium_stiffness = 0.0
 	r.nutrient_diffusion = 0.0
 	r.light = 0.0
@@ -653,7 +655,7 @@ func _test_goal_success_and_reset() -> void:
 
 func _test_goal_dormancy_and_extinction() -> void:
 	# Empty world -> extinction after the first step.
-	var e: ProtoWorld = ProtoWorld.new(false)
+	var e: ProtoWorld = ProtoWorld.new(false, false)
 	e.medium_stiffness = 0.0
 	e.nutrient_diffusion = 0.0
 	e.step()
@@ -663,7 +665,7 @@ func _test_goal_dormancy_and_extinction() -> void:
 	e.step()
 	_check(e.goal_state == ProtoConfig.Goal.EXTINCT and _near(e.time, 2.0 / 60.0), "extinction is sticky and time continues")
 	# Clearing a non-empty world resets the goal; empty step extinguishes it again.
-	var c: ProtoWorld = ProtoWorld.new(false)
+	var c: ProtoWorld = ProtoWorld.new(false, false)
 	c.medium_stiffness = 0.0
 	c.nutrient_diffusion = 0.0
 	c.seed_random(1, 5)
@@ -673,7 +675,7 @@ func _test_goal_dormancy_and_extinction() -> void:
 	_check(c.goal_state == ProtoConfig.Goal.EXTINCT, "cleared empty world goes EXTINCT on step")
 
 	# Dormancy: no active units for 10 seconds while units still exist.
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 0.0
@@ -694,7 +696,7 @@ func _test_goal_dormancy_and_extinction() -> void:
 	_check(w.goal_state == ProtoConfig.Goal.DORMANT and _near(w.dormant_timer, 10.0, 0.0001), "dormancy is sticky")
 	_check(u != null, "dormant world still contains units")
 	# Any active period breaks a partial dormancy countdown.
-	var p: ProtoWorld = ProtoWorld.new(false)
+	var p: ProtoWorld = ProtoWorld.new(false, false)
 	p.medium_stiffness = 0.0
 	p.nutrient_diffusion = 0.0
 	p.light = 0.0
@@ -713,7 +715,7 @@ func _test_goal_dormancy_and_extinction() -> void:
 
 func _test_dark_world_goes_dormant() -> void:
 	# Without light the seeded population has no active units, so it goes dormant.
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 0.0
@@ -729,7 +731,7 @@ func _test_dark_world_goes_dormant() -> void:
 			all_rest = false
 	_check(all_rest, "dark seeded units remain REST without light")
 	# With light, some seeded units activate and the world does not go dormant.
-	var lit: ProtoWorld = ProtoWorld.new(false)
+	var lit: ProtoWorld = ProtoWorld.new(false, false)
 	lit.medium_stiffness = 0.0
 	lit.nutrient_diffusion = 0.0
 	lit.light = 1.0
@@ -744,7 +746,7 @@ func _test_dark_world_goes_dormant() -> void:
 
 
 func _test_seed_random() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.seed_random(5, 1000)
@@ -785,7 +787,7 @@ func _test_seed_random() -> void:
 
 func _test_determinism() -> void:
 	for wrap_mode in [false, true]:
-		var a: ProtoWorld = ProtoWorld.new(false)
+		var a: ProtoWorld = ProtoWorld.new(false, false)
 		a.set_wrap(wrap_mode)
 		a.seed_random(4242, 80)
 		for i in 600:
@@ -794,7 +796,7 @@ func _test_determinism() -> void:
 		var goal_a: int = a.goal_state
 		var timer_a: float = a.goal_timer
 
-		var b: ProtoWorld = ProtoWorld.new(false)
+		var b: ProtoWorld = ProtoWorld.new(false, false)
 		b.set_wrap(wrap_mode)
 		b.seed_random(4242, 80)
 		for i in 600:
@@ -815,7 +817,7 @@ func _cell_center(col: int, row: int, w: ProtoWorld) -> Vector2:
 
 
 func _test_nutrient_field() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	_check(w.nutrient.size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "nutrient field is 32x20")
@@ -900,7 +902,7 @@ func _test_nutrient_field() -> void:
 
 
 func _nutrient_world(regrow: float = 0.0) -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.force_strength = 0.0
 	w.exchange_rate = 0.0
 	w.metabolism_scale = 1.0
@@ -1148,7 +1150,7 @@ func _test_nutrient_regeneration() -> void:
 
 
 func _oasis_world() -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 0.0
@@ -1159,7 +1161,7 @@ func _oasis_world() -> ProtoWorld:
 
 
 func _test_goal_modes_and_oasis() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	_check(w.goal_mode == ProtoConfig.GoalMode.PETRI_DISH, "default goal mode is the Petri dish challenge")
@@ -1177,7 +1179,7 @@ func _test_goal_modes_and_oasis() -> void:
 	_check(m.quadrant_active == [1, 1, 1, 1], "quadrant attribution follows the two midlines (got %s)" % str(m.quadrant_active))
 
 	# Switching mode resets goal state/timers but keeps units, time, steps and nutrient.
-	var s: ProtoWorld = ProtoWorld.new(false)
+	var s: ProtoWorld = ProtoWorld.new(false, false)
 	s.medium_stiffness = 0.0
 	s.nutrient_diffusion = 0.0
 	s.seed_random(9, 80)
@@ -1297,7 +1299,7 @@ func _test_goal_modes_and_oasis() -> void:
 
 
 func _test_snapshot_environment() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.seed_random(21, 20)
@@ -1306,13 +1308,13 @@ func _test_snapshot_environment() -> void:
 	var snap: Array = w.snapshot()
 	_check(snap.size() == 21, "snapshot has one entry per unit plus environment metadata")
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 30, "snapshot metadata has thirty fields")
+	_check(meta.size() == 35, "snapshot metadata has thirty-five fields")
 	_check(meta[0] == w.goal_mode, "snapshot stores goal_mode")
 	_check(meta[1] == w.quadrant_active, "snapshot stores quadrant_active")
 	_check(meta[2].size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "snapshot stores the full nutrient field")
 	_check(meta[3] == w.nutrient_regrow_rate and meta[4] == w.nutrient_use_scale, "snapshot stores environment parameters")
 	_check(_near(float(meta[29]), w.taxis_strength), "snapshot metadata stores taxis strength")
-	var other: ProtoWorld = ProtoWorld.new(false)
+	var other: ProtoWorld = ProtoWorld.new(false, false)
 	other.medium_stiffness = 0.0
 	other.nutrient_diffusion = 0.0
 	other.seed_random(21, 20)
@@ -1320,7 +1322,7 @@ func _test_snapshot_environment() -> void:
 		other.step()
 	other.paint_nutrient(Vector2(420, 420), 40.0, -0.5)
 	_check(w.snapshot() != other.snapshot(), "snapshot differs when only the nutrient field differs")
-	var third: ProtoWorld = ProtoWorld.new(false)
+	var third: ProtoWorld = ProtoWorld.new(false, false)
 	third.medium_stiffness = 0.0
 	third.nutrient_diffusion = 0.0
 	third.seed_random(21, 20)
@@ -1331,7 +1333,7 @@ func _test_snapshot_environment() -> void:
 
 
 func _test_stress_bounds() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.light = 3.0
 	w.metabolism_scale = 2.0
 	w.force_strength = 120.0
@@ -1362,7 +1364,7 @@ func _genes(eff: float, mot: float, fec: float, lon: float) -> PackedFloat32Arra
 
 
 func _test_genes_spawn_and_seed() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	var d = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 200), 0.5)
@@ -1375,7 +1377,7 @@ func _test_genes_spawn_and_seed() -> void:
 	var wrong = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(280, 200), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array([1.1, 1.1]))
 	_check(wrong.genes.size() == 4 and _near(wrong.genes[0], 1.0) and _near(wrong.genes[3], 1.0), "wrong-length gene array falls back to defaults")
 
-	var s: ProtoWorld = ProtoWorld.new(false)
+	var s: ProtoWorld = ProtoWorld.new(false, false)
 	s.medium_stiffness = 0.0
 	s.nutrient_diffusion = 0.0
 	s.seed_random(123, 40)
@@ -1400,7 +1402,7 @@ func _test_genes_spawn_and_seed() -> void:
 	_check(s.dominant_lineage_count == 1 and s.dominant_lineage_id == 1, "all-equal lineage counts pick the smallest lineage id")
 	_check(_near(s.dominant_lineage_mean_generation, 0.0) and s.dominant_lineage_mean_genes == s.units[0].genes, "dominant lineage metrics come from the first unit")
 
-	var t: ProtoWorld = ProtoWorld.new(false)
+	var t: ProtoWorld = ProtoWorld.new(false, false)
 	t.medium_stiffness = 0.0
 	t.nutrient_diffusion = 0.0
 	t.seed_random(123, 40)
@@ -1412,7 +1414,7 @@ func _test_genes_spawn_and_seed() -> void:
 
 func _test_gene_effects() -> void:
 	# Efficiency multiplies light uptake.
-	var e: ProtoWorld = ProtoWorld.new(false)
+	var e: ProtoWorld = ProtoWorld.new(false, false)
 	e.medium_stiffness = 0.0
 	e.nutrient_diffusion = 0.0
 	e.force_strength = 0.0
@@ -1509,7 +1511,7 @@ func _test_division() -> void:
 	_check(w.max_generation == 1 and w.living_lineages == 1 and w.unit_count() == 2, "division updates generation and lineage stats")
 
 	# Mutation actually happens over repeated divisions and stays in bounds.
-	var mut: ProtoWorld = ProtoWorld.new(false)
+	var mut: ProtoWorld = ProtoWorld.new(false, false)
 	mut.medium_stiffness = 0.0
 	mut.nutrient_diffusion = 0.0
 	mut.rng.seed = 2024
@@ -1917,7 +1919,7 @@ func _test_v05_lj_pair_matrix() -> void:
 	_check(_near(far[0].x, 0.0, 0.0001) and _near(far[1].x, 0.0, 0.0001), "pair beyond effect range feels no LJ force")
 
 func _medium_world() -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.light = 0.0
 	w.metabolism_scale = 0.0
 	w.force_strength = 0.0
@@ -1928,7 +1930,7 @@ func _medium_world() -> ProtoWorld:
 
 
 func _test_v05_medium_initialization() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	var total: int = ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
 	_check(w.medium_mass.size() == total and w.medium_velocity.size() == total, "medium field arrays cover all grid cells")
 	_check(w.solid_fraction.size() == total and w.free_volume.size() == total, "medium derived arrays cover all grid cells")
@@ -1960,14 +1962,14 @@ func _test_v05_medium_initialization() -> void:
 
 
 func _test_v05_medium_solid_fraction_and_overlap() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	var pos := Vector2(420, 420)
 	for i in 20:
 		w.spawn_unit(ProtoConfig.Kind.CRYSTAL, pos + Vector2(0.01 * i, 0.0), 0.5, ProtoConfig.State.SPENT)
 	_check(_near(w.cell_solid_fraction_at(pos), ProtoConfig.MEDIUM_MAX_SOLID_FRACTION, 0.00001), "heavy overlap clamps solid fraction at the configured maximum")
 	_check(_near(w.medium_availability_at(pos), 1.0 - ProtoConfig.MEDIUM_MAX_SOLID_FRACTION, 0.00001), "clamped solid fraction leaves the minimum availability")
 	_check(w.medium_free_fraction_at(pos) >= 0.05 - 0.00001, "free volume never collapses to zero")
-	var w2: ProtoWorld = ProtoWorld.new(false)
+	var w2: ProtoWorld = ProtoWorld.new(false, false)
 	var p1 := Vector2(420, 420)
 	var p2 := Vector2(430, 430)
 	var u1 = w2.spawn_unit(ProtoConfig.Kind.MOTE, p1, 0.5, ProtoConfig.State.SPENT)
@@ -2127,14 +2129,14 @@ func _test_v05_medium_availability_limits_absorption() -> void:
 
 
 func _test_v05_medium_snapshot_and_reset() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.set_wrap(true)
 	w.seed_random(5, 30)
 	for i in 5:
 		w.step()
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 30, "snapshot metadata has thirty fields")
+	_check(meta.size() == 35, "snapshot metadata has thirty-five fields")
 	_check(meta[11] == w.medium_mass, "snapshot stores a copy of medium mass")
 	_check(meta[12] == Array(w.medium_velocity), "snapshot stores medium velocity")
 	_check(_near(meta[13], w.medium_drag) and _near(meta[14], w.medium_stiffness) and _near(meta[15], w.nutrient_diffusion), "snapshot stores medium parameters")
@@ -2157,7 +2159,7 @@ func _test_v05_medium_snapshot_and_reset() -> void:
 
 
 func _test_v05_medium_extreme_parameters() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false)
+	var w: ProtoWorld = ProtoWorld.new(false, false)
 	w.medium_stiffness = ProtoConfig.MEDIUM_STIFFNESS_MAX
 	w.medium_drag = ProtoConfig.MEDIUM_DRAG_MAX
 	w.nutrient_diffusion = ProtoConfig.NUTRIENT_DIFFUSION_MAX
@@ -2193,7 +2195,7 @@ func _test_v05_medium_extreme_parameters() -> void:
 			units_ok = false
 	_check(units_ok, "extreme parameters keep units finite and in bounds")
 	var snap: Array = w.snapshot()
-	_check(snap[snap.size() - 1].size() == 30, "extreme world snapshot keeps thirty metadata fields")
+	_check(snap[snap.size() - 1].size() == 35, "extreme world snapshot keeps thirty-five metadata fields")
 
 
 func _test_v04_exchange_matrix() -> void:
@@ -2234,12 +2236,12 @@ func _test_v04_death_return_scale() -> void:
 
 
 func _test_v03_determinism() -> void:
-	var a: ProtoWorld = ProtoWorld.new(false)
+	var a: ProtoWorld = ProtoWorld.new(false, false)
 	a.set_wrap(true)
 	a.seed_random(31337, 80)
 	for i in 2400:
 		a.step()
-	var b: ProtoWorld = ProtoWorld.new(false)
+	var b: ProtoWorld = ProtoWorld.new(false, false)
 	b.set_wrap(true)
 	b.seed_random(31337, 80)
 	for i in 2400:
@@ -2545,7 +2547,7 @@ func _test_v06_snapshot_and_reset() -> void:
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
 	_check(entry.size() == 24, "unit snapshot entry has twenty-four fields")
-	_check(meta.size() == 30, "snapshot metadata has thirty fields")
+	_check(meta.size() == 35, "snapshot metadata has thirty-five fields")
 	_check(typeof(entry[20]) == TYPE_ARRAY and entry[20].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[20][0]), 0.12), "snapshot stores a copy of gut channels")
 	_check(typeof(entry[21]) == TYPE_ARRAY and entry[21].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[21][2]), 0.07), "snapshot stores a copy of waste channels")
 	_check(int(entry[22]) == u.aggregate_size, "snapshot stores aggregate size")
@@ -2555,7 +2557,7 @@ func _test_v06_snapshot_and_reset() -> void:
 	_check(_near(float(meta[19]), 1.25) and _near(float(meta[20]), 2.5) and _near(float(meta[21]), 0.75), "snapshot metadata includes metabolism totals")
 	_check(int(meta[22]) == w.aggregate_count and int(meta[23]) == w.aggregated_units, "snapshot metadata includes aggregate counters")
 
-	var t: ProtoWorld = ProtoWorld.new(false)
+	var t: ProtoWorld = ProtoWorld.new(false, false)
 	t.medium_stiffness = 0.0
 	t.nutrient_diffusion = 0.0
 	t.seed_random(4321, 12)
@@ -2573,7 +2575,7 @@ func _test_v06_snapshot_and_reset() -> void:
 			seed_ok = false
 	_check(seed_ok, "seed_random fills complex molecules uniformly and keeps free channel totals")
 	_check(t.uptake_total == 0.0 and t.digest_total == 0.0 and t.excrete_total == 0.0 and t.aggregate_count == 0 and t.aggregated_units == 0, "seed_random resets complex metabolism and aggregate stats")
-	var t2: ProtoWorld = ProtoWorld.new(false)
+	var t2: ProtoWorld = ProtoWorld.new(false, false)
 	t2.medium_stiffness = 0.0
 	t2.nutrient_diffusion = 0.0
 	t2.seed_random(4321, 12)
@@ -2785,7 +2787,7 @@ func _test_v07_membrane_stats_and_snapshot() -> void:
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
 	_check(snap[0].size() == 24, "membrane snapshot keeps unit entries at twenty-four fields")
-	_check(meta.size() == 30, "membrane snapshot metadata has thirty fields")
+	_check(meta.size() == 35, "membrane snapshot metadata has thirty-five fields")
 	_check(meta[24] == w.membrane_inside and _near(float(meta[25]), w.membrane_permeability) and int(meta[26]) == 1 and int(meta[27]) == 1 and int(meta[28]) == 2, "snapshot metadata includes membrane mask, permeability, compartments, enclosed units and cell count")
 	_check(_near(float(meta[29]), w.taxis_strength), "snapshot metadata includes taxis strength")
 
@@ -2811,8 +2813,8 @@ func _test_v07_membrane_stats_and_snapshot() -> void:
 	_check(w.inside_membrane_at(Vector2(100.0, 100.0)) == false, "empty membrane mask reports outside everywhere")
 
 	# Membrane worlds remain deterministic across full steps.
-	var d1: ProtoWorld = ProtoWorld.new(false)
-	var d2: ProtoWorld = ProtoWorld.new(false)
+	var d1: ProtoWorld = ProtoWorld.new(false, false)
+	var d2: ProtoWorld = ProtoWorld.new(false, false)
 	d1.seed_random(777, 8)
 	d2.seed_random(777, 8)
 	d1.paint_membrane(Vector2(600.0, 400.0), ProtoConfig.MEMBRANE_BRUSH_RADIUS, true)
@@ -2957,7 +2959,7 @@ func _test_v071_rotation() -> void:
 
 	# seed_random gives non-rods deterministic orientation and spin while
 	# preserving the existing RNG stream for everything else.
-	var seeded: ProtoWorld = ProtoWorld.new(false)
+	var seeded: ProtoWorld = ProtoWorld.new(false, false)
 	seeded.seed_random(12345, 60)
 	var spin_ok: bool = true
 	var rod_zero_ok: bool = true
@@ -2976,7 +2978,7 @@ func _test_v071_rotation() -> void:
 	_check(spin_ok, "seeded non-rod headings and spins stay in bounds")
 	_check(rod_zero_ok, "seeded rods start without free spin")
 	_check(non_rod_spinning > 0, "seed_random gives non-rods an initial spin")
-	var seeded2: ProtoWorld = ProtoWorld.new(false)
+	var seeded2: ProtoWorld = ProtoWorld.new(false, false)
 	seeded2.seed_random(12345, 60)
 	for i in 5:
 		seeded.step()
@@ -3113,7 +3115,7 @@ func _test_v08_sensing_and_steering() -> void:
 	var snap_world: ProtoWorld = _taxis_world()
 	snap_world.taxis_strength = 1.75
 	var snap_meta: Array = snap_world.snapshot()
-	_check(snap_meta[snap_meta.size() - 1].size() == 30, "taxis snapshot metadata has thirty fields")
+	_check(snap_meta[snap_meta.size() - 1].size() == 35, "taxis snapshot metadata has thirty-five fields")
 	_check(_near(float(snap_meta[snap_meta.size() - 1][29]), 1.75), "snapshot stores taxis_strength")
 	var d1: ProtoWorld = _taxis_world()
 	var d2: ProtoWorld = _taxis_world()
@@ -3135,8 +3137,304 @@ func _test_v08_sensing_and_steering() -> void:
 	_check(_near(keep.taxis_strength, 1.4), "seed_random keeps taxis_strength")
 
 
+
+func _signal_world() -> ProtoWorld:
+	var w: ProtoWorld = ProtoWorld.new(false, true)
+	w.light = 0.0
+	w.metabolism_scale = 0.0
+	w.force_strength = 0.0
+	w.exchange_rate = 0.0
+	w.medium_stiffness = 0.0
+	w.medium_drag = 0.0
+	w.nutrient_diffusion = 0.0
+	w.nutrient_regrow_rate = 0.0
+	w.taxis_strength = 0.0
+	w.signal_diffusion = 0.0
+	w.signal_decay = 0.0
+	return w
+
+
+func _test_v010_signal_field() -> void:
+	var center := Vector2(640.0, 400.0)
+	var center_pos := center
+
+	# Defaults and disabled mode.
+	var fresh: ProtoWorld = ProtoWorld.new()
+	_check(fresh.signal_enabled, "signal field is enabled by default")
+	_check(fresh.signal_field.size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "signal field uses the environment grid")
+	_check(fresh.total_signal() == 0.0 and fresh.quorum_units == 0, "signal field starts empty")
+	_check(_near(fresh.signal_diffusion, ProtoConfig.SIGNAL_DIFFUSION_DEFAULT) and _near(fresh.signal_decay, ProtoConfig.SIGNAL_DECAY_DEFAULT) and _near(fresh.signal_sensitivity, ProtoConfig.SIGNAL_SENSITIVITY_DEFAULT), "signal parameter defaults match config")
+	var disabled: ProtoWorld = ProtoWorld.new(false, false)
+	_check(not disabled.signal_enabled, "signal field can be disabled explicitly")
+
+	# Emission: state and kind scaling, saturation, and disabled silence.
+	var w: ProtoWorld = _signal_world()
+	var mote_pos := Vector2(660.0, 420.0)
+	var mote = w.spawn_unit(ProtoConfig.Kind.MOTE, mote_pos, 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	var rest_emit: float = w.signal_at(mote_pos)
+	w.signal_field.fill(0.0)
+	w._emit_signal(1.0)
+	rest_emit = w.signal_at(mote_pos)
+	var expected_rest: float = ProtoConfig.SIGNAL_EMISSION_RATE * ProtoConfig.SIGNAL_STATE_EMISSION[ProtoConfig.State.REST] * ProtoConfig.KIND_SIGNAL_EMISSION[ProtoConfig.Kind.MOTE]
+	_check(_near(rest_emit, expected_rest, 0.00001), "REST units emit signal at the configured rate")
+	w.signal_field.fill(0.0)
+	mote.state = ProtoConfig.State.CHARGED
+	w._emit_signal(1.0)
+	var charged_emit: float = w.signal_at(mote_pos)
+	_check(charged_emit > rest_emit, "CHARGED units emit more signal than REST units")
+	w.signal_field.fill(0.0)
+	mote.state = ProtoConfig.State.SPENT
+	w._emit_signal(1.0)
+	_check(w.signal_at(mote_pos) < rest_emit, "SPENT units emit less signal than REST units")
+	for i in 20:
+		mote.state = ProtoConfig.State.CHARGED
+		w._emit_signal(1.0)
+	_check(_near(w.signal_at(mote_pos), ProtoConfig.SIGNAL_MAX), "signal concentration saturates at SIGNAL_MAX")
+	w.signal_enabled = false
+	w.signal_field.fill(0.0)
+	w._emit_signal(1.0)
+	_check(w.total_signal() == 0.0, "disabled signal field receives no emission")
+	w.signal_enabled = true
+	w.clear()
+	var spore = w.spawn_unit(ProtoConfig.Kind.SPORE, mote_pos, 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	w._emit_signal(1.0)
+	var spore_signal: float = w.signal_at(mote_pos)
+	w.clear()
+	var crystal = w.spawn_unit(ProtoConfig.Kind.CRYSTAL, mote_pos, 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	w._emit_signal(1.0)
+	_check(spore_signal > w.signal_at(mote_pos), "SPORE emits more signal than CRYSTAL")
+
+	# Decay is exponential.
+	var dw: ProtoWorld = _signal_world()
+	dw.signal_decay = 0.5
+	dw.signal_field[dw.cell_index_at(center_pos)] = 1.0
+	dw._evolve_signal(0.5)
+	_check(_near(dw.signal_at(center_pos), exp(-0.25), 0.00001), "signal decay is exponential")
+
+	# Diffusion spreads to orthogonal neighbours and conserves an interior mass.
+	var diff_w: ProtoWorld = _signal_world()
+	diff_w.signal_diffusion = 0.4
+	var cidx: int = diff_w.cell_index_at(center_pos)
+	diff_w.signal_field[cidx] = 1.0
+	diff_w._evolve_signal(0.5)
+	_check(_near(diff_w.signal_field[cidx], 0.8, 0.00001), "diffusion leaves 1 - coeff at the source cell")
+	_check(_near(diff_w.signal_field[cidx - 1], 0.05, 0.00001) and _near(diff_w.signal_field[cidx + 1], 0.05, 0.00001) and _near(diff_w.signal_field[cidx - ProtoConfig.ENV_COLS], 0.05, 0.00001) and _near(diff_w.signal_field[cidx + ProtoConfig.ENV_COLS], 0.05, 0.00001), "diffusion sends coeff/4 to orthogonal neighbours")
+	_check(_near(diff_w.total_signal(), 1.0, 0.00001), "interior signal diffusion conserves mass")
+
+	# Membrane permeability gates signal diffusion.
+	for perm in [0.0, 1.0]:
+		var mw: ProtoWorld = _signal_world()
+		mw.signal_diffusion = 0.4
+		mw.membrane_permeability = perm
+		mw.membrane_inside[cidx] = 1
+		mw._refresh_membranes()
+		_check(mw.compartment_count == 1, "precondition: single-cell compartment for signal diffusion")
+		mw.signal_field[cidx] = 1.0
+		mw._evolve_signal(0.5)
+		var outside: float = mw.signal_field[cidx + 1]
+		_check(_near(mw.signal_field[cidx], 0.8 if perm > 0.5 else 1.0, 0.00001), "compartment signal level follows permeability %s" % str(perm))
+		_check(_near(outside, 0.05 if perm > 0.5 else 0.0, 0.00001), "membrane %s signal cross-wall flux" % ("allows" if perm > 0.5 else "blocks"))
+
+	# Advection carries signal with the medium and stops at a membrane wall.
+	var aw: ProtoWorld = _signal_world()
+	aw.medium_velocity.fill(Vector2(100.0, 0.0))
+	aw.signal_field[cidx] = 1.0
+	aw._evolve_signal(0.2)
+	_check(aw.signal_field[cidx] < 1.0 and aw.signal_field[cidx + 1] > 0.0, "medium flow advects signal downstream")
+	var ww: ProtoWorld = _signal_world()
+	ww.medium_velocity.fill(Vector2(100.0, 0.0))
+	ww.membrane_inside[cidx] = 1
+	ww._refresh_membranes()
+	ww.signal_field[cidx] = 1.0
+	ww._evolve_signal(0.2)
+	_check(_near(ww.signal_field[cidx], 1.0) and _near(ww.signal_field[cidx + 1], 0.0), "membrane wall blocks signal advection")
+
+	# Gradient: uniform field is zero; increasing to the right points +x.
+	var gw: ProtoWorld = _signal_world()
+	gw.signal_field.fill(0.5)
+	_check(gw.signal_gradient_at(center_pos) == Vector2.ZERO, "uniform signal has zero gradient")
+	gw.signal_field.fill(0.0)
+	gw.signal_field[cidx] = 0.2
+	gw.signal_field[cidx + 1] = 0.8
+	gw.signal_field[cidx - 1] = 0.2
+	var grad: Vector2 = gw.signal_gradient_at(center_pos)
+	_check(grad.x > 0.0 and _near(grad.y, 0.0, 0.00001), "signal gradient points toward higher concentration")
+	gw.membrane_inside[cidx] = 1
+	gw._refresh_membranes()
+	_check(gw.signal_gradient_at(center_pos) == Vector2.ZERO, "membrane wall blocks signal sensing")
+	var wrap_w: ProtoWorld = _signal_world()
+	wrap_w.wrap = true
+	var edge: Vector2 = Vector2(20.0, 420.0)
+	var eidx: int = wrap_w.cell_index_at(edge)
+	wrap_w.signal_field[eidx + 1] = 0.9
+	wrap_w.signal_field[wrap_w.cell_index_at(Vector2(620.0, 420.0))] = 0.1
+	_check(wrap_w.signal_gradient_at(edge).x > 0.0, "signal gradient wraps across edges when wrapping is on")
+
+	# Reset and tunable persistence.
+	w.signal_diffusion = 0.12
+	w.signal_decay = 0.4
+	w.signal_sensitivity = 1.6
+	w.signal_field[cidx] = 0.7
+	w.quorum_units = 3
+	w.clear()
+	_check(w.total_signal() == 0.0 and w.quorum_units == 0, "clear resets the signal field and quorum count")
+	_check(_near(w.signal_diffusion, 0.12) and _near(w.signal_decay, 0.4) and _near(w.signal_sensitivity, 1.6), "clear keeps signal tunables")
+	w.signal_field[cidx] = 0.7
+	w.quorum_units = 2
+	w.seed_random(9, 12)
+	_check(w.total_signal() == 0.0 and w.quorum_units == 0, "seed_random clears the old signal field and quorum count")
+	w.step()
+	_check(w.total_signal() > 0.0, "seeded units emit signal on the next step")
+	w.reset_signal()
+	_check(w.total_signal() == 0.0 and w.quorum_units == 0, "reset_signal clears field and quorum count")
+
+	# Snapshot metadata fields 30..34 and determinism/extreme bounds.
+	var s1: ProtoWorld = ProtoWorld.new(false, true)
+	s1.seed_random(31, 16)
+	s1.signal_diffusion = 0.11
+	s1.signal_decay = 0.35
+	s1.signal_sensitivity = 1.4
+	var s2: ProtoWorld = ProtoWorld.new(false, true)
+	s2.seed_random(31, 16)
+	s2.signal_diffusion = 0.11
+	s2.signal_decay = 0.35
+	s2.signal_sensitivity = 1.4
+	for i in 40:
+		s1.step()
+		s2.step()
+	_check(s1.snapshot() == s2.snapshot(), "signal field simulation is deterministic for the same seed")
+	var meta: Array = s1.snapshot()[s1.snapshot().size() - 1]
+	_check(meta.size() == 35, "signal snapshot metadata has thirty-five fields")
+	_check(meta[30] == s1.signal_field, "snapshot stores the signal field")
+	_check(_near(float(meta[31]), 0.11) and _near(float(meta[32]), 0.35) and _near(float(meta[33]), 1.4) and meta[34] == true, "snapshot stores signal parameters and enabled flag")
+	var disabled_meta: Array = ProtoWorld.new(false, false).snapshot()[0]
+	_check(disabled_meta.size() == 35 and disabled_meta[34] == false, "disabled signal world snapshot records enabled=false")
+	var ex: ProtoWorld = ProtoWorld.new(false, true)
+	ex.seed_random(17, 20)
+	ex.signal_diffusion = ProtoConfig.SIGNAL_DIFFUSION_MAX
+	ex.signal_decay = ProtoConfig.SIGNAL_DECAY_MAX
+	ex.signal_sensitivity = ProtoConfig.SIGNAL_SENSITIVITY_MAX
+	for i in 30:
+		ex.step()
+	for value in ex.signal_field:
+		if not is_finite(value) or value < 0.0 or value > ProtoConfig.SIGNAL_MAX + 0.0001:
+			_check(false, "extreme signal parameters stay finite and bounded")
+			break
+	_check(ex.quorum_units >= 0 and ex.quorum_units <= ex.unit_count(), "quorum count bounds hold under extreme signal parameters")
+	_check(ex.snapshot()[ex.snapshot().size() - 1].size() == 35, "extreme signal snapshot keeps thirty-five metadata fields")
+
+
+func _signal_pair_loss(level: float) -> float:
+	var w: ProtoWorld = _signal_world()
+	w.exchange_rate = 6.0
+	var a = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(660.0, 420.0), 0.2, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	var b = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(660.0, 420.0), 0.8, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	w.signal_field[w.cell_index_at(a.pos)] = level
+	var before: float = a.energy
+	w.step()
+	return a.energy - before
+
+
+func _test_v010_signal_steering_and_quorum() -> void:
+	var center := Vector2(660.0, 420.0)
+
+	# Steering toward a signal gradient.
+	var w: ProtoWorld = _signal_world()
+	w.signal_sensitivity = 1.0
+	var u = w.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.3, ProtoConfig.State.REST, PI / 2.0, PackedFloat32Array(), 0.0)
+	var cidx: int = w.cell_index_at(center)
+	w.signal_field.fill(0.0)
+	w.signal_field[cidx] = 0.1
+	w.signal_field[cidx + 1] = 0.8
+	w.step()
+	_check(u.ang_vel < -0.05, "signal gradient steers angular velocity toward the source")
+	_check(u.heading < PI / 2.0, "signal steering turns heading toward the source")
+
+	# Sensitivity 0 disables signal steering; higher sensitivity turns harder.
+	var off: ProtoWorld = _signal_world()
+	off.signal_sensitivity = 0.0
+	var off_unit = off.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.3, ProtoConfig.State.REST, PI / 2.0, PackedFloat32Array(), 0.0)
+	off.signal_field.fill(0.0)
+	off.signal_field[cidx] = 0.1
+	off.signal_field[cidx + 1] = 0.8
+	off.step()
+	_check(off_unit.ang_vel == 0.0 and _near(off_unit.heading, PI / 2.0), "signal sensitivity 0 leaves units unsteered")
+	var strong: ProtoWorld = _signal_world()
+	strong.signal_sensitivity = 2.0
+	var strong_unit = strong.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.3, ProtoConfig.State.REST, PI / 2.0, PackedFloat32Array(), 0.0)
+	strong.signal_field.fill(0.0)
+	strong.signal_field[cidx] = 0.1
+	strong.signal_field[cidx + 1] = 0.8
+	strong.step()
+	_check(absf(strong_unit.ang_vel) > absf(u.ang_vel), "higher signal sensitivity steers harder")
+
+	# Signal and nutrient gradients combine; each can act alone.
+	var signal_only: ProtoWorld = _signal_world()
+	signal_only.signal_sensitivity = 1.0
+	signal_only.reset_nutrient()
+	for row in ProtoConfig.ENV_ROWS:
+		for col in ProtoConfig.ENV_COLS:
+			signal_only.set_nutrient_at(Vector2((col + 0.5) * 40.0, (row + 0.5) * 40.0), 0.5)
+	signal_only.set_nutrient_at(Vector2(700.0, 420.0), 0.9)
+	signal_only.set_nutrient_at(Vector2(620.0, 420.0), 0.1)
+	var su = signal_only.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.3, ProtoConfig.State.REST, PI / 2.0, PackedFloat32Array(), 0.0)
+	signal_only.signal_field.fill(0.0)
+	signal_only.signal_field[cidx] = 0.1
+	signal_only.signal_field[cidx - 1] = 0.9
+	signal_only.step()
+	_check(su.ang_vel > 0.05 and su.heading > PI / 2.0, "signal gradient can steer opposite to the nutrient gradient")
+	var nutrient_only: ProtoWorld = _signal_world()
+	nutrient_only.taxis_strength = 1.0
+	nutrient_only.signal_sensitivity = 0.0
+	nutrient_only.reset_nutrient()
+	for row in ProtoConfig.ENV_ROWS:
+		for col in ProtoConfig.ENV_COLS:
+			nutrient_only.set_nutrient_at(Vector2((col + 0.5) * 40.0, (row + 0.5) * 40.0), 0.5)
+	nutrient_only.set_nutrient_at(Vector2(700.0, 420.0), 0.9)
+	nutrient_only.set_nutrient_at(Vector2(620.0, 420.0), 0.1)
+	var nu = nutrient_only.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.3, ProtoConfig.State.REST, PI / 2.0, PackedFloat32Array(), 0.0)
+	nutrient_only.signal_field.fill(0.0)
+	nutrient_only.signal_field[cidx] = 0.1
+	nutrient_only.signal_field[cidx - 1] = 0.9
+	nutrient_only.step()
+	_check(nu.ang_vel < -0.05 and nu.heading < PI / 2.0, "nutrient gradient steers when signal sensitivity is 0")
+
+	# Membrane wall blocks signal sensing for steering.
+	var wall: ProtoWorld = _signal_world()
+	wall.signal_sensitivity = 1.0
+	var wu = wall.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.3, ProtoConfig.State.REST, PI / 2.0, PackedFloat32Array(), 0.0)
+	wall.membrane_inside[cidx] = 1
+	wall._refresh_membranes()
+	wall.signal_field.fill(0.0)
+	wall.signal_field[cidx] = 0.1
+	wall.signal_field[cidx + 1] = 0.8
+	wall.step()
+	_check(wu.ang_vel == 0.0 and _near(wu.heading, PI / 2.0), "membrane wall blocks signal-based steering")
+
+	# Quorum detection and disabled mode.
+	var q: ProtoWorld = _signal_world()
+	q.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.3, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	q.spawn_unit(ProtoConfig.Kind.ROD, center + Vector2(0.0, 0.0), 0.3, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	q.signal_field[cidx] = ProtoConfig.SIGNAL_QUORUM_THRESHOLD + 0.05
+	q._recount()
+	_check(q.quorum_units == 2, "units in high-signal cells are counted as quorum sensing")
+	q.signal_field[cidx] = ProtoConfig.SIGNAL_QUORUM_THRESHOLD - 0.05
+	q._recount()
+	_check(q.quorum_units == 0, "units below the quorum threshold are not counted")
+	q.signal_field[cidx] = 0.9
+	q.signal_enabled = false
+	q._recount()
+	_check(q.quorum_units == 0, "disabled signal field reports no quorum units")
+
+	# Quorum boost augments contact energy exchange.
+	var low_loss: float = _signal_pair_loss(0.0)
+	var high_loss: float = _signal_pair_loss(0.9)
+	_check(low_loss > 0.0, "contact exchange moves energy between different-energy cells")
+	_check(high_loss > low_loss, "quorum signal boosts contact energy exchange")
+
+
 func _brownian_world(enabled: bool = true) -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new(enabled)
+	var w: ProtoWorld = ProtoWorld.new(enabled, false)
 	w.light = 0.0
 	w.metabolism_scale = 0.0
 	w.force_strength = 0.0
@@ -3212,8 +3510,8 @@ func _test_v09_brownian_motion() -> void:
 		d1.step()
 		d2.step()
 	_check(d1.snapshot() == d2.snapshot(), "Brownian motion is deterministic for the same seeded world")
-	var ds1: ProtoWorld = ProtoWorld.new(true)
-	var ds2: ProtoWorld = ProtoWorld.new(true)
+	var ds1: ProtoWorld = ProtoWorld.new(true, false)
+	var ds2: ProtoWorld = ProtoWorld.new(true, false)
 	ds1.seed_random(42, 20)
 	ds2.seed_random(42, 20)
 	for i in 30:
@@ -3225,7 +3523,7 @@ func _test_v09_brownian_motion() -> void:
 	for i in 30:
 		ds1.step()
 	_check(ds1.snapshot() == before, "seed_random replays the same Brownian stream")
-	var ds3: ProtoWorld = ProtoWorld.new(true)
+	var ds3: ProtoWorld = ProtoWorld.new(true, false)
 	ds3.seed_random(43, 20)
 	for i in 30:
 		ds3.step()
@@ -3278,7 +3576,7 @@ func _test_v09_gentle_division() -> void:
 		_check(mover.vel.length() < 40.0 and mchild.vel.length() < 40.0, "kind %d moving division does not produce a fast pop" % kind)
 
 	# With the LJ force active, the default-parameter division stays gentle.
-	var fw: ProtoWorld = ProtoWorld.new(false)
+	var fw: ProtoWorld = ProtoWorld.new(false, false)
 	fw.light = 0.0
 	fw.metabolism_scale = 0.0
 	fw.exchange_rate = 0.0

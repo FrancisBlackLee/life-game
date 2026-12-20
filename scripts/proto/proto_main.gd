@@ -34,11 +34,13 @@ var _speed_slider: HSlider
 var _speed_value: Label
 var _show_nutrient_button: CheckButton
 var _show_medium_button: CheckButton
+var _show_signal_button: CheckButton
 var _wrap_button: CheckButton
 var _params_button: Button
 var _evolution_button: Button
 var _nutrient_label: Label
 var _membrane_label: Label
+var _signal_label: Label
 var _max_generation_label: Label
 var _lineage_label: Label
 var _legend_row: HFlowContainer
@@ -69,6 +71,12 @@ var _membrane_permeability_slider: HSlider
 var _membrane_permeability_value: Label
 var _taxis_strength_slider: HSlider
 var _taxis_strength_value: Label
+var _signal_diffusion_slider: HSlider
+var _signal_diffusion_value: Label
+var _signal_decay_slider: HSlider
+var _signal_decay_value: Label
+var _signal_sensitivity_slider: HSlider
+var _signal_sensitivity_value: Label
 
 # Evolution statistics panel (collapsed by default).
 var _evolution_panel: PanelContainer
@@ -93,6 +101,7 @@ func _ready() -> void:
 	_view.set_world(_world)
 	_view.set_show_nutrient(_show_nutrient_button.button_pressed)
 	_view.set_show_medium(_show_medium_button.button_pressed)
+	_view.set_show_signal(_show_signal_button.button_pressed)
 	_select_kind(ProtoConfig.Kind.MOTE)
 	_randomize()
 
@@ -227,6 +236,11 @@ func _build_toolbar() -> PanelContainer:
 	_membrane_label.tooltip_text = "被细胞膜完全围住的封闭区室数量，以及处于区室内的存活单元数量"
 	stats_flow.add_child(_membrane_label)
 
+	_signal_label = _make_stat_label(112)
+	_signal_label.add_theme_color_override("font_color", ProtoConfig.COLOR_SIGNAL_HIGH)
+	_signal_label.tooltip_text = "培养皿平均信息素浓度，以及处于群体感应阈值以上的存活单元数量"
+	stats_flow.add_child(_signal_label)
+
 	# Row 2 (wrapping flow): kinds, tools, speed, nutrient overlay, wrap and
 	# the rule panel toggle. The flow container wraps gracefully at 1080 width.
 	var row2 := HFlowContainer.new()
@@ -310,6 +324,15 @@ func _build_toolbar() -> PanelContainer:
 	_show_medium_button.toggled.connect(_on_show_medium_toggled)
 	row2.add_child(_show_medium_button)
 
+	_show_signal_button = CheckButton.new()
+	_show_signal_button.text = "显示信号"
+	_show_signal_button.button_pressed = true
+	_show_signal_button.tooltip_text = ProtoConfig.SIGNAL_OVERLAY_TOOL_TIP
+	_show_signal_button.focus_mode = Control.FOCUS_NONE
+	_show_signal_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_show_signal_button.toggled.connect(_on_show_signal_toggled)
+	row2.add_child(_show_signal_button)
+
 	_wrap_button = CheckButton.new()
 	_wrap_button.text = "边界环绕"
 	_wrap_button.tooltip_text = "开启后，越过边界的单元从对边绕回（环形培养皿）"
@@ -336,10 +359,10 @@ func _build_toolbar() -> PanelContainer:
 func _build_params_panel() -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override("panel", _box(ProtoConfig.COLOR_PANEL, ProtoConfig.COLOR_PANEL_BORDER, 1, 10, 14, 10))
-	panel.custom_minimum_size = Vector2(320, 0)
+	panel.custom_minimum_size = Vector2(440, 0)
 	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 14)
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 12)
 	grid.add_theme_constant_override("v_separation", 8)
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel.add_child(grid)
@@ -415,6 +438,24 @@ func _build_params_panel() -> PanelContainer:
 	_taxis_strength_value = taxis_col[1]
 	_taxis_strength_slider.tooltip_text = ProtoConfig.TAXIS_STRENGTH_TOOL_TIP
 	_taxis_strength_slider.value_changed.connect(_on_taxis_strength_changed)
+
+	var signal_diffusion_col := _make_param_column(grid, "信号扩散", ProtoConfig.SIGNAL_DIFFUSION_MIN, ProtoConfig.SIGNAL_DIFFUSION_MAX, 0.01, ProtoConfig.SIGNAL_DIFFUSION_DEFAULT, "%.2f")
+	_signal_diffusion_slider = signal_diffusion_col[0]
+	_signal_diffusion_value = signal_diffusion_col[1]
+	_signal_diffusion_slider.tooltip_text = ProtoConfig.SIGNAL_DIFFUSION_TOOL_TIP
+	_signal_diffusion_slider.value_changed.connect(_on_signal_diffusion_changed)
+
+	var signal_decay_col := _make_param_column(grid, "信号衰减", ProtoConfig.SIGNAL_DECAY_MIN, ProtoConfig.SIGNAL_DECAY_MAX, 0.01, ProtoConfig.SIGNAL_DECAY_DEFAULT, "%.2f/s")
+	_signal_decay_slider = signal_decay_col[0]
+	_signal_decay_value = signal_decay_col[1]
+	_signal_decay_slider.tooltip_text = ProtoConfig.SIGNAL_DECAY_TOOL_TIP
+	_signal_decay_slider.value_changed.connect(_on_signal_decay_changed)
+
+	var signal_sensitivity_col := _make_param_column(grid, "信号敏感度", ProtoConfig.SIGNAL_SENSITIVITY_MIN, ProtoConfig.SIGNAL_SENSITIVITY_MAX, 0.01, ProtoConfig.SIGNAL_SENSITIVITY_DEFAULT, "%.2f")
+	_signal_sensitivity_slider = signal_sensitivity_col[0]
+	_signal_sensitivity_value = signal_sensitivity_col[1]
+	_signal_sensitivity_slider.tooltip_text = ProtoConfig.SIGNAL_SENSITIVITY_TOOL_TIP
+	_signal_sensitivity_slider.value_changed.connect(_on_signal_sensitivity_changed)
 
 	return panel
 
@@ -736,6 +777,7 @@ func _update_stats() -> void:
 	_max_generation_label.text = "世代  %d" % _world.max_generation
 	_lineage_label.text = "谱系  %d" % _world.living_lineages
 	_membrane_label.text = "区室  %d · 膜内 %d" % [_world.compartment_count, _world.enclosed_units]
+	_signal_label.text = "信号  %d%% · 感应 %d" % [int(roundf(_world.average_signal() * 100.0)), _world.quorum_units]
 	_update_evolution_display()
 	_update_goal_display()
 
@@ -909,6 +951,10 @@ func _on_show_medium_toggled(enabled: bool) -> void:
 	_view.set_show_medium(enabled)
 
 
+func _on_show_signal_toggled(enabled: bool) -> void:
+	_view.set_show_signal(enabled)
+
+
 func _on_medium_drag_changed(value: float) -> void:
 	_world.medium_drag = value
 	_medium_drag_value.text = "%.2f" % value
@@ -933,6 +979,21 @@ func _on_membrane_permeability_changed(value: float) -> void:
 func _on_taxis_strength_changed(value: float) -> void:
 	_world.taxis_strength = clampf(value, ProtoConfig.TAXIS_STRENGTH_MIN, ProtoConfig.TAXIS_STRENGTH_MAX)
 	_taxis_strength_value.text = "%.2f" % value
+
+
+func _on_signal_diffusion_changed(value: float) -> void:
+	_world.signal_diffusion = clampf(value, ProtoConfig.SIGNAL_DIFFUSION_MIN, ProtoConfig.SIGNAL_DIFFUSION_MAX)
+	_signal_diffusion_value.text = "%.2f" % value
+
+
+func _on_signal_decay_changed(value: float) -> void:
+	_world.signal_decay = clampf(value, ProtoConfig.SIGNAL_DECAY_MIN, ProtoConfig.SIGNAL_DECAY_MAX)
+	_signal_decay_value.text = "%.2f/s" % value
+
+
+func _on_signal_sensitivity_changed(value: float) -> void:
+	_world.signal_sensitivity = clampf(value, ProtoConfig.SIGNAL_SENSITIVITY_MIN, ProtoConfig.SIGNAL_SENSITIVITY_MAX)
+	_signal_sensitivity_value.text = "%.2f" % value
 
 
 func _on_goal_mode_selected(index: int) -> void:

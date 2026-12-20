@@ -346,3 +346,37 @@ const BROWNIAN_DEFAULT_SEED := 0x42524F57
 ## separate at this relative speed (px/s), split symmetrically.
 const DIVISION_SPAWN_GAP := 2.0
 const DIVISION_EJECT_SPEED := 16.0
+
+
+# --- v0.10 Chemical signal field and quorum sensing -------------------------
+## Units emit a diffusible chemical signal (pheromone) that is transported by
+## the medium, decays over time and is blocked by cell membranes. Units sense
+## the local signal gradient (signal taxis) and respond to high local
+## concentrations with stronger contact energy sharing (quorum sensing).
+const SIGNAL_MAX := 1.0
+const SIGNAL_DIFFUSION_DEFAULT := 0.08
+const SIGNAL_DIFFUSION_MIN := 0.0
+const SIGNAL_DIFFUSION_MAX := 0.5
+const SIGNAL_DECAY_DEFAULT := 0.25
+const SIGNAL_DECAY_MIN := 0.0
+const SIGNAL_DECAY_MAX := 2.0
+const SIGNAL_SENSITIVITY_DEFAULT := 1.0
+const SIGNAL_SENSITIVITY_MIN := 0.0
+const SIGNAL_SENSITIVITY_MAX := 2.0
+## Emission rate per unit (signal units per second) scaled by state and kind.
+const SIGNAL_EMISSION_RATE := 0.25
+const SIGNAL_STATE_EMISSION := [0.8, 1.0, 1.6, 0.25] # REST ACTIVE CHARGED SPENT
+const KIND_SIGNAL_EMISSION := [1.0, 0.85, 0.9, 1.2, 0.65]
+## Per-kind sensitivity to the signal gradient (MOTE ROD PLATE SPORE CRYSTAL).
+const KIND_SIGNAL_SENSE := [1.0, 0.8, 0.6, 1.25, 0.45]
+## Local concentration above which a unit counts as quorum-sensing.
+const SIGNAL_QUORUM_THRESHOLD := 0.45
+## Contact energy exchange bonus at the strongest quorum response.
+const SIGNAL_QUORUM_EXCHANGE_BONUS := 0.4
+const SIGNAL_GRADIENT_EPSILON := 0.001
+const COLOR_SIGNAL_LOW := Color("22113a")
+const COLOR_SIGNAL_HIGH := Color("b35cff")
+const SIGNAL_DIFFUSION_TOOL_TIP: String = "信息素在介质中向邻近格扩散的速率（受细胞膜通透性影响）"
+const SIGNAL_DECAY_TOOL_TIP: String = "信息素随时间的自然衰减速率（1/s，0 表示不衰减）"
+const SIGNAL_SENSITIVITY_TOOL_TIP: String = "单元感知信息素梯度并主动趋近的强度（0 关闭，2 最强）；高浓度区还会增强群体感应的能量共享"
+const SIGNAL_OVERLAY_TOOL_TIP: String = "显示或隐藏棋盘上的信息素叠层（紫色越亮浓度越高）"

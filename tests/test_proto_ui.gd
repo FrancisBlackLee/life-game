@@ -86,6 +86,8 @@ func _run() -> void:
 	await _test_v07_layout(main)
 	await _test_v08_taxis_ui(main)
 	await _test_v08_layout(main)
+	await _test_v10_signal_ui(main)
+	await _test_v10_layout(main)
 
 	main.queue_free()
 	await process_frame
@@ -119,6 +121,12 @@ func _test_initial_state(main) -> void:
 	_check(_near(main._taxis_strength_slider.value, ProtoConfig.TAXIS_STRENGTH_DEFAULT) and main._taxis_strength_value.text == "%.2f" % ProtoConfig.TAXIS_STRENGTH_DEFAULT, "taxis strength slider default")
 	_check(_near(main._world.taxis_strength, ProtoConfig.TAXIS_STRENGTH_DEFAULT), "world taxis strength default")
 	_check(main._show_nutrient_button.button_pressed == true and main._view.show_nutrient == true, "nutrient overlay is shown by default")
+	_check(main._show_signal_button.button_pressed == true and main._view.show_signal == true, "signal overlay is shown by default")
+	_check(main._signal_label.text == "信号  0% · 感应 0", "signal stat label starts empty")
+	_check(_near(main._signal_diffusion_slider.value, ProtoConfig.SIGNAL_DIFFUSION_DEFAULT) and main._signal_diffusion_value.text == "%.2f" % ProtoConfig.SIGNAL_DIFFUSION_DEFAULT, "signal diffusion slider default")
+	_check(_near(main._signal_decay_slider.value, ProtoConfig.SIGNAL_DECAY_DEFAULT) and main._signal_decay_value.text == "%.2f/s" % ProtoConfig.SIGNAL_DECAY_DEFAULT, "signal decay slider default")
+	_check(_near(main._signal_sensitivity_slider.value, ProtoConfig.SIGNAL_SENSITIVITY_DEFAULT) and main._signal_sensitivity_value.text == "%.2f" % ProtoConfig.SIGNAL_SENSITIVITY_DEFAULT, "signal sensitivity slider default")
+	_check(_near(main._world.signal_diffusion, ProtoConfig.SIGNAL_DIFFUSION_DEFAULT) and _near(main._world.signal_decay, ProtoConfig.SIGNAL_DECAY_DEFAULT) and _near(main._world.signal_sensitivity, ProtoConfig.SIGNAL_SENSITIVITY_DEFAULT), "world signal parameter defaults")
 	_check(_near(main._world.nutrient_regrow_rate, 0.04) and _near(main._world.nutrient_use_scale, 1.0), "world nutrient parameter defaults")
 	_check(_near(main._nutrient_regrow_slider.value, 0.04) and main._nutrient_regrow_value.text == "0.04/s", "nutrient regrow slider default")
 	_check(_near(main._nutrient_use_slider.value, 1.0) and main._nutrient_use_value.text == "1.00×", "nutrient use slider default")
@@ -607,6 +615,7 @@ func _quiet_eco(main) -> void:
 	# Deterministic scenario isolation: disable thermal random walk while
 	# testing goal/energy wiring with hand-placed clusters.
 	main._world.brownian_enabled = false
+	main._world.signal_enabled = false
 	main._light_slider.value = 0.0
 	main._force_slider.value = 0.0
 	main._exchange_slider.value = 0.0
@@ -1408,6 +1417,129 @@ func _test_v08_layout(main) -> void:
 		_check(panel_rect.end.x <= main.size.x + 0.5 and panel_rect.end.y <= main.size.y + 0.5, "params panel stays inside the window with taxis controls at %dx%d" % [win_size.x, win_size.y])
 		_check(view.size.x >= 480.0 - 0.5 and view.size.y >= 260.0 - 0.5, "board keeps usable size with taxis controls at %dx%d" % [win_size.x, win_size.y])
 		_check(_inside(view.world_rect(), Rect2(Vector2.ZERO, view.size)), "world rect fits with taxis controls at %dx%d" % [win_size.x, win_size.y])
+	main._params_button.button_pressed = false
+	main._evolution_button.button_pressed = false
+	root.size = Vector2i(1280, 800)
+	for i in 4:
+		await process_frame
+
+
+
+func _test_v10_signal_ui(main) -> void:
+	var world = main._world
+	main._clear()
+	_quiet_eco(main)
+	main._select_tool(ProtoConfig.Tool.SEED)
+	main._select_kind(ProtoConfig.Kind.MOTE)
+	_check(main._signal_label.text == "信号  0% · 感应 0", "clear resets the signal stat label")
+
+	# Signal overlay toggle.
+	_check(main._show_signal_button.button_pressed and main._view.show_signal, "signal overlay starts on")
+	_check(main._show_signal_button.tooltip_text == ProtoConfig.SIGNAL_OVERLAY_TOOL_TIP and main._show_signal_button.tooltip_text.contains("信息素"), "signal overlay toggle tooltip explains the overlay")
+	main._show_signal_button.button_pressed = false
+	_check(main._view.show_signal == false and main._show_signal_button.button_pressed == false, "signal overlay toggle hides the signal field")
+	_check(main._view.show_nutrient and main._view.show_medium, "hiding signal overlay leaves other overlays unchanged")
+	main._show_signal_button.button_pressed = true
+	_check(main._view.show_signal == true, "signal overlay toggle shows the signal field")
+
+	# Slider ranges, steps and tooltips.
+	_check(_near(main._signal_diffusion_slider.min_value, ProtoConfig.SIGNAL_DIFFUSION_MIN) and _near(main._signal_diffusion_slider.max_value, ProtoConfig.SIGNAL_DIFFUSION_MAX) and _near(main._signal_diffusion_slider.step, 0.01), "signal diffusion slider range and step")
+	_check(_near(main._signal_decay_slider.min_value, ProtoConfig.SIGNAL_DECAY_MIN) and _near(main._signal_decay_slider.max_value, ProtoConfig.SIGNAL_DECAY_MAX) and _near(main._signal_decay_slider.step, 0.01), "signal decay slider range and step")
+	_check(_near(main._signal_sensitivity_slider.min_value, ProtoConfig.SIGNAL_SENSITIVITY_MIN) and _near(main._signal_sensitivity_slider.max_value, ProtoConfig.SIGNAL_SENSITIVITY_MAX) and _near(main._signal_sensitivity_slider.step, 0.01), "signal sensitivity slider range and step")
+	_check(main._signal_diffusion_slider.tooltip_text == ProtoConfig.SIGNAL_DIFFUSION_TOOL_TIP and main._signal_diffusion_slider.tooltip_text.contains("扩散"), "signal diffusion tooltip explains spreading")
+	_check(main._signal_decay_slider.tooltip_text == ProtoConfig.SIGNAL_DECAY_TOOL_TIP and main._signal_decay_slider.tooltip_text.contains("衰减"), "signal decay tooltip explains fading")
+	_check(main._signal_sensitivity_slider.tooltip_text == ProtoConfig.SIGNAL_SENSITIVITY_TOOL_TIP and main._signal_sensitivity_slider.tooltip_text.contains("梯度"), "signal sensitivity tooltip explains sensing")
+
+	# Slider values write through to the world and the labels.
+	main._signal_diffusion_slider.value = 0.0
+	_check(_near(world.signal_diffusion, 0.0) and main._signal_diffusion_value.text == "0.00", "signal diffusion 0 updates the world and label")
+	main._signal_diffusion_slider.value = ProtoConfig.SIGNAL_DIFFUSION_MAX
+	_check(_near(world.signal_diffusion, ProtoConfig.SIGNAL_DIFFUSION_MAX) and main._signal_diffusion_value.text == "%.2f" % ProtoConfig.SIGNAL_DIFFUSION_MAX, "maximum signal diffusion updates the world and label")
+	main._signal_diffusion_slider.value = 0.21
+	_check(_near(world.signal_diffusion, 0.21) and main._signal_diffusion_value.text == "0.21", "fractional signal diffusion updates the world and label")
+	main._signal_diffusion_slider.value = ProtoConfig.SIGNAL_DIFFUSION_DEFAULT
+
+	main._signal_decay_slider.value = 0.0
+	_check(_near(world.signal_decay, 0.0) and main._signal_decay_value.text == "0.00/s", "signal decay 0 updates the world and label")
+	main._signal_decay_slider.value = ProtoConfig.SIGNAL_DECAY_MAX
+	_check(_near(world.signal_decay, ProtoConfig.SIGNAL_DECAY_MAX) and main._signal_decay_value.text == "%.2f/s" % ProtoConfig.SIGNAL_DECAY_MAX, "maximum signal decay updates the world and label")
+	main._signal_decay_slider.value = 0.66
+	_check(_near(world.signal_decay, 0.66) and main._signal_decay_value.text == "0.66/s", "fractional signal decay updates the world and label")
+	main._signal_decay_slider.value = ProtoConfig.SIGNAL_DECAY_DEFAULT
+
+	main._signal_sensitivity_slider.value = 0.0
+	_check(_near(world.signal_sensitivity, 0.0) and main._signal_sensitivity_value.text == "0.00", "signal sensitivity 0 updates the world and label")
+	main._signal_sensitivity_slider.value = ProtoConfig.SIGNAL_SENSITIVITY_MAX
+	_check(_near(world.signal_sensitivity, ProtoConfig.SIGNAL_SENSITIVITY_MAX) and main._signal_sensitivity_value.text == "%.2f" % ProtoConfig.SIGNAL_SENSITIVITY_MAX, "maximum signal sensitivity updates the world and label")
+	main._signal_sensitivity_slider.value = 0.55
+	_check(_near(world.signal_sensitivity, 0.55) and main._signal_sensitivity_value.text == "0.55", "fractional signal sensitivity updates the world and label")
+	main._signal_sensitivity_slider.value = ProtoConfig.SIGNAL_SENSITIVITY_DEFAULT
+
+	# Clear and random seeding keep the current signal settings.
+	main._signal_diffusion_slider.value = 0.15
+	main._signal_decay_slider.value = 0.5
+	main._signal_sensitivity_slider.value = 1.5
+	main._clear()
+	_check(_near(world.signal_diffusion, 0.15) and _near(world.signal_decay, 0.5) and _near(world.signal_sensitivity, 1.5), "clear keeps signal settings")
+	_check(_near(main._signal_diffusion_slider.value, 0.15) and _near(main._signal_decay_slider.value, 0.5) and _near(main._signal_sensitivity_slider.value, 1.5), "clear keeps signal slider values")
+	_click_random(main)
+	_check(_near(world.signal_diffusion, 0.15) and _near(world.signal_decay, 0.5) and _near(world.signal_sensitivity, 1.5), "random seeding keeps signal settings")
+
+	# Quorum stat readout reflects the world.
+	main._clear()
+	main._signal_diffusion_slider.value = ProtoConfig.SIGNAL_DIFFUSION_DEFAULT
+	main._signal_decay_slider.value = ProtoConfig.SIGNAL_DECAY_DEFAULT
+	main._signal_sensitivity_slider.value = ProtoConfig.SIGNAL_SENSITIVITY_DEFAULT
+	world.signal_enabled = true
+	_click_cell(main, 10, 10)
+	_check(world.unit_count() == 1, "precondition: a unit is seeded for the signal stat check")
+	world.signal_field.fill(0.5)
+	world._recount()
+	main._update_stats()
+	_check(main._signal_label.text == "信号  50% · 感应 1", "signal stat label reports average concentration and quorum units")
+	_check(main._signal_label.text.contains("%") and main._signal_label.tooltip_text.contains("阈值"), "signal stat label is percentage based and explained")
+
+	# Disabled signals leave the field empty and quorum at zero after stepping.
+	world.signal_enabled = false
+	world.signal_field.fill(0.0)
+	world._recount()
+	world.step()
+	main._update_stats()
+	_check(world.total_signal() == 0.0 and world.quorum_units == 0 and main._signal_label.text == "信号  0% · 感应 0", "disabled signal mode keeps field and stat zero")
+
+	world.signal_enabled = true
+	main._select_tool(ProtoConfig.Tool.SEED)
+	main._select_kind(ProtoConfig.Kind.MOTE)
+	main._clear()
+	await process_frame
+
+
+func _test_v10_layout(main) -> void:
+	var view = main._view
+	root.size = Vector2i(1280, 800)
+	for i in 4:
+		await process_frame
+	main._params_button.button_pressed = true
+	main._evolution_button.button_pressed = true
+	for i in 4:
+		await process_frame
+	for win_size in [Vector2i(1080, 700), Vector2i(1280, 800)]:
+		root.size = win_size
+		for i in 4:
+			await process_frame
+		var toolbar_rect: Rect2 = main._toolbar_panel.get_global_rect()
+		_check(_all_controls_fit(main._toolbar_panel, toolbar_rect, "toolbar-v10@%dx%d" % [win_size.x, win_size.y]) == 0, "toolbar with signal controls fits at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(main._signal_label.get_global_rect(), toolbar_rect), "signal stat label stays inside the toolbar at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(main._show_signal_button.get_global_rect(), toolbar_rect), "signal overlay toggle stays inside the toolbar at %dx%d" % [win_size.x, win_size.y])
+		var panel_rect: Rect2 = main._params_panel.get_global_rect()
+		_check(_all_controls_fit(main._params_panel, panel_rect, "params-v10@%dx%d" % [win_size.x, win_size.y]) == 0, "params panel with signal sliders fits at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(main._signal_diffusion_slider.get_global_rect(), panel_rect), "signal diffusion slider stays inside the params panel at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(main._signal_decay_slider.get_global_rect(), panel_rect), "signal decay slider stays inside the params panel at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(main._signal_sensitivity_slider.get_global_rect(), panel_rect), "signal sensitivity slider stays inside the params panel at %dx%d" % [win_size.x, win_size.y])
+		_check(panel_rect.position.x >= view.get_global_rect().end.x - 0.5, "params panel still docks right of the view with signal controls at %dx%d" % [win_size.x, win_size.y])
+		_check(panel_rect.end.x <= main.size.x + 0.5 and panel_rect.end.y <= main.size.y + 0.5, "params panel stays inside the window with signal controls at %dx%d" % [win_size.x, win_size.y])
+		_check(view.size.x >= 480.0 - 0.5 and view.size.y >= 260.0 - 0.5, "board keeps usable size with signal controls at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(view.world_rect(), Rect2(Vector2.ZERO, view.size)), "world rect fits with signal controls at %dx%d" % [win_size.x, win_size.y])
 	main._params_button.button_pressed = false
 	main._evolution_button.button_pressed = false
 	root.size = Vector2i(1280, 800)
