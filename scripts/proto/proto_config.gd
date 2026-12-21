@@ -405,3 +405,21 @@ const THREADING_ENABLED_DEFAULT := true
 const MAX_WORKERS := 8
 const AUTO_WORKERS := 4
 const THREADING_DEFAULT_WORKERS := 0
+
+
+# --- v0.14 Mobile vesicles (spontaneously forming membranes) -----------------
+## Mature multicellular colonies can secrete a closed, mobile membrane sac
+## around their members. Painted membranes stay static; vesicles follow their
+## enclosed members and move with them.
+const VESICLES_ENABLED_DEFAULT := true
+const VESICLE_MIN_MEMBERS := 3
+const VESICLE_FORM_AGE := 6.0
+const VESICLE_FORM_ENERGY_RATIO := 0.4
+const VESICLE_FORM_COST_RATIO := 0.04
+const VESICLE_MIN_RADIUS := 70.0
+const VESICLE_MAX_RADIUS := 150.0
+const VESICLE_PADDING := 8.0
+const VESICLE_MAX_COUNT := 24
+const VESICLE_DISSOLVE_MIN_MEMBERS := 2
+const COLOR_VESICLE := Color("8df2ff")
+const COLOR_VESICLE_FILL := Color(0.35, 0.88, 1.0, 0.08)

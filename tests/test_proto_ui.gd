@@ -88,6 +88,8 @@ func _run() -> void:
 	await _test_v08_layout(main)
 	await _test_v10_signal_ui(main)
 	await _test_v10_layout(main)
+	await _test_v14_vesicles_ui(main)
+	await _test_v14_layout(main)
 
 	main.queue_free()
 	await process_frame
@@ -115,7 +117,7 @@ func _test_initial_state(main) -> void:
 	_check(main._tool_buttons[3].tooltip_text.contains("复杂分子"), "feed tool tooltip explains complex molecules")
 	_check(main._tool_buttons[4].text == "划膜", "fifth tool button is MEMBRANE")
 	_check(main._tool_buttons[4].tooltip_text == ProtoConfig.MEMBRANE_TOOL_TIP and main._tool_buttons[4].tooltip_text.contains("细胞膜"), "membrane tool tooltip explains closed compartments")
-	_check(main._membrane_label.text == "区室  0 · 膜内 0", "membrane stat label starts empty")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane stat label starts empty")
 	_check(_near(main._membrane_permeability_slider.value, 0.25) and main._membrane_permeability_value.text == "0.25", "membrane permeability slider default")
 	_check(_near(main._world.membrane_permeability, ProtoConfig.MEMBRANE_PERMEABILITY_DEFAULT), "world membrane permeability default")
 	_check(_near(main._taxis_strength_slider.value, ProtoConfig.TAXIS_STRENGTH_DEFAULT) and main._taxis_strength_value.text == "%.2f" % ProtoConfig.TAXIS_STRENGTH_DEFAULT, "taxis strength slider default")
@@ -616,6 +618,9 @@ func _quiet_eco(main) -> void:
 	# testing goal/energy wiring with hand-placed clusters.
 	main._world.brownian_enabled = false
 	main._world.signal_enabled = false
+	main._world.vesicles_enabled = false
+	main._world.reset_vesicles()
+	main._world._refresh_membranes()
 	main._light_slider.value = 0.0
 	main._force_slider.value = 0.0
 	main._exchange_slider.value = 0.0
@@ -1255,7 +1260,7 @@ func _test_v07_membranes_ui(main) -> void:
 	_check(world.membrane_cell_count > 0 and world.compartment_count >= 1, "membrane click creates compartment statistics")
 	_check(world.unit_count() == 0, "membrane click plants no units")
 	main._refresh_view()
-	_check(main._membrane_label.text == "区室  %d · 膜内 %d" % [world.compartment_count, world.enclosed_units], "membrane stat label reflects world compartments")
+	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 膜囊 %d" % [world.compartment_count, world.enclosed_units, world.vesicle_count], "membrane stat label reflects world compartments")
 
 	# Left drag paints along the path, throttled to the paint spacing.
 	var before_drag: int = world.membrane_cell_count
@@ -1272,7 +1277,7 @@ func _test_v07_membranes_ui(main) -> void:
 	_click_cell(main, 5, 5)
 	_check(world.unit_count() == 1 and world.enclosed_units == 1, "a unit seeded inside the membrane is enclosed")
 	main._refresh_view()
-	_check(main._membrane_label.text == "区室  %d · 膜内 1" % world.compartment_count, "membrane label counts enclosed units")
+	_check(main._membrane_label.text == "区室  %d · 膜内 1 · 膜囊 0" % world.compartment_count, "membrane label counts enclosed units")
 
 	# Right click with a non-membrane tool still erases units and leaves the membrane intact.
 	var cells_before: int = world.membrane_cell_count
@@ -1286,7 +1291,7 @@ func _test_v07_membranes_ui(main) -> void:
 	_check(not world.inside_membrane_at(_cell_world(5, 5)), "right click with MEMBRANE erases the target membrane cell")
 	_check(world.membrane_cell_count < cells_before, "membrane erase lowers the membrane cell count")
 	main._refresh_view()
-	_check(main._membrane_label.text == "区室  %d · 膜内 %d" % [world.compartment_count, world.enclosed_units], "membrane label updates after erasing")
+	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 膜囊 %d" % [world.compartment_count, world.enclosed_units, world.vesicle_count], "membrane label updates after erasing")
 
 	# Permeability slider writes through to the world and label.
 	_check(_near(main._membrane_permeability_slider.min_value, 0.0) and _near(main._membrane_permeability_slider.max_value, 1.0), "permeability slider range is 0..1")
@@ -1306,12 +1311,12 @@ func _test_v07_membranes_ui(main) -> void:
 	_check(world.membrane_cell_count > 0, "precondition: membrane exists before clear")
 	main._clear()
 	_check(world.membrane_cell_count == 0 and world.compartment_count == 0 and world.enclosed_units == 0 and world.inside_membrane_at(_cell_world(6, 6)) == false, "clear removes membrane cells and stats")
-	_check(main._membrane_label.text == "区室  0 · 膜内 0", "membrane label resets after clear")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane label resets after clear")
 	_click_cell(main, 7, 7)
 	_check(world.membrane_cell_count > 0, "precondition: membrane exists before random")
 	_click_random(main)
 	_check(world.membrane_cell_count == 0 and world.compartment_count == 0 and world.enclosed_units == 0, "random seeding resets membrane cells and stats")
-	_check(main._membrane_label.text == "区室  0 · 膜内 0", "membrane label resets after random")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane label resets after random")
 	_check(main._tool == ProtoConfig.Tool.MEMBRANE, "random keeps the membrane tool active")
 	main._select_tool(ProtoConfig.Tool.SEED)
 	main._select_kind(ProtoConfig.Kind.MOTE)
@@ -1552,3 +1557,100 @@ func _inside(inner: Rect2, outer: Rect2) -> bool:
 		and inner.position.y >= outer.position.y - 0.5 \
 		and inner.end.x <= outer.end.x + 0.5 \
 		and inner.end.y <= outer.end.y + 0.5
+
+
+func _spawn_ui_vesicle_cluster(world) -> void:
+	for offset in [Vector2(-10, 0), Vector2(0, 4), Vector2(10, 0)]:
+		var u = world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400) + offset, 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+		u.colony_id = 7
+		u.colony_age = 10.0
+		u.aggregate_size = 3
+	world._colony_ages[7] = 10.0
+
+
+func _test_v14_vesicles_ui(main) -> void:
+	var view = main._view
+	var world = main._world
+	main._clear()
+	_quiet_eco(main)
+	world.vesicles_enabled = true
+	world.reset_vesicles()
+	world.reset_membranes()
+	main._select_kind(ProtoConfig.Kind.MOTE)
+	main._select_tool(ProtoConfig.Tool.MEMBRANE)
+	_check(world.vesicles_enabled == true, "vesicles are enabled by default and can be re-enabled in tests")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "fresh world has zero vesicle count")
+
+	# Paint a static membrane first; the vesicle must coexist and be counted separately.
+	_click_cell(main, 5, 5)
+	var painted_count: int = world.membrane_cell_count
+	_check(painted_count > 0, "precondition: static membrane painted for vesicle test")
+	_spawn_ui_vesicle_cluster(world)
+	world.step()
+	main._refresh_view()
+	_check(world.vesicles.size() == 1 and world.vesicle_count == 1, "mature cluster forms a vesicle through the world step used by the UI")
+	_check(world.membrane_cell_count > painted_count, "vesicle membrane adds movable cells above the static paint")
+	_check(world.painted_membrane_inside.has(1) and world.inside_membrane_at(_cell_world(5, 5)), "static painted membrane remains after vesicle formation")
+	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 膜囊 1" % [world.compartment_count, world.enclosed_units], "membrane stat label reflects the automatic vesicle")
+	_check(world.vesicled_units == 3 and world.enclosed_units >= 3, "vesicle members are tracked as enclosed and vesicled units")
+
+	# Erasing a vesicle with the membrane tool dissolves it but leaves distant paint.
+	main._select_tool(ProtoConfig.Tool.MEMBRANE)
+	_click_cell(main, 15, 9, MOUSE_BUTTON_RIGHT)
+	main._refresh_view()
+	_check(world.vesicles.is_empty() and world.vesicle_count == 0 and world.vesicled_units == 0, "membrane tool erase dissolves the vesicle under the brush")
+	_check(world.inside_membrane_at(_cell_world(5, 5)), "membrane tool erase keeps distant static membrane")
+	for u in world.units:
+		_check(u.vesicle_id == 0, "erasing a vesicle releases its units in the UI flow")
+	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 膜囊 0" % [world.compartment_count, world.enclosed_units], "vesicle count clears in the membrane stat label")
+
+	# Clear and random reset both static and mobile membranes.
+	_spawn_ui_vesicle_cluster(world)
+	world.step()
+	main._refresh_view()
+	_check(world.vesicles.size() == 1, "precondition: vesicle exists before clear")
+	main._clear()
+	main._refresh_view()
+	_check(world.vesicles.is_empty() and world.vesicle_count == 0 and world.vesicled_units == 0, "clear removes automatic vesicles")
+	_check(world.membrane_cell_count == 0 and world.compartment_count == 0, "clear removes all membrane cells and compartments")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane label resets after clear")
+	_spawn_ui_vesicle_cluster(world)
+	world.step()
+	main._refresh_view()
+	_check(world.vesicles.size() == 1, "precondition: vesicle exists before random")
+	_click_random(main)
+	main._refresh_view()
+	_check(world.vesicles.is_empty() and world.vesicle_count == 0 and world.vesicled_units == 0, "random seeding removes automatic vesicles")
+	_check(world.membrane_cell_count == 0 and world.painted_membrane_inside.find(1) == -1, "random seeding starts with no static or vesicle membrane")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane label resets after random")
+	main._select_tool(ProtoConfig.Tool.SEED)
+	main._clear()
+	await process_frame
+
+
+func _test_v14_layout(main) -> void:
+	var view = main._view
+	root.size = Vector2i(1280, 800)
+	for i in 4:
+		await process_frame
+	main._params_button.button_pressed = true
+	main._evolution_button.button_pressed = true
+	for i in 4:
+		await process_frame
+	for win_size in [Vector2i(1080, 700), Vector2i(1280, 800)]:
+		root.size = win_size
+		for i in 4:
+			await process_frame
+		var toolbar_rect: Rect2 = main._toolbar_panel.get_global_rect()
+		_check(_all_controls_fit(main._toolbar_panel, toolbar_rect, "toolbar-v14@%dx%d" % [win_size.x, win_size.y]) == 0, "toolbar with vesicle stat fits at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(main._membrane_label.get_global_rect(), toolbar_rect), "membrane/vesicle stat label stays inside the toolbar at %dx%d" % [win_size.x, win_size.y])
+		var panel_rect: Rect2 = main._params_panel.get_global_rect()
+		_check(panel_rect.end.x <= main.size.x + 0.5 and panel_rect.end.y <= main.size.y + 0.5, "params panel stays inside the window at %dx%d" % [win_size.x, win_size.y])
+		_check(panel_rect.position.x >= view.get_global_rect().end.x - 0.5, "params panel still docks right of the view at %dx%d" % [win_size.x, win_size.y])
+		_check(view.size.x >= 480.0 - 0.5 and view.size.y >= 260.0 - 0.5, "board keeps usable size with vesicle controls at %dx%d" % [win_size.x, win_size.y])
+		_check(_inside(view.world_rect(), Rect2(Vector2.ZERO, view.size)), "world rect fits with vesicle controls at %dx%d" % [win_size.x, win_size.y])
+	main._params_button.button_pressed = false
+	main._evolution_button.button_pressed = false
+	root.size = Vector2i(1280, 800)
+	for i in 4:
+		await process_frame

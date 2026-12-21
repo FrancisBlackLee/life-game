@@ -231,9 +231,9 @@ func _build_toolbar() -> PanelContainer:
 	_lineage_label.tooltip_text = "当前存活的不同谱系数量"
 	stats_flow.add_child(_lineage_label)
 
-	_membrane_label = _make_stat_label(96)
+	_membrane_label = _make_stat_label(176)
 	_membrane_label.add_theme_color_override("font_color", ProtoConfig.COLOR_MEMBRANE)
-	_membrane_label.tooltip_text = "被细胞膜完全围住的封闭区室数量，以及处于区室内的存活单元数量"
+	_membrane_label.tooltip_text = "被细胞膜完全围住的封闭区室数量、处于区室内的存活单元数量，以及自发形成的可移动膜囊数量"
 	stats_flow.add_child(_membrane_label)
 
 	_signal_label = _make_stat_label(112)
@@ -776,7 +776,7 @@ func _update_stats() -> void:
 	_nutrient_label.text = "养分  %d%%" % int(roundf(_world.average_nutrient() * 100.0))
 	_max_generation_label.text = "世代  %d" % _world.max_generation
 	_lineage_label.text = "谱系  %d" % _world.living_lineages
-	_membrane_label.text = "区室  %d · 膜内 %d" % [_world.compartment_count, _world.enclosed_units]
+	_membrane_label.text = "区室  %d · 膜内 %d · 膜囊 %d" % [_world.compartment_count, _world.enclosed_units, _world.vesicle_count]
 	_signal_label.text = "信号  %d%% · 感应 %d" % [int(roundf(_world.average_signal() * 100.0)), _world.quorum_units]
 	_update_evolution_display()
 	_update_goal_display()

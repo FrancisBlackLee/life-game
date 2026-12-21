@@ -59,6 +59,19 @@ class Unit:
 	# v0.13 persistent multicellular colony identity and continuous age.
 	var colony_id: int = 0
 	var colony_age: float = 0.0
+	# v0.14 mobile vesicle membership (0 = free).
+	var vesicle_id: int = 0
+
+
+## v0.14 mobile membrane sac. Its cell mask is rasterized into membrane_inside
+## together with the static painted membrane mask.
+class Vesicle extends RefCounted:
+	var id: int = 0
+	var center: Vector2 = Vector2.ZERO
+	var radius: float = 0.0
+	var colony_id: int = 0
+	var age: float = 0.0
+	var members: PackedInt32Array = PackedInt32Array()
 
 
 var width: float = ProtoConfig.WORLD_WIDTH
@@ -147,6 +160,14 @@ var _solid_dirty := true
 # a membrane-enclosed compartment. Boundaries between the two sides are
 # impermeable walls; adjacent inside cells form one compartment.
 var membrane_inside := PackedByteArray()
+## v0.14 static membranes painted by the player. membrane_inside is the union
+## of this mask and the rasterized masks of all mobile vesicles.
+var painted_membrane_inside := PackedByteArray()
+var vesicles_enabled: bool = ProtoConfig.VESICLES_ENABLED_DEFAULT
+var vesicles: Array = []
+var vesicle_count: int = 0
+var vesicled_units: int = 0
+var _next_vesicle_id: int = 1
 
 # v0.10 chemical signal field on the same 32x20 grid as nutrient/medium.
 var signal_field := PackedFloat32Array()
@@ -170,13 +191,15 @@ var _pair_well_flat: PackedFloat32Array = PackedFloat32Array()
 var _kind_radius_flat: PackedFloat32Array = PackedFloat32Array()
 
 
-func _init(enabled_brownian: bool = true, enabled_signal: bool = true, enabled_complex_regrowth: bool = true) -> void:
+func _init(enabled_brownian: bool = true, enabled_signal: bool = true, enabled_complex_regrowth: bool = true, enabled_vesicles: bool = true) -> void:
 	brownian_enabled = enabled_brownian
 	signal_enabled = enabled_signal
 	complex_regrowth_enabled = enabled_complex_regrowth
+	vesicles_enabled = enabled_vesicles
 	brownian_rng.seed = ProtoConfig.BROWNIAN_DEFAULT_SEED
 	reset_nutrient()
 	reset_medium()
+	reset_vesicles()
 	reset_membranes()
 	reset_signal()
 
@@ -278,6 +301,7 @@ func seed_random(seed_value: int, count: int = ProtoConfig.SEED_UNIT_COUNT) -> v
 	reset_nutrient()
 	_fill_complex_uniform(ProtoConfig.COMPLEX_INITIAL_RANDOM)
 	reset_medium()
+	reset_vesicles()
 	reset_membranes()
 	reset_signal()
 	reset_evolution_stats()
@@ -335,6 +359,7 @@ func clear() -> void:
 	reset_goal()
 	reset_nutrient()
 	reset_medium()
+	reset_vesicles()
 	reset_membranes()
 	reset_signal()
 	reset_evolution_stats()
@@ -397,9 +422,21 @@ func reset_membranes() -> void:
 	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
 	membrane_inside.resize(total)
 	membrane_inside.fill(0)
+	painted_membrane_inside.resize(total)
+	painted_membrane_inside.fill(0)
 	membrane_cell_count = 0
 	compartment_count = 0
 	enclosed_units = 0
+
+
+## Clears all mobile vesicles and releases their members.
+func reset_vesicles() -> void:
+	vesicles.clear()
+	_next_vesicle_id = 1
+	vesicle_count = 0
+	vesicled_units = 0
+	for unit in units:
+		unit.vesicle_id = 0
 
 
 ## Returns true when [param pos] lies inside a membrane-enclosed region.
@@ -419,9 +456,14 @@ func membrane_at(pos: Vector2) -> bool:
 ## membrane wall.
 func paint_membrane(center: Vector2, radius: float, add: bool) -> int:
 	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
+	if painted_membrane_inside.size() != total:
+		painted_membrane_inside.resize(total)
+		painted_membrane_inside.fill(0)
 	if membrane_inside.size() != total:
-		reset_membranes()
-	var changed := 0
+		membrane_inside.resize(total)
+		membrane_inside.fill(0)
+	_compose_membrane_mask()
+	var old_mask := membrane_inside.duplicate()
 	var cell_w := width / float(ProtoConfig.ENV_COLS)
 	var cell_h := height / float(ProtoConfig.ENV_ROWS)
 	var value := 1 if add else 0
@@ -429,13 +471,23 @@ func paint_membrane(center: Vector2, radius: float, add: bool) -> int:
 		for col in ProtoConfig.ENV_COLS:
 			var cell_center := Vector2((col + 0.5) * cell_w, (row + 0.5) * cell_h)
 			if _delta(center, cell_center).length() <= radius:
-				var idx := row * ProtoConfig.ENV_COLS + col
-				if membrane_inside[idx] != value:
-					membrane_inside[idx] = value
-					changed += 1
-	if changed > 0:
-		_refresh_membranes()
-		_recount()
+				painted_membrane_inside[row * ProtoConfig.ENV_COLS + col] = value
+	if not add and vesicles_enabled and not vesicles.is_empty():
+		var kept: Array = []
+		for v in vesicles:
+			if _delta(center, v.center).length() <= radius + v.radius:
+				for unit in units:
+					if unit.vesicle_id == v.id:
+						unit.vesicle_id = 0
+			else:
+				kept.append(v)
+		vesicles = kept
+	_refresh_membranes()
+	var changed := 0
+	for i in total:
+		if old_mask[i] != membrane_inside[i]:
+			changed += 1
+	_recount()
 	return changed
 
 
@@ -446,6 +498,7 @@ func _refresh_membranes() -> void:
 	if membrane_inside.size() != total:
 		membrane_inside.resize(total)
 		membrane_inside.fill(0)
+	_compose_membrane_mask()
 	var count := 0
 	for i in total:
 		if membrane_inside[i] != 0:
@@ -489,6 +542,249 @@ func _refresh_membranes() -> void:
 				if membrane_inside[ni] != 0 and visited[ni] == 0:
 					visited[ni] = 1
 					stack.append(ni)
+
+
+## Rebuilds the combined mask = painted static cells + mobile vesicle cells.
+func _compose_membrane_mask() -> void:
+	var cols := ProtoConfig.ENV_COLS
+	var rows := ProtoConfig.ENV_ROWS
+	var total := cols * rows
+	if painted_membrane_inside.size() != total:
+		painted_membrane_inside.resize(total)
+		painted_membrane_inside.fill(0)
+	if membrane_inside.size() != total:
+		membrane_inside.resize(total)
+		membrane_inside.fill(0)
+	for i in total:
+		membrane_inside[i] = painted_membrane_inside[i]
+	if vesicles_enabled and not vesicles.is_empty():
+		var cell_w := width / float(cols)
+		var cell_h := height / float(rows)
+		for v in vesicles:
+			if wrap:
+				for row in rows:
+					for col in cols:
+						var c := Vector2((col + 0.5) * cell_w, (row + 0.5) * cell_h)
+						if _delta(v.center, c).length() <= v.radius:
+							membrane_inside[row * cols + col] = 1
+			else:
+				var c0 := clampi(int(floor((v.center.x - v.radius) / cell_w)), 0, cols - 1)
+				var c1 := clampi(int(floor((v.center.x + v.radius) / cell_w)), 0, cols - 1)
+				var r0 := clampi(int(floor((v.center.y - v.radius) / cell_h)), 0, rows - 1)
+				var r1 := clampi(int(floor((v.center.y + v.radius) / cell_h)), 0, rows - 1)
+				for row in range(r0, r1 + 1):
+					for col in range(c0, c1 + 1):
+						var c := Vector2((col + 0.5) * cell_w, (row + 0.5) * cell_h)
+						if (c - v.center).length() <= v.radius:
+							membrane_inside[row * cols + col] = 1
+		for unit in units:
+			if unit.vesicle_id != 0:
+				membrane_inside[cell_index_at(unit.pos)] = 1
+
+
+func _vesicle_by_id(id: int) -> Vesicle:
+	for v in vesicles:
+		if v.id == id:
+			return v
+	return null
+
+
+func _union_vesicle_members(agg_parent: Array) -> void:
+	if vesicles.is_empty():
+		return
+	var first := {}
+	for i in units.size():
+		var uid: int = units[i].vesicle_id
+		if uid == 0:
+			continue
+		if first.has(uid):
+			_agg_union(agg_parent, int(first[uid]), i)
+		else:
+			first[uid] = i
+
+
+func _prune_vesicles() -> void:
+	if vesicles.is_empty():
+		for unit in units:
+			if unit.vesicle_id != 0:
+				unit.vesicle_id = 0
+		return
+	var counts := {}
+	for unit in units:
+		if unit.vesicle_id != 0:
+			counts[unit.vesicle_id] = int(counts.get(unit.vesicle_id, 0)) + 1
+	var kept: Array = []
+	for v in vesicles:
+		if int(counts.get(v.id, 0)) >= ProtoConfig.VESICLE_DISSOLVE_MIN_MEMBERS:
+			kept.append(v)
+		else:
+			for unit in units:
+				if unit.vesicle_id == v.id:
+					unit.vesicle_id = 0
+	vesicles = kept
+	var valid := {}
+	for v in vesicles:
+		valid[v.id] = true
+	for unit in units:
+		if unit.vesicle_id != 0 and not valid.has(unit.vesicle_id):
+			unit.vesicle_id = 0
+
+
+func _maybe_form_vesicles() -> void:
+	if vesicles.size() >= ProtoConfig.VESICLE_MAX_COUNT:
+		return
+	var groups := {}
+	var order: Array = []
+	for i in units.size():
+		var unit: Unit = units[i]
+		if unit.vesicle_id != 0 or unit.colony_id <= 0:
+			continue
+		if unit.aggregate_size < ProtoConfig.VESICLE_MIN_MEMBERS or unit.colony_age < ProtoConfig.VESICLE_FORM_AGE:
+			continue
+		var cid: int = unit.colony_id
+		if not groups.has(cid):
+			groups[cid] = []
+			order.append(cid)
+		groups[cid].append(i)
+	var cell_w := width / float(ProtoConfig.ENV_COLS)
+	var cell_h := height / float(ProtoConfig.ENV_ROWS)
+	var half_cell_diag := Vector2(cell_w, cell_h).length() * 0.5
+	for cid in order:
+		if vesicles.size() >= ProtoConfig.VESICLE_MAX_COUNT:
+			return
+		var idxs: Array = groups[cid]
+		if idxs.size() < ProtoConfig.VESICLE_MIN_MEMBERS:
+			continue
+		var energy_sum := 0.0
+		var cap_sum := 0.0
+		for idx in idxs:
+			var u: Unit = units[int(idx)]
+			energy_sum += u.energy
+			cap_sum += u.capacity
+		if cap_sum <= 0.0 or energy_sum / cap_sum < ProtoConfig.VESICLE_FORM_ENERGY_RATIO:
+			continue
+		var first: Unit = units[int(idxs[0])]
+		var sum := Vector2.ZERO
+		for idx in idxs:
+			sum += _delta(first.pos, units[int(idx)].pos)
+		var center := first.pos + sum / float(idxs.size())
+		if wrap:
+			center.x = fposmod(center.x, width)
+			center.y = fposmod(center.y, height)
+		var max_d := 0.0
+		for idx in idxs:
+			var u: Unit = units[int(idx)]
+			var d := _delta(center, u.pos).length() + u.radius + half_cell_diag + ProtoConfig.VESICLE_PADDING
+			if d > max_d:
+				max_d = d
+		if max_d > ProtoConfig.VESICLE_MAX_RADIUS:
+			continue
+		var v := Vesicle.new()
+		v.id = _next_vesicle_id
+		_next_vesicle_id += 1
+		v.center = center
+		v.radius = clampf(maxf(ProtoConfig.VESICLE_MIN_RADIUS, max_d), ProtoConfig.VESICLE_MIN_RADIUS, ProtoConfig.VESICLE_MAX_RADIUS)
+		v.colony_id = cid
+		v.age = 0.0
+		for idx in idxs:
+			var u: Unit = units[int(idx)]
+			u.vesicle_id = v.id
+			u.energy = maxf(0.0, u.energy - ProtoConfig.VESICLE_FORM_COST_RATIO * u.capacity)
+			v.members.append(u.id)
+		vesicles.append(v)
+
+
+func _sync_vesicle_geometry() -> void:
+	if vesicles.is_empty():
+		return
+	var groups := {}
+	for i in units.size():
+		var unit: Unit = units[i]
+		var vid: int = unit.vesicle_id
+		if vid == 0:
+			continue
+		if not groups.has(vid):
+			groups[vid] = []
+		groups[vid].append(i)
+	var cell_w := width / float(ProtoConfig.ENV_COLS)
+	var cell_h := height / float(ProtoConfig.ENV_ROWS)
+	var half_cell_diag := Vector2(cell_w, cell_h).length() * 0.5
+	var alive: Array = []
+	for v in vesicles:
+		var idxs: Array = groups.get(v.id, [])
+		if idxs.is_empty():
+			continue
+		var first: Unit = units[int(idxs[0])]
+		var sum := Vector2.ZERO
+		for idx in idxs:
+			sum += _delta(first.pos, units[int(idx)].pos)
+		var center := first.pos + sum / float(idxs.size())
+		if wrap:
+			center.x = fposmod(center.x, width)
+			center.y = fposmod(center.y, height)
+		var max_d := 0.0
+		var members := PackedInt32Array()
+		for idx in idxs:
+			var unit: Unit = units[int(idx)]
+			members.append(unit.id)
+			var d := _delta(center, unit.pos).length() + unit.radius + half_cell_diag + ProtoConfig.VESICLE_PADDING
+			if d > max_d:
+				max_d = d
+		v.center = center
+		v.radius = clampf(maxf(ProtoConfig.VESICLE_MIN_RADIUS, max_d), ProtoConfig.VESICLE_MIN_RADIUS, ProtoConfig.VESICLE_MAX_RADIUS)
+		v.members = members
+		v.colony_id = first.colony_id
+		alive.append(v)
+	vesicles = alive
+
+
+func _update_vesicles(dt: float) -> void:
+	if not vesicles_enabled:
+		if not vesicles.is_empty() or vesicled_units > 0:
+			reset_vesicles()
+			_refresh_membranes()
+		return
+	_prune_vesicles()
+	for v in vesicles:
+		v.age += dt
+	_maybe_form_vesicles()
+	_sync_vesicle_geometry()
+	_refresh_membranes()
+
+
+func _apply_vesicle_constraints(unit: Unit) -> void:
+	if vesicles.is_empty():
+		return
+	var cell_w := width / float(ProtoConfig.ENV_COLS)
+	var cell_h := height / float(ProtoConfig.ENV_ROWS)
+	var half_cell_diag := Vector2(cell_w, cell_h).length() * 0.5
+	for v in vesicles:
+		var v_center: Vector2 = v.center
+		var v_radius: float = float(v.radius)
+		var d: Vector2 = _delta(v_center, unit.pos)
+		var dist: float = d.length()
+		if unit.vesicle_id == v.id:
+			var member_limit: float = maxf(0.0, v_radius - unit.radius - half_cell_diag)
+			if dist > member_limit:
+				var mdir: Vector2 = d / dist if dist > 0.00001 else Vector2.RIGHT
+				unit.pos = v_center + mdir * member_limit
+				if wrap:
+					unit.pos.x = fposmod(unit.pos.x, width)
+					unit.pos.y = fposmod(unit.pos.y, height)
+				var out_vel: float = unit.vel.dot(mdir)
+				if out_vel > 0.0:
+					unit.vel -= mdir * out_vel * (1.0 + ProtoConfig.MEMBRANE_BOUNCE)
+		else:
+			var outsider_limit: float = v_radius + unit.radius
+			if dist < outsider_limit:
+				var odir: Vector2 = d / dist if dist > 0.00001 else Vector2.RIGHT
+				unit.pos = v_center + odir * outsider_limit
+				if wrap:
+					unit.pos.x = fposmod(unit.pos.x, width)
+					unit.pos.y = fposmod(unit.pos.y, height)
+				var in_vel: float = unit.vel.dot(odir)
+				if in_vel < 0.0:
+					unit.vel -= odir * in_vel * (1.0 + ProtoConfig.MEMBRANE_BOUNCE)
 
 
 # --- Chemical signal field (v0.10) -----------------------------------------
@@ -1657,6 +1953,7 @@ func step() -> void:
 	_update_medium_fields()
 	var n := units.size()
 	if n == 0:
+		_update_vesicles(dt)
 		_emit_signal(dt)
 		_evolve_medium(dt)
 		_evolve_nutrients(dt)
@@ -1726,8 +2023,11 @@ func step() -> void:
 							continue
 						_process_pair(i, j, accel, ignite, dt, conjugation_candidates, agg_parent)
 
-	# Contact links define aggregate membership for this step.
+	# Contact links define aggregate membership for this step; vesicle
+	# members stay one colony even when contacts separate.
+	_union_vesicle_members(agg_parent)
 	_compute_aggregate_sizes(n, agg_parent, dt)
+	_update_vesicles(dt)
 
 	# 3. Integrate motion: LJ + pressure acceleration, medium drag, speed cap.
 	var heading_blend := 1.0 - exp(-ProtoConfig.HEADING_TURN_RATE * dt)
@@ -1778,6 +2078,8 @@ func step() -> void:
 		_apply_boundary(unit)
 		if membrane_cell_count > 0:
 			_apply_membrane_collision(unit, old_pos, dt)
+		if vesicles_enabled and not vesicles.is_empty():
+			_apply_vesicle_constraints(unit)
 		# Active steering (v0.8): sense the local resource gradient and steer
 		# the heading toward it. Steering never alters linear velocity/energy.
 		var steering := false
@@ -1883,6 +2185,10 @@ func step() -> void:
 				unit.ang_vel = move_toward(unit.ang_vel, desired_spin, ProtoConfig.TAXIS_ANGULAR_ACCEL * steering_scale * dt)
 			unit.heading = wrapf(unit.heading + unit.ang_vel * dt, -PI, PI)
 
+	# Vesicles follow their members and refresh their rasterized membrane mask.
+	if not vesicles.is_empty():
+		_sync_vesicle_geometry()
+		_refresh_membranes()
 	# Recompute fields at the new positions: free volume limits nutrient uptake.
 	_update_medium_fields()
 
@@ -1987,7 +2293,12 @@ func step() -> void:
 	units = rebuilt_units
 
 	# 8. Divisions in original order; children are appended at the end.
+	_prune_vesicles()
+	_sync_vesicle_geometry()
+	_refresh_membranes()
 	_apply_divisions()
+	_sync_vesicle_geometry()
+	_refresh_membranes()
 	_update_medium_fields()
 
 	# 9. Statistics and goal tracking.
@@ -2684,6 +2995,21 @@ func _apply_divisions() -> void:
 		child.parent_id = unit.id
 		child.colony_id = unit.colony_id
 		child.colony_age = unit.colony_age
+		child.vesicle_id = unit.vesicle_id
+		if unit.vesicle_id != 0:
+			var pv := _vesicle_by_id(unit.vesicle_id)
+			if pv != null:
+				var hcw := width / float(ProtoConfig.ENV_COLS)
+				var hch := height / float(ProtoConfig.ENV_ROWS)
+				var hdiag := Vector2(hcw, hch).length() * 0.5
+				var clim := maxf(0.0, pv.radius - child.radius - ProtoConfig.VESICLE_PADDING - hdiag)
+				var cdv := _delta(pv.center, child.pos)
+				if cdv.length() > clim:
+					var cdir: Vector2 = cdv.normalized() if cdv.length() > 0.00001 else Vector2.RIGHT
+					child.pos = pv.center + cdir * clim
+					if wrap:
+						child.pos.x = fposmod(child.pos.x, width)
+						child.pos.y = fposmod(child.pos.y, height)
 		child.division_cooldown = _division_cooldown_for(child)
 		child.conjugation_cooldown = 0.0
 		_unit_parts_ready(unit)
@@ -2721,6 +3047,8 @@ func _recount() -> void:
 	max_colony_age = 0.0
 	enclosed_units = 0
 	quorum_units = 0
+	vesicle_count = 0
+	vesicled_units = 0
 	var agg_keys := {}
 	var mature_keys := {}
 	var half_w := width * 0.5
@@ -2752,11 +3080,14 @@ func _recount() -> void:
 				mature_units += 1
 				if unit.colony_id > 0:
 					mature_keys[unit.colony_id] = true
+		if vesicles_enabled and unit.vesicle_id != 0:
+			vesicled_units += 1
 		if membrane_cell_count > 0 and membrane_inside[cell_index_at(unit.pos)] != 0:
 			enclosed_units += 1
 		if signal_enabled and not signal_field.is_empty() and signal_field[cell_index_at(unit.pos)] >= ProtoConfig.SIGNAL_QUORUM_THRESHOLD:
 			quorum_units += 1
 	aggregate_count = agg_keys.size()
+	vesicle_count = vesicles.size() if vesicles_enabled else 0
 	mature_colonies = mature_keys.size()
 	living_lineages = lineage_counts.size()
 	mean_genes = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
@@ -2841,7 +3172,7 @@ func snapshot() -> Array:
 			unit.age, unit.generation, unit.lineage_id, unit.parent_id,
 			unit.division_cooldown, unit.conjugation_cooldown,
 			Array(unit.gut), Array(unit.waste), unit.aggregate_size, unit.ang_vel,
-			unit.colony_id, unit.colony_age,
+			unit.colony_id, unit.colony_age, unit.vesicle_id,
 		])
 	# Final entry: environment, evolution stats, medium state and goal state.
 	out.append([
@@ -2855,7 +3186,15 @@ func snapshot() -> Array:
 		taxis_strength,
 		signal_field.duplicate(), signal_diffusion, signal_decay, signal_sensitivity, signal_enabled,
 		complex_regrowth_enabled, complex_regrow_rate, mature_colonies, mature_units, max_colony_age,
+		vesicles_enabled, vesicle_count, vesicled_units, _vesicle_snapshot_state(),
 	])
+	return out
+
+
+func _vesicle_snapshot_state() -> Array:
+	var out: Array = []
+	for v in vesicles:
+		out.append([v.id, v.center.x, v.center.y, v.radius, v.colony_id, v.age, Array(v.members)])
 	return out
 
 

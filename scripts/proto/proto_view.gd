@@ -143,8 +143,9 @@ func _draw() -> void:
 	if show_signal:
 		_draw_signal_field(rect)
 
-	# Cell membrane overlay: tinted compartment cells and drawn walls.
+	# Cell membrane overlay: static painted membranes, then mobile vesicles.
 	_draw_membranes(rect)
+	_draw_vesicles(rect)
 
 	# Faint reference grid every 160 logical pixels, so motion is readable.
 	var grid_step := 160.0
@@ -287,7 +288,8 @@ func _draw_signal_field(rect: Rect2) -> void:
 
 
 func _draw_membranes(rect: Rect2) -> void:
-	if world.membrane_cell_count == 0:
+	var painted: PackedByteArray = world.painted_membrane_inside
+	if painted.size() != ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS:
 		return
 	var col_w: float = world.width / float(ProtoConfig.ENV_COLS)
 	var row_h: float = world.height / float(ProtoConfig.ENV_ROWS)
@@ -297,7 +299,7 @@ func _draw_membranes(rect: Rect2) -> void:
 	for row in ProtoConfig.ENV_ROWS:
 		for col in ProtoConfig.ENV_COLS:
 			var idx := row * ProtoConfig.ENV_COLS + col
-			if world.membrane_inside[idx] == 0:
+			if painted[idx] == 0:
 				continue
 			var tl := rect.position + Vector2(col * col_w, row * row_h) * _scale
 			var size := Vector2(col_w, row_h) * _scale
@@ -313,7 +315,7 @@ func _draw_membranes(rect: Rect2) -> void:
 				elif nc < 0 or nr < 0 or nc >= ProtoConfig.ENV_COLS or nr >= ProtoConfig.ENV_ROWS:
 					outside = true
 				if not outside:
-					outside = world.membrane_inside[nr * ProtoConfig.ENV_COLS + nc] == 0
+					outside = painted[nr * ProtoConfig.ENV_COLS + nc] == 0
 				if not outside:
 					continue
 				var a := tl
@@ -326,6 +328,18 @@ func _draw_membranes(rect: Rect2) -> void:
 					draw_line(a, Vector2(a.x, b.y), wall, 2.0, true)
 				else:
 					draw_line(Vector2(b.x, a.y), b, wall, 2.0, true)
+
+
+func _draw_vesicles(rect: Rect2) -> void:
+	if world.vesicles.is_empty():
+		return
+	var fill: Color = ProtoConfig.COLOR_VESICLE_FILL
+	var wall: Color = ProtoConfig.COLOR_VESICLE
+	for v in world.vesicles:
+		var center := world_to_screen(v.center)
+		var r: float = v.radius * _scale
+		draw_circle(center, r, fill)
+		draw_arc(center, r, 0.0, TAU, 64, wall, 2.0, true)
 
 
 func _draw_brush_preview(hp: Vector2) -> void:

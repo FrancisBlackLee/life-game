@@ -93,6 +93,7 @@ func _run() -> void:
 	_test_v010_signal_field()
 	_test_v010_signal_steering_and_quorum()
 	_test_v012_threading()
+	_test_v014_vesicles()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -103,7 +104,7 @@ func _run() -> void:
 
 ## A quiet world: no light, no metabolism, no force, no exchange.
 func _quiet_world() -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.light = 0.0
 	w.metabolism_scale = 0.0
 	w.force_strength = 0.0
@@ -125,7 +126,7 @@ func _drag_damp(w: ProtoWorld, unit) -> float:
 
 
 func _test_initialization() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	_check(w.width == 1280.0 and w.height == 800.0, "world is 1280x800")
 	_check(w.unit_count() == 0, "world starts empty")
 	_check(w.light == 1.0 and w.force_strength == 45.0, "default light and force")
@@ -167,7 +168,7 @@ func _test_initialization() -> void:
 
 func _test_spawn_erase_and_cap() -> void:
 	# Non-wrap erase.
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(100, 100))
@@ -190,7 +191,7 @@ func _test_spawn_erase_and_cap() -> void:
 	_check(a != null and b != null, "wrap spawn near seam works")
 
 	# Capacity.
-	var full_world: ProtoWorld = ProtoWorld.new(false, false, false)
+	var full_world: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	full_world.medium_stiffness = 0.0
 	full_world.nutrient_diffusion = 0.0
 	var last = null
@@ -441,7 +442,7 @@ func _test_energy_exchange() -> void:
 
 
 func _test_energy_rates_and_states() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.force_strength = 0.0
@@ -487,7 +488,7 @@ func _test_energy_rates_and_states() -> void:
 	_check(spent.state == ProtoConfig.State.SPENT, "SPENT holds for its dwell time")
 
 	# Metabolism scale multiplies rates.
-	var scaled: ProtoWorld = ProtoWorld.new(false, false, false)
+	var scaled: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	scaled.medium_stiffness = 0.0
 	scaled.nutrient_diffusion = 0.0
 	scaled.force_strength = 0.0
@@ -502,7 +503,7 @@ func _test_energy_rates_and_states() -> void:
 	_check(_near(fast.energy, scale_expected, 0.0001), "metabolism scale doubles net REST change (got %.4f)" % fast.energy)
 
 	# Darkness removes absorption; REST only leaks.
-	var dark: ProtoWorld = ProtoWorld.new(false, false, false)
+	var dark: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	dark.medium_stiffness = 0.0
 	dark.nutrient_diffusion = 0.0
 	dark.force_strength = 0.0
@@ -556,7 +557,7 @@ func _test_energy_rates_and_states() -> void:
 
 func _test_state_cycle() -> void:
 	# A lone unit in light runs a full cycle REST -> ACTIVE -> CHARGED -> ACTIVE -> SPENT -> REST.
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 1.0
@@ -604,7 +605,7 @@ func _test_state_cycle() -> void:
 
 
 func _test_goal_success_and_reset() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 0.0
@@ -631,7 +632,7 @@ func _test_goal_success_and_reset() -> void:
 	_check(w.step_count == 301, "step_count counts steps")
 
 	# Dropping below 20 active resets the hold timer.
-	var r: ProtoWorld = ProtoWorld.new(false, false, false)
+	var r: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	r.medium_stiffness = 0.0
 	r.nutrient_diffusion = 0.0
 	r.light = 0.0
@@ -661,7 +662,7 @@ func _test_goal_success_and_reset() -> void:
 
 func _test_goal_dormancy_and_extinction() -> void:
 	# Empty world -> extinction after the first step.
-	var e: ProtoWorld = ProtoWorld.new(false, false, false)
+	var e: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	e.medium_stiffness = 0.0
 	e.nutrient_diffusion = 0.0
 	e.step()
@@ -671,7 +672,7 @@ func _test_goal_dormancy_and_extinction() -> void:
 	e.step()
 	_check(e.goal_state == ProtoConfig.Goal.EXTINCT and _near(e.time, 2.0 / 60.0), "extinction is sticky and time continues")
 	# Clearing a non-empty world resets the goal; empty step extinguishes it again.
-	var c: ProtoWorld = ProtoWorld.new(false, false, false)
+	var c: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	c.medium_stiffness = 0.0
 	c.nutrient_diffusion = 0.0
 	c.seed_random(1, 5)
@@ -681,7 +682,7 @@ func _test_goal_dormancy_and_extinction() -> void:
 	_check(c.goal_state == ProtoConfig.Goal.EXTINCT, "cleared empty world goes EXTINCT on step")
 
 	# Dormancy: no active units for 10 seconds while units still exist.
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 0.0
@@ -702,7 +703,7 @@ func _test_goal_dormancy_and_extinction() -> void:
 	_check(w.goal_state == ProtoConfig.Goal.DORMANT and _near(w.dormant_timer, 10.0, 0.0001), "dormancy is sticky")
 	_check(u != null, "dormant world still contains units")
 	# Any active period breaks a partial dormancy countdown.
-	var p: ProtoWorld = ProtoWorld.new(false, false, false)
+	var p: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	p.medium_stiffness = 0.0
 	p.nutrient_diffusion = 0.0
 	p.light = 0.0
@@ -721,7 +722,7 @@ func _test_goal_dormancy_and_extinction() -> void:
 
 func _test_dark_world_goes_dormant() -> void:
 	# Without light the seeded population has no active units, so it goes dormant.
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 0.0
@@ -737,7 +738,7 @@ func _test_dark_world_goes_dormant() -> void:
 			all_rest = false
 	_check(all_rest, "dark seeded units remain REST without light")
 	# With light, some seeded units activate and the world does not go dormant.
-	var lit: ProtoWorld = ProtoWorld.new(false, false, false)
+	var lit: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	lit.medium_stiffness = 0.0
 	lit.nutrient_diffusion = 0.0
 	lit.light = 1.0
@@ -752,7 +753,7 @@ func _test_dark_world_goes_dormant() -> void:
 
 
 func _test_seed_random() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.seed_random(5, 1000)
@@ -793,7 +794,7 @@ func _test_seed_random() -> void:
 
 func _test_determinism() -> void:
 	for wrap_mode in [false, true]:
-		var a: ProtoWorld = ProtoWorld.new(false, false, false)
+		var a: ProtoWorld = ProtoWorld.new(false, false, false, false)
 		a.set_wrap(wrap_mode)
 		a.seed_random(4242, 80)
 		for i in 600:
@@ -802,7 +803,7 @@ func _test_determinism() -> void:
 		var goal_a: int = a.goal_state
 		var timer_a: float = a.goal_timer
 
-		var b: ProtoWorld = ProtoWorld.new(false, false, false)
+		var b: ProtoWorld = ProtoWorld.new(false, false, false, false)
 		b.set_wrap(wrap_mode)
 		b.seed_random(4242, 80)
 		for i in 600:
@@ -823,7 +824,7 @@ func _cell_center(col: int, row: int, w: ProtoWorld) -> Vector2:
 
 
 func _test_nutrient_field() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	_check(w.nutrient.size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "nutrient field is 32x20")
@@ -908,7 +909,7 @@ func _test_nutrient_field() -> void:
 
 
 func _nutrient_world(regrow: float = 0.0) -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.force_strength = 0.0
 	w.exchange_rate = 0.0
 	w.metabolism_scale = 1.0
@@ -1156,7 +1157,7 @@ func _test_nutrient_regeneration() -> void:
 
 
 func _oasis_world() -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.light = 0.0
@@ -1167,7 +1168,7 @@ func _oasis_world() -> ProtoWorld:
 
 
 func _test_goal_modes_and_oasis() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	_check(w.goal_mode == ProtoConfig.GoalMode.PETRI_DISH, "default goal mode is the Petri dish challenge")
@@ -1185,7 +1186,7 @@ func _test_goal_modes_and_oasis() -> void:
 	_check(m.quadrant_active == [1, 1, 1, 1], "quadrant attribution follows the two midlines (got %s)" % str(m.quadrant_active))
 
 	# Switching mode resets goal state/timers but keeps units, time, steps and nutrient.
-	var s: ProtoWorld = ProtoWorld.new(false, false, false)
+	var s: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	s.medium_stiffness = 0.0
 	s.nutrient_diffusion = 0.0
 	s.seed_random(9, 80)
@@ -1305,7 +1306,7 @@ func _test_goal_modes_and_oasis() -> void:
 
 
 func _test_snapshot_environment() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	w.seed_random(21, 20)
@@ -1314,13 +1315,13 @@ func _test_snapshot_environment() -> void:
 	var snap: Array = w.snapshot()
 	_check(snap.size() == 21, "snapshot has one entry per unit plus environment metadata")
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 40, "snapshot metadata has forty fields")
+	_check(meta.size() == 44, "snapshot metadata has forty-four fields")
 	_check(meta[0] == w.goal_mode, "snapshot stores goal_mode")
 	_check(meta[1] == w.quadrant_active, "snapshot stores quadrant_active")
 	_check(meta[2].size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "snapshot stores the full nutrient field")
 	_check(meta[3] == w.nutrient_regrow_rate and meta[4] == w.nutrient_use_scale, "snapshot stores environment parameters")
 	_check(_near(float(meta[29]), w.taxis_strength), "snapshot metadata stores taxis strength")
-	var other: ProtoWorld = ProtoWorld.new(false, false, false)
+	var other: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	other.medium_stiffness = 0.0
 	other.nutrient_diffusion = 0.0
 	other.seed_random(21, 20)
@@ -1328,7 +1329,7 @@ func _test_snapshot_environment() -> void:
 		other.step()
 	other.paint_nutrient(Vector2(420, 420), 40.0, -0.5)
 	_check(w.snapshot() != other.snapshot(), "snapshot differs when only the nutrient field differs")
-	var third: ProtoWorld = ProtoWorld.new(false, false, false)
+	var third: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	third.medium_stiffness = 0.0
 	third.nutrient_diffusion = 0.0
 	third.seed_random(21, 20)
@@ -1339,7 +1340,7 @@ func _test_snapshot_environment() -> void:
 
 
 func _test_stress_bounds() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.light = 3.0
 	w.metabolism_scale = 2.0
 	w.force_strength = 120.0
@@ -1370,7 +1371,7 @@ func _genes(eff: float, mot: float, fec: float, lon: float) -> PackedFloat32Arra
 
 
 func _test_genes_spawn_and_seed() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.medium_stiffness = 0.0
 	w.nutrient_diffusion = 0.0
 	var d = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 200), 0.5)
@@ -1383,7 +1384,7 @@ func _test_genes_spawn_and_seed() -> void:
 	var wrong = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(280, 200), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array([1.1, 1.1]))
 	_check(wrong.genes.size() == 4 and _near(wrong.genes[0], 1.0) and _near(wrong.genes[3], 1.0), "wrong-length gene array falls back to defaults")
 
-	var s: ProtoWorld = ProtoWorld.new(false, false, false)
+	var s: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	s.medium_stiffness = 0.0
 	s.nutrient_diffusion = 0.0
 	s.seed_random(123, 40)
@@ -1408,7 +1409,7 @@ func _test_genes_spawn_and_seed() -> void:
 	_check(s.dominant_lineage_count == 1 and s.dominant_lineage_id == 1, "all-equal lineage counts pick the smallest lineage id")
 	_check(_near(s.dominant_lineage_mean_generation, 0.0) and s.dominant_lineage_mean_genes == s.units[0].genes, "dominant lineage metrics come from the first unit")
 
-	var t: ProtoWorld = ProtoWorld.new(false, false, false)
+	var t: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	t.medium_stiffness = 0.0
 	t.nutrient_diffusion = 0.0
 	t.seed_random(123, 40)
@@ -1420,7 +1421,7 @@ func _test_genes_spawn_and_seed() -> void:
 
 func _test_gene_effects() -> void:
 	# Efficiency multiplies light uptake.
-	var e: ProtoWorld = ProtoWorld.new(false, false, false)
+	var e: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	e.medium_stiffness = 0.0
 	e.nutrient_diffusion = 0.0
 	e.force_strength = 0.0
@@ -1517,7 +1518,7 @@ func _test_division() -> void:
 	_check(w.max_generation == 1 and w.living_lineages == 1 and w.unit_count() == 2, "division updates generation and lineage stats")
 
 	# Mutation actually happens over repeated divisions and stays in bounds.
-	var mut: ProtoWorld = ProtoWorld.new(false, false, false)
+	var mut: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	mut.medium_stiffness = 0.0
 	mut.nutrient_diffusion = 0.0
 	mut.rng.seed = 2024
@@ -1958,7 +1959,7 @@ func _test_v05_lj_pair_matrix() -> void:
 	_check(_near(far[0].x, 0.0, 0.0001) and _near(far[1].x, 0.0, 0.0001), "pair beyond effect range feels no LJ force")
 
 func _medium_world() -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.light = 0.0
 	w.metabolism_scale = 0.0
 	w.force_strength = 0.0
@@ -1969,7 +1970,7 @@ func _medium_world() -> ProtoWorld:
 
 
 func _test_v05_medium_initialization() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	var total: int = ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
 	_check(w.medium_mass.size() == total and w.medium_velocity.size() == total, "medium field arrays cover all grid cells")
 	_check(w.solid_fraction.size() == total and w.free_volume.size() == total, "medium derived arrays cover all grid cells")
@@ -2001,14 +2002,14 @@ func _test_v05_medium_initialization() -> void:
 
 
 func _test_v05_medium_solid_fraction_and_overlap() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	var pos := Vector2(420, 420)
 	for i in 20:
 		w.spawn_unit(ProtoConfig.Kind.CRYSTAL, pos + Vector2(0.01 * i, 0.0), 0.5, ProtoConfig.State.SPENT)
 	_check(_near(w.cell_solid_fraction_at(pos), ProtoConfig.MEDIUM_MAX_SOLID_FRACTION, 0.00001), "heavy overlap clamps solid fraction at the configured maximum")
 	_check(_near(w.medium_availability_at(pos), 1.0 - ProtoConfig.MEDIUM_MAX_SOLID_FRACTION, 0.00001), "clamped solid fraction leaves the minimum availability")
 	_check(w.medium_free_fraction_at(pos) >= 0.05 - 0.00001, "free volume never collapses to zero")
-	var w2: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w2: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	var p1 := Vector2(420, 420)
 	var p2 := Vector2(430, 430)
 	var u1 = w2.spawn_unit(ProtoConfig.Kind.MOTE, p1, 0.5, ProtoConfig.State.SPENT)
@@ -2168,14 +2169,14 @@ func _test_v05_medium_availability_limits_absorption() -> void:
 
 
 func _test_v05_medium_snapshot_and_reset() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.set_wrap(true)
 	w.seed_random(5, 30)
 	for i in 5:
 		w.step()
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 40, "snapshot metadata has forty fields")
+	_check(meta.size() == 44, "snapshot metadata has forty-four fields")
 	_check(meta[11] == w.medium_mass, "snapshot stores a copy of medium mass")
 	_check(meta[12] == Array(w.medium_velocity), "snapshot stores medium velocity")
 	_check(_near(meta[13], w.medium_drag) and _near(meta[14], w.medium_stiffness) and _near(meta[15], w.nutrient_diffusion), "snapshot stores medium parameters")
@@ -2198,7 +2199,7 @@ func _test_v05_medium_snapshot_and_reset() -> void:
 
 
 func _test_v05_medium_extreme_parameters() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.medium_stiffness = ProtoConfig.MEDIUM_STIFFNESS_MAX
 	w.medium_drag = ProtoConfig.MEDIUM_DRAG_MAX
 	w.nutrient_diffusion = ProtoConfig.NUTRIENT_DIFFUSION_MAX
@@ -2234,7 +2235,7 @@ func _test_v05_medium_extreme_parameters() -> void:
 			units_ok = false
 	_check(units_ok, "extreme parameters keep units finite and in bounds")
 	var snap: Array = w.snapshot()
-	_check(snap[snap.size() - 1].size() == 40, "extreme world snapshot keeps forty metadata fields")
+	_check(snap[snap.size() - 1].size() == 44, "extreme world snapshot keeps forty-four metadata fields")
 
 
 func _test_v04_exchange_matrix() -> void:
@@ -2275,12 +2276,12 @@ func _test_v04_death_return_scale() -> void:
 
 
 func _test_v03_determinism() -> void:
-	var a: ProtoWorld = ProtoWorld.new(false, false, false)
+	var a: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	a.set_wrap(true)
 	a.seed_random(31337, 80)
 	for i in 2400:
 		a.step()
-	var b: ProtoWorld = ProtoWorld.new(false, false, false)
+	var b: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	b.set_wrap(true)
 	b.seed_random(31337, 80)
 	for i in 2400:
@@ -2575,8 +2576,8 @@ func _test_v06_snapshot_and_reset() -> void:
 	var snap: Array = w.snapshot()
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
-	_check(entry.size() == 26, "unit snapshot entry has twenty-six fields")
-	_check(meta.size() == 40, "snapshot metadata has forty fields")
+	_check(entry.size() == 27, "unit snapshot entry has twenty-seven fields")
+	_check(meta.size() == 44, "snapshot metadata has forty-four fields")
 	_check(typeof(entry[20]) == TYPE_ARRAY and entry[20].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[20][0]), 0.12), "snapshot stores a copy of gut channels")
 	_check(typeof(entry[21]) == TYPE_ARRAY and entry[21].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[21][2]), 0.07), "snapshot stores a copy of waste channels")
 	_check(int(entry[22]) == u.aggregate_size, "snapshot stores aggregate size")
@@ -2586,7 +2587,7 @@ func _test_v06_snapshot_and_reset() -> void:
 	_check(_near(float(meta[19]), 1.25) and _near(float(meta[20]), 2.5) and _near(float(meta[21]), 0.75), "snapshot metadata includes metabolism totals")
 	_check(int(meta[22]) == w.aggregate_count and int(meta[23]) == w.aggregated_units, "snapshot metadata includes aggregate counters")
 
-	var t: ProtoWorld = ProtoWorld.new(false, false, false)
+	var t: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	t.medium_stiffness = 0.0
 	t.nutrient_diffusion = 0.0
 	t.seed_random(4321, 12)
@@ -2604,7 +2605,7 @@ func _test_v06_snapshot_and_reset() -> void:
 			seed_ok = false
 	_check(seed_ok, "seed_random fills complex molecules uniformly and keeps free channel totals")
 	_check(t.uptake_total == 0.0 and t.digest_total == 0.0 and t.excrete_total == 0.0 and t.aggregate_count == 0 and t.aggregated_units == 0, "seed_random resets complex metabolism and aggregate stats")
-	var t2: ProtoWorld = ProtoWorld.new(false, false, false)
+	var t2: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	t2.medium_stiffness = 0.0
 	t2.nutrient_diffusion = 0.0
 	t2.seed_random(4321, 12)
@@ -2624,7 +2625,7 @@ func _test_v06_snapshot_and_reset() -> void:
 
 
 func _set_membrane_cell(w: ProtoWorld, col: int, row: int, value: int) -> void:
-	w.membrane_inside[row * ProtoConfig.ENV_COLS + col] = value
+	w.painted_membrane_inside[row * ProtoConfig.ENV_COLS + col] = value
 
 
 func _test_v07_membrane_mask_and_compartments() -> void:
@@ -2815,8 +2816,8 @@ func _test_v07_membrane_stats_and_snapshot() -> void:
 
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
-	_check(snap[0].size() == 26, "membrane snapshot keeps unit entries at twenty-six fields")
-	_check(meta.size() == 40, "membrane snapshot metadata has forty fields")
+	_check(snap[0].size() == 27, "membrane snapshot keeps unit entries at twenty-seven fields")
+	_check(meta.size() == 44, "membrane snapshot metadata has forty-four fields")
 	_check(meta[24] == w.membrane_inside and _near(float(meta[25]), w.membrane_permeability) and int(meta[26]) == 1 and int(meta[27]) == 1 and int(meta[28]) == 2, "snapshot metadata includes membrane mask, permeability, compartments, enclosed units and cell count")
 	_check(_near(float(meta[29]), w.taxis_strength), "snapshot metadata includes taxis strength")
 
@@ -2842,8 +2843,8 @@ func _test_v07_membrane_stats_and_snapshot() -> void:
 	_check(w.inside_membrane_at(Vector2(100.0, 100.0)) == false, "empty membrane mask reports outside everywhere")
 
 	# Membrane worlds remain deterministic across full steps.
-	var d1: ProtoWorld = ProtoWorld.new(false, false, false)
-	var d2: ProtoWorld = ProtoWorld.new(false, false, false)
+	var d1: ProtoWorld = ProtoWorld.new(false, false, false, false)
+	var d2: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	d1.seed_random(777, 8)
 	d2.seed_random(777, 8)
 	d1.paint_membrane(Vector2(600.0, 400.0), ProtoConfig.MEMBRANE_BRUSH_RADIUS, true)
@@ -2989,7 +2990,7 @@ func _test_v071_rotation() -> void:
 	_check(_near(fb.inertia, 0.5 * fb.mass * fb.radius * fb.radius, 0.0001), "inertia still matches the kind")
 	# seed_random gives non-rods deterministic orientation and spin while
 	# preserving the existing RNG stream for everything else.
-	var seeded: ProtoWorld = ProtoWorld.new(false, false, false)
+	var seeded: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	seeded.seed_random(12345, 60)
 	var spin_ok: bool = true
 	var rod_zero_ok: bool = true
@@ -3008,13 +3009,13 @@ func _test_v071_rotation() -> void:
 	_check(spin_ok, "seeded non-rod headings and spins stay in bounds")
 	_check(rod_zero_ok, "seeded rods start without free spin")
 	_check(non_rod_spinning > 0, "seed_random gives non-rods an initial spin")
-	var seeded2: ProtoWorld = ProtoWorld.new(false, false, false)
+	var seeded2: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	seeded2.seed_random(12345, 60)
 	for i in 5:
 		seeded.step()
 		seeded2.step()
 	_check(seeded.snapshot() == seeded2.snapshot(), "seeded rotational worlds stay deterministic")
-	_check(seeded.snapshot()[0].size() == 26 and _near(float(seeded.snapshot()[0][23]), seeded.units[0].ang_vel), "snapshot stores angular velocity as the 24th unit field")
+	_check(seeded.snapshot()[0].size() == 27 and _near(float(seeded.snapshot()[0][23]), seeded.units[0].ang_vel), "snapshot stores angular velocity as the 24th unit field and appends vesicle id")
 
 
 ## Quiet world with a uniform low resource field and a +x gradient at cell
@@ -3145,7 +3146,7 @@ func _test_v08_sensing_and_steering() -> void:
 	var snap_world: ProtoWorld = _taxis_world()
 	snap_world.taxis_strength = 1.75
 	var snap_meta: Array = snap_world.snapshot()
-	_check(snap_meta[snap_meta.size() - 1].size() == 40, "taxis snapshot metadata has forty fields")
+	_check(snap_meta[snap_meta.size() - 1].size() == 44, "taxis snapshot metadata has forty-four fields")
 	_check(_near(float(snap_meta[snap_meta.size() - 1][29]), 1.75), "snapshot stores taxis_strength")
 	var d1: ProtoWorld = _taxis_world()
 	var d2: ProtoWorld = _taxis_world()
@@ -3169,7 +3170,7 @@ func _test_v08_sensing_and_steering() -> void:
 
 
 func _signal_world() -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new(false, true, false)
+	var w: ProtoWorld = ProtoWorld.new(false, true, false, false)
 	w.light = 0.0
 	w.metabolism_scale = 0.0
 	w.force_strength = 0.0
@@ -3185,7 +3186,7 @@ func _signal_world() -> ProtoWorld:
 
 
 func _v013_still_world() -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new(false, false, false)
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	w.light = 0.0
 	w.metabolism_scale = 0.0
 	w.force_strength = 0.0
@@ -3205,7 +3206,7 @@ func _v013_still_world() -> ProtoWorld:
 
 
 func _test_v013_complex_renewal() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, true)
+	var w: ProtoWorld = ProtoWorld.new(false, false, true, false)
 	w.light = 1.0
 	w.nutrient_regrow_rate = 0.0
 	w.complex_regrow_rate = 0.5
@@ -3398,19 +3399,19 @@ func _test_v013_mature_division() -> void:
 
 
 func _test_v013_snapshot_and_reset() -> void:
-	var w: ProtoWorld = ProtoWorld.new(false, false, true)
+	var w: ProtoWorld = ProtoWorld.new(false, false, true, false)
 	w.seed_random(123, 20)
 	for i in 60:
 		w.step()
 	var snap: Array = w.snapshot()
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
-	_check(entry.size() == 26, "v0.13 unit snapshot has twenty-six fields")
-	_check(meta.size() == 40, "v0.13 snapshot metadata has forty fields")
+	_check(entry.size() == 27, "v0.13 unit snapshot has twenty-seven fields")
+	_check(meta.size() == 44, "v0.13 snapshot metadata has forty-four fields")
 	_check(meta[35] == true and _near(float(meta[36]), ProtoConfig.COMPLEX_REGROW_DEFAULT), "v0.13 snapshot records complex renewal flag and rate")
 	_check(meta[37] == w.mature_colonies and meta[38] == w.mature_units and _near(float(meta[39]), w.max_colony_age), "v0.13 snapshot records colony statistics")
 	_check(entry[24] == w.units[0].colony_id and _near(float(entry[25]), w.units[0].colony_age), "v0.13 unit snapshot appends colony id and age")
-	var w2: ProtoWorld = ProtoWorld.new(false, false, true)
+	var w2: ProtoWorld = ProtoWorld.new(false, false, true, false)
 	w2.seed_random(123, 20)
 	for i in 60:
 		w2.step()
@@ -3419,9 +3420,9 @@ func _test_v013_snapshot_and_reset() -> void:
 	_check(w.mature_colonies == 0 and w.mature_units == 0 and w.max_colony_age == 0.0, "v0.13 seed_random resets colony statistics")
 	w.clear()
 	_check(w.mature_colonies == 0 and w._next_colony_id == 1, "v0.13 clear resets colony ids and statistics")
-	var legacy: ProtoWorld = ProtoWorld.new(false, false, false)
+	var legacy: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	var legacy_meta: Array = legacy.snapshot()[0]
-	_check(legacy_meta.size() == 40 and legacy_meta[35] == false, "v0.13 snapshot records disabled complex renewal")
+	_check(legacy_meta.size() == 44 and legacy_meta[35] == false, "v0.13 snapshot records disabled complex renewal")
 
 
 func _test_v010_signal_field() -> void:
@@ -3434,7 +3435,7 @@ func _test_v010_signal_field() -> void:
 	_check(fresh.signal_field.size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "signal field uses the environment grid")
 	_check(fresh.total_signal() == 0.0 and fresh.quorum_units == 0, "signal field starts empty")
 	_check(_near(fresh.signal_diffusion, ProtoConfig.SIGNAL_DIFFUSION_DEFAULT) and _near(fresh.signal_decay, ProtoConfig.SIGNAL_DECAY_DEFAULT) and _near(fresh.signal_sensitivity, ProtoConfig.SIGNAL_SENSITIVITY_DEFAULT), "signal parameter defaults match config")
-	var disabled: ProtoWorld = ProtoWorld.new(false, false, false)
+	var disabled: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	_check(not disabled.signal_enabled, "signal field can be disabled explicitly")
 
 	# Emission: state and kind scaling, saturation, and disabled silence.
@@ -3496,7 +3497,7 @@ func _test_v010_signal_field() -> void:
 		var mw: ProtoWorld = _signal_world()
 		mw.signal_diffusion = 0.4
 		mw.membrane_permeability = perm
-		mw.membrane_inside[cidx] = 1
+		mw.painted_membrane_inside[cidx] = 1
 		mw._refresh_membranes()
 		_check(mw.compartment_count == 1, "precondition: single-cell compartment for signal diffusion")
 		mw.signal_field[cidx] = 1.0
@@ -3513,7 +3514,7 @@ func _test_v010_signal_field() -> void:
 	_check(aw.signal_field[cidx] < 1.0 and aw.signal_field[cidx + 1] > 0.0, "medium flow advects signal downstream")
 	var ww: ProtoWorld = _signal_world()
 	ww.medium_velocity.fill(Vector2(100.0, 0.0))
-	ww.membrane_inside[cidx] = 1
+	ww.painted_membrane_inside[cidx] = 1
 	ww._refresh_membranes()
 	ww.signal_field[cidx] = 1.0
 	ww._evolve_signal(0.2)
@@ -3529,7 +3530,7 @@ func _test_v010_signal_field() -> void:
 	gw.signal_field[cidx - 1] = 0.2
 	var grad: Vector2 = gw.signal_gradient_at(center_pos)
 	_check(grad.x > 0.0 and _near(grad.y, 0.0, 0.00001), "signal gradient points toward higher concentration")
-	gw.membrane_inside[cidx] = 1
+	gw.painted_membrane_inside[cidx] = 1
 	gw._refresh_membranes()
 	_check(gw.signal_gradient_at(center_pos) == Vector2.ZERO, "membrane wall blocks signal sensing")
 	var wrap_w: ProtoWorld = _signal_world()
@@ -3559,12 +3560,12 @@ func _test_v010_signal_field() -> void:
 	_check(w.total_signal() == 0.0 and w.quorum_units == 0, "reset_signal clears field and quorum count")
 
 	# Snapshot metadata fields 30..34 and determinism/extreme bounds.
-	var s1: ProtoWorld = ProtoWorld.new(false, true, false)
+	var s1: ProtoWorld = ProtoWorld.new(false, true, false, false)
 	s1.seed_random(31, 16)
 	s1.signal_diffusion = 0.11
 	s1.signal_decay = 0.35
 	s1.signal_sensitivity = 1.4
-	var s2: ProtoWorld = ProtoWorld.new(false, true, false)
+	var s2: ProtoWorld = ProtoWorld.new(false, true, false, false)
 	s2.seed_random(31, 16)
 	s2.signal_diffusion = 0.11
 	s2.signal_decay = 0.35
@@ -3574,12 +3575,12 @@ func _test_v010_signal_field() -> void:
 		s2.step()
 	_check(s1.snapshot() == s2.snapshot(), "signal field simulation is deterministic for the same seed")
 	var meta: Array = s1.snapshot()[s1.snapshot().size() - 1]
-	_check(meta.size() == 40, "signal snapshot metadata has forty fields")
+	_check(meta.size() == 44, "signal snapshot metadata has forty-four fields")
 	_check(meta[30] == s1.signal_field, "snapshot stores the signal field")
 	_check(_near(float(meta[31]), 0.11) and _near(float(meta[32]), 0.35) and _near(float(meta[33]), 1.4) and meta[34] == true, "snapshot stores signal parameters and enabled flag")
-	var disabled_meta: Array = ProtoWorld.new(false, false, false).snapshot()[0]
-	_check(disabled_meta.size() == 40 and disabled_meta[34] == false, "disabled signal world snapshot records enabled=false")
-	var ex: ProtoWorld = ProtoWorld.new(false, true, false)
+	var disabled_meta: Array = ProtoWorld.new(false, false, false, false).snapshot()[0]
+	_check(disabled_meta.size() == 44 and disabled_meta[34] == false, "disabled signal world snapshot records enabled=false")
+	var ex: ProtoWorld = ProtoWorld.new(false, true, false, false)
 	ex.seed_random(17, 20)
 	ex.signal_diffusion = ProtoConfig.SIGNAL_DIFFUSION_MAX
 	ex.signal_decay = ProtoConfig.SIGNAL_DECAY_MAX
@@ -3591,7 +3592,7 @@ func _test_v010_signal_field() -> void:
 			_check(false, "extreme signal parameters stay finite and bounded")
 			break
 	_check(ex.quorum_units >= 0 and ex.quorum_units <= ex.unit_count(), "quorum count bounds hold under extreme signal parameters")
-	_check(ex.snapshot()[ex.snapshot().size() - 1].size() == 40, "extreme signal snapshot keeps forty metadata fields")
+	_check(ex.snapshot()[ex.snapshot().size() - 1].size() == 44, "extreme signal snapshot keeps forty-four metadata fields")
 
 
 func _signal_pair_loss(level: float) -> float:
@@ -3673,7 +3674,7 @@ func _test_v010_signal_steering_and_quorum() -> void:
 	var wall: ProtoWorld = _signal_world()
 	wall.signal_sensitivity = 1.0
 	var wu = wall.spawn_unit(ProtoConfig.Kind.MOTE, center, 0.3, ProtoConfig.State.REST, PI / 2.0, PackedFloat32Array(), 0.0)
-	wall.membrane_inside[cidx] = 1
+	wall.painted_membrane_inside[cidx] = 1
 	wall._refresh_membranes()
 	wall.signal_field.fill(0.0)
 	wall.signal_field[cidx] = 0.1
@@ -3704,7 +3705,7 @@ func _test_v010_signal_steering_and_quorum() -> void:
 
 
 func _brownian_world(enabled: bool = true) -> ProtoWorld:
-	var w: ProtoWorld = ProtoWorld.new(enabled, false, false)
+	var w: ProtoWorld = ProtoWorld.new(enabled, false, false, false)
 	w.light = 0.0
 	w.metabolism_scale = 0.0
 	w.force_strength = 0.0
@@ -3780,8 +3781,8 @@ func _test_v09_brownian_motion() -> void:
 		d1.step()
 		d2.step()
 	_check(d1.snapshot() == d2.snapshot(), "Brownian motion is deterministic for the same seeded world")
-	var ds1: ProtoWorld = ProtoWorld.new(true, false, false)
-	var ds2: ProtoWorld = ProtoWorld.new(true, false, false)
+	var ds1: ProtoWorld = ProtoWorld.new(true, false, false, false)
+	var ds2: ProtoWorld = ProtoWorld.new(true, false, false, false)
 	ds1.seed_random(42, 20)
 	ds2.seed_random(42, 20)
 	for i in 30:
@@ -3793,7 +3794,7 @@ func _test_v09_brownian_motion() -> void:
 	for i in 30:
 		ds1.step()
 	_check(ds1.snapshot() == before, "seed_random replays the same Brownian stream")
-	var ds3: ProtoWorld = ProtoWorld.new(true, false, false)
+	var ds3: ProtoWorld = ProtoWorld.new(true, false, false, false)
 	ds3.seed_random(43, 20)
 	for i in 30:
 		ds3.step()
@@ -3846,7 +3847,7 @@ func _test_v09_gentle_division() -> void:
 		_check(mover.vel.length() < 40.0 and mchild.vel.length() < 40.0, "kind %d moving division does not produce a fast pop" % kind)
 
 	# With the LJ force active, the default-parameter division stays gentle.
-	var fw: ProtoWorld = ProtoWorld.new(false, false, false)
+	var fw: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	fw.light = 0.0
 	fw.metabolism_scale = 0.0
 	fw.exchange_rate = 0.0
@@ -3866,7 +3867,7 @@ func _test_v09_gentle_division() -> void:
 
 
 func _test_v012_threading() -> void:
-	var cfg_world: ProtoWorld = ProtoWorld.new(false, false, false)
+	var cfg_world: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	_check(cfg_world.threads_enabled == ProtoConfig.THREADING_ENABLED_DEFAULT, "threading defaults to enabled")
 	var auto_expected := clampi(mini(OS.get_processor_count() - 1, ProtoConfig.AUTO_WORKERS), 1, ProtoConfig.MAX_WORKERS)
 	_check(cfg_world.effective_worker_count() == auto_expected, "auto worker count is cores-1 capped at AUTO_WORKERS")
@@ -3880,8 +3881,8 @@ func _test_v012_threading() -> void:
 	_check(cfg_world.effective_worker_count() == auto_expected, "negative worker count falls back to auto")
 
 	# Same threaded setup + same seed must reproduce the exact same history.
-	var t1: ProtoWorld = ProtoWorld.new(true, true, false)
-	var t2: ProtoWorld = ProtoWorld.new(true, true, false)
+	var t1: ProtoWorld = ProtoWorld.new(true, true, false, false)
+	var t2: ProtoWorld = ProtoWorld.new(true, true, false, false)
 	t1.set_threading(true, 4)
 	t2.set_threading(true, 4)
 	t1.seed_random(2024, 150)
@@ -3897,15 +3898,15 @@ func _test_v012_threading() -> void:
 	_check(t1.membrane_cell_count > 0 and t1.membrane_cell_count == t2.membrane_cell_count, "threaded determinism test exercises membrane paths")
 	_check(t1.complex_parts.size() > 0 and t1.complex_parts == t2.complex_parts, "threaded determinism covers complex nutrient transport")
 	var meta: Array = snap1[snap1.size() - 1]
-	_check(meta.size() == 40, "threading settings stay out of the 40-field snapshot metadata")
+	_check(meta.size() == 44, "threading settings stay out of the 44-field snapshot metadata")
 	t1.set_threading(true, 3)
 	t1.clear()
 	t1.seed_random(7, 10)
 	_check(t1.threads_enabled and t1.worker_count == 3, "clear and seed_random preserve threading settings")
 
 	# Serial and threaded paths must agree closely on physics and fields.
-	var serial: ProtoWorld = ProtoWorld.new(true, true, false)
-	var parallel: ProtoWorld = ProtoWorld.new(true, true, false)
+	var serial: ProtoWorld = ProtoWorld.new(true, true, false, false)
+	var parallel: ProtoWorld = ProtoWorld.new(true, true, false, false)
 	serial.set_threading(false)
 	parallel.set_threading(true, 4)
 	serial.seed_random(2024, 120)
@@ -3941,8 +3942,8 @@ func _test_v012_threading() -> void:
 	_check(max_complex < 0.001, "serial and threaded complex nutrient parts agree")
 
 	# Wrap + membranes must take the same threaded field/pair paths cleanly.
-	var wserial: ProtoWorld = ProtoWorld.new(false, false, false)
-	var wparallel: ProtoWorld = ProtoWorld.new(false, false, false)
+	var wserial: ProtoWorld = ProtoWorld.new(false, false, false, false)
+	var wparallel: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	wserial.set_threading(false)
 	wparallel.set_threading(true, 4)
 	wserial.wrap = true
@@ -3961,10 +3962,243 @@ func _test_v012_threading() -> void:
 	_check(wdiff < 0.001, "wrapped threaded nutrient fields agree with serial")
 
 	# Zero-unit branch runs threaded field evolution without errors.
-	var empty: ProtoWorld = ProtoWorld.new(false, false, false)
+	var empty: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	empty.set_threading(true, 4)
 	empty.nutrient_diffusion = 0.2
 	for i in 3:
 		empty.step()
 	_check(empty.step_count == 3 and empty.time > 0.0, "threaded zero-unit world advances normally")
 	_check(empty.free_parts.size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS * ProtoConfig.MOLECULE_COUNT, "threaded zero-unit field evolution keeps field size")
+
+
+# --- v0.14 mobile vesicles ------------------------------------------------
+
+func _vesicle_world(enabled: bool = true, wrap_enabled: bool = false) -> ProtoWorld:
+	var w: ProtoWorld = ProtoWorld.new(false, false, false, enabled)
+	w.wrap = wrap_enabled
+	w.light = 0.0
+	w.metabolism_scale = 0.0
+	w.force_strength = 0.0
+	w.exchange_rate = 0.0
+	w.medium_drag = 0.0
+	w.medium_stiffness = 0.0
+	w.nutrient_diffusion = 0.0
+	w.taxis_strength = 0.0
+	w.signal_enabled = false
+	w.complex_regrowth_enabled = false
+	w.nutrient.fill(0.0)
+	w.complex_nutrient.fill(0.0)
+	w.complex_parts.fill(0.0)
+	w.free_parts.fill(0.0)
+	return w
+
+
+func _vesicle_cluster(w: ProtoWorld, center: Vector2, age: float = 10.0, ratio: float = 0.5) -> Array:
+	var offsets := [Vector2(-10, 0), Vector2(0, 4), Vector2(10, 0)]
+	var out: Array = []
+	for offset in offsets:
+		var u = w.spawn_unit(ProtoConfig.Kind.MOTE, center + offset, ratio, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+		u.colony_id = 7
+		u.colony_age = age
+		u.aggregate_size = 3
+		out.append(u)
+	w._colony_ages[7] = age
+	return out
+
+
+func _test_v014_vesicles() -> void:
+	# Formation: mature aggregate with enough energy becomes a vesicle.
+	var w: ProtoWorld = _vesicle_world()
+	var members: Array = _vesicle_cluster(w, Vector2(640, 400))
+	var expected_energy: float = members[0].energy - ProtoConfig.VESICLE_FORM_COST_RATIO * members[0].capacity
+	w.step()
+	_check(w.vesicles.size() == 1 and w.vesicle_count == 1, "mature aggregate forms one vesicle")
+	_check(w.vesicled_units == 3, "vesicle tracks three enclosed units")
+	var v = w.vesicles[0]
+	_check(v.id == 1 and v.colony_id == 7 and v.members.size() == 3, "vesicle stores id, colony and member ids")
+	_check(_near(v.center.x, 640.0, 2.0) and _near(v.center.y, 401.3333, 2.0), "vesicle centers on its members")
+	_check(_near(v.radius, ProtoConfig.VESICLE_MIN_RADIUS, 0.01), "vesicle radius starts at the configured minimum")
+	_check(v.age == 0.0, "new vesicle age starts at zero")
+	for u in members:
+		_check(u.vesicle_id == 1, "vesicle formation tags members with the vesicle id")
+		_check(_near(u.energy, expected_energy, 0.0001), "vesicle formation charges 4% capacity energy per member")
+	_check(w.painted_membrane_inside.size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "static paint layer has a full grid")
+	var painted_cells := 0
+	for cell in w.painted_membrane_inside:
+		if cell != 0:
+			painted_cells += 1
+	_check(painted_cells == 0, "automatic vesicle cells are not stored as painted membrane")
+	_check(w.membrane_cell_count > 0 and w.compartment_count >= 1, "vesicle rasterizes a membrane into the world mask")
+	_check(w.enclosed_units >= 3, "vesicle members count as enclosed units")
+	_check(w.inside_membrane_at(v.center), "vesicle center lies inside the membrane mask")
+
+	# Formation requirements: age, energy ratio and member count.
+	var young: ProtoWorld = _vesicle_world()
+	_vesicle_cluster(young, Vector2(640, 400), 1.0, 0.5)
+	young.step()
+	_check(young.vesicles.is_empty(), "vesicle formation requires colony age")
+	var poor: ProtoWorld = _vesicle_world()
+	_vesicle_cluster(poor, Vector2(640, 400), 10.0, 0.2)
+	poor.step()
+	_check(poor.vesicles.is_empty(), "vesicle formation requires 40% energy ratio")
+	var pair: ProtoWorld = _vesicle_world()
+	var p0 = pair.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(630, 400), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	var p1 = pair.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	p0.colony_id = 7
+	p0.colony_age = 10.0
+	p1.colony_id = 7
+	p1.colony_age = 10.0
+	pair._colony_ages[7] = 10.0
+	pair.step()
+	_check(pair.vesicles.is_empty(), "vesicle formation requires three members")
+
+	# Disabled vesicles: no spontaneous membrane, units stay untouched.
+	var off: ProtoWorld = _vesicle_world(false)
+	var off_members: Array = _vesicle_cluster(off, Vector2(640, 400))
+	off.step()
+	_check(off.vesicles.is_empty() and off.vesicle_count == 0 and off.vesicled_units == 0, "vesicles_enabled=false disables automatic vesicles")
+	_check(off.membrane_cell_count == 0 and off.enclosed_units == 0, "disabled vesicles create no membrane cells")
+	for u in off_members:
+		_check(u.vesicle_id == 0, "disabled vesicles leave unit vesicle ids at zero")
+
+	# The vesicle membrane and its members move together as the units swim.
+	var w2: ProtoWorld = _vesicle_world()
+	_vesicle_cluster(w2, Vector2(640, 400))
+	w2.step()
+	var v2 = w2.vesicles[0]
+	var start_center: Vector2 = v2.center
+	var old_mask: PackedByteArray = w2.membrane_inside.duplicate()
+	_check(w2.inside_membrane_at(start_center - Vector2(65, 0)), "left edge cell starts inside the vesicle")
+	for u in w2.units:
+		u.vel = Vector2(100, 0)
+	for i in 30:
+		w2.step()
+	_check(w2.vesicles.size() == 1, "translating vesicle remains intact")
+	v2 = w2.vesicles[0]
+	_check(v2.center.x > start_center.x + 30.0, "vesicle center translates with its members")
+	_check(absf(v2.center.y - start_center.y) < 5.0, "straight translation keeps vesicle center on its axis")
+	_check(w2.membrane_inside != old_mask, "vesicle membrane mask moves with the vesicle")
+	_check(w2.inside_membrane_at(v2.center), "new vesicle center lies inside the moved mask")
+	_check(not w2.inside_membrane_at(start_center - Vector2(65, 0)), "old vesicle edge leaves the moved mask")
+	_check(w2.painted_membrane_inside.find(1) == -1, "moving vesicle does not pollute the static paint")
+	for u in w2.units:
+		_check(u.vesicle_id == v2.id and _near(u.energy, 0.5 * u.capacity - ProtoConfig.VESICLE_FORM_COST_RATIO * u.capacity, 0.0001), "moved vesicle keeps member ids and formation cost")
+		_check((u.pos - v2.center).length() <= v2.radius + 0.01, "moved member stays inside the vesicle radius")
+
+	# Member and outsider constraints.
+	var cw: ProtoWorld = _vesicle_world()
+	var c_members: Array = _vesicle_cluster(cw, Vector2(640, 400))
+	cw.step()
+	var cv = cw.vesicles[0]
+	var free_member = c_members[0]
+	var cell_w: float = ProtoConfig.WORLD_WIDTH / float(ProtoConfig.ENV_COLS)
+	var cell_h: float = ProtoConfig.WORLD_HEIGHT / float(ProtoConfig.ENV_ROWS)
+	var half_diag: float = Vector2(cell_w, cell_h).length() * 0.5
+	free_member.pos = cv.center + Vector2(cv.radius + 40.0, 0.0)
+	free_member.vel = Vector2(30, 0)
+	cw._apply_vesicle_constraints(free_member)
+	var member_dist: float = (free_member.pos - cv.center).length()
+	_check(member_dist <= maxf(0.0, cv.radius - free_member.radius - half_diag) + 0.01, "member constraint keeps swimming members inside the vesicle")
+	_check(free_member.vel.x <= 0.0, "member constraint bounces outward velocity")
+	var outsider = cw.spawn_unit(ProtoConfig.Kind.MOTE, cv.center + Vector2(cv.radius - 2.0, 0.0), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	outsider.vel = Vector2(-20, 0)
+	cw._apply_vesicle_constraints(outsider)
+	var outsider_dist: float = (outsider.pos - cv.center).length()
+	_check(outsider_dist >= cv.radius + outsider.radius - 0.01, "outsider is pushed out of a mobile vesicle")
+	_check(outsider.vel.x >= 0.0, "outsider inward velocity reflects off the vesicle boundary")
+
+	# Painted static membrane and vesicle membrane coexist; erasing releases the vesicle.
+	var bw: ProtoWorld = _vesicle_world()
+	bw.paint_membrane(Vector2(220, 220), 80.0, true)
+	var painted_count: int = bw.membrane_cell_count
+	_check(painted_count > 0, "painted membrane creates static cells")
+	_vesicle_cluster(bw, Vector2(640, 400))
+	bw.step()
+	_check(bw.vesicles.size() == 1, "vesicle forms alongside a painted membrane")
+	_check(bw.membrane_cell_count > painted_count, "vesicle adds movable cells on top of painted cells")
+	_check(bw.compartment_count >= 2, "painted and vesicle compartments are both counted")
+	_check(bw.inside_membrane_at(Vector2(220, 220)) and bw.inside_membrane_at(bw.vesicles[0].center), "both membrane types appear in the combined mask")
+	bw.paint_membrane(bw.vesicles[0].center, bw.vesicles[0].radius, false)
+	_check(bw.vesicles.is_empty() and bw.vesicle_count == 0 and bw.vesicled_units == 0, "erasing a vesicle area dissolves the mobile vesicle")
+	for u in bw.units:
+		_check(u.vesicle_id == 0, "erasing a vesicle releases its members")
+	_check(bw.inside_membrane_at(Vector2(220, 220)), "erasing a vesicle leaves distant painted membrane intact")
+	_check(bw.membrane_cell_count == painted_count, "erasing a vesicle restores the painted-only mask count")
+
+	# Pruning: too few members dissolves the vesicle and clears its mask.
+	var dw: ProtoWorld = _vesicle_world()
+	_vesicle_cluster(dw, Vector2(640, 400))
+	dw.step()
+	_check(dw.vesicles.size() == 1, "precondition: vesicle exists for dissolution test")
+	dw.remove_units_within(dw.vesicles[0].center, 30.0)
+	dw._update_vesicles(1.0 / 60.0)
+	dw._recount()
+	_check(dw.vesicles.is_empty() and dw.vesicle_count == 0 and dw.vesicled_units == 0, "fewer than two members dissolves the vesicle")
+	_check(dw.membrane_cell_count == 0 and dw.compartment_count == 0 and dw.enclosed_units == 0, "dissolved vesicle clears its membrane from the mask")
+
+	# Division: a daughter stays inside its parent's vesicle and inherits its id.
+	var vw: ProtoWorld = _vesicle_world()
+	var v_members: Array = _vesicle_cluster(vw, Vector2(640, 400))
+	vw.step()
+	var parent = v_members[0]
+	parent.state = ProtoConfig.State.CHARGED
+	parent.age = 10.0
+	parent.division_cooldown = 0.0
+	parent.energy = 0.95 * parent.capacity
+	for mate in v_members:
+		if mate != parent:
+			mate.state = ProtoConfig.State.REST
+			mate.age = 1.0
+	vw._apply_divisions()
+	vw._prune_vesicles()
+	vw._sync_vesicle_geometry()
+	vw._refresh_membranes()
+	vw._recount()
+	_check(vw.units.size() == 4, "charged mature member divides inside its vesicle")
+	_check(vw.vesicles.size() == 1, "division keeps the parent vesicle alive")
+	var dv = vw.vesicles[0]
+	var child = vw.units[vw.units.size() - 1]
+	_check(child.id != parent.id and child.vesicle_id == parent.vesicle_id and child.vesicle_id != 0, "divided daughter inherits the parent's vesicle id")
+	_check(dv.members.has(child.id) and dv.members.size() == 4, "vesicle member list includes the daughter")
+	_check((child.pos - dv.center).length() <= dv.radius + 0.01, "daughter is clamped inside the vesicle")
+	_check(vw.vesicled_units == 4, "divided vesicle tracks four enclosed units")
+
+	# Wrap formation rasterizes across the seam.
+	var ww: ProtoWorld = _vesicle_world(true, true)
+	_vesicle_cluster(ww, Vector2(12, 400))
+	ww.step()
+	_check(ww.vesicles.size() == 1, "vesicle forms across the wrapped seam")
+	_check(ww.inside_membrane_at(Vector2(ww.width - 5.0, 400.0)), "wrapped vesicle mask spans the seam")
+
+	# Reset/clear and snapshot state.
+	var rw: ProtoWorld = _vesicle_world()
+	_vesicle_cluster(rw, Vector2(640, 400))
+	rw.step()
+	var snap: Array = rw.snapshot()
+	_check(snap[0].size() == 27, "v0.14 snapshot unit entries have twenty-seven fields")
+	_check(snap[snap.size() - 1].size() == 44, "v0.14 snapshot metadata has forty-four fields")
+	_check(snap[0][26] == rw.units[0].vesicle_id, "snapshot appends unit vesicle id")
+	var meta: Array = snap[snap.size() - 1]
+	_check(meta[40] == rw.vesicles_enabled and meta[41] == 1 and meta[42] == 3, "snapshot metadata appends vesicle scalars")
+	_check(meta[43].size() == 1 and meta[43][0].size() == 7 and meta[43][0][0] == 1 and meta[43][0][6].size() == 3, "snapshot metadata appends vesicle geometry state")
+	rw.seed_random(123, 40)
+	_check(rw.vesicles.is_empty() and rw.vesicle_count == 0 and rw.vesicled_units == 0, "seed_random clears vesicles")
+	_vesicle_cluster(rw, Vector2(640, 400))
+	rw.step()
+	_check(rw.vesicles.size() == 1, "precondition: vesicle exists before clear")
+	rw.clear()
+	_check(rw.vesicles.is_empty() and rw.vesicle_count == 0 and rw.vesicled_units == 0, "clear resets vesicles")
+	_check(rw._next_vesicle_id == 1 and rw.membrane_cell_count == 0, "clear resets vesicle ids and membrane mask")
+	rw.seed_random(77, 30)
+	_check(rw.vesicles.is_empty() and rw.membrane_cell_count == 0, "seed_random starts with an empty membrane mask")
+
+	# Determinism between two identically configured worlds.
+	var d1: ProtoWorld = _vesicle_world()
+	var d2: ProtoWorld = _vesicle_world()
+	_vesicle_cluster(d1, Vector2(640, 400))
+	_vesicle_cluster(d2, Vector2(640, 400))
+	for i in 8:
+		d1.step()
+		d2.step()
+	_check(d1.snapshot() == d2.snapshot(), "vesicle simulation is deterministic")
+	_check(d1.vesicles.size() == 1 and d2.vesicles.size() == 1, "deterministic worlds form matching vesicles")
