@@ -88,7 +88,7 @@ func _run() -> void:
 	await _test_v08_layout(main)
 	await _test_v10_signal_ui(main)
 	await _test_v10_layout(main)
-	await _test_v14_vesicles_ui(main)
+	await _test_v15_lipid_vesicles_ui(main)
 	await _test_v14_layout(main)
 
 	main.queue_free()
@@ -136,9 +136,9 @@ func _test_initial_state(main) -> void:
 	_check(main._goal_mode_option.get_item_text(2) == "演化挑战", "goal mode option includes Evolution Challenge")
 	_check(main._world.goal_mode == ProtoConfig.GoalMode.PETRI_DISH, "world goal mode defaults to Petri Dish")
 	_check(main._nutrient_label.text == "养分  100%", "nutrient stat label starts at 100 percent")
-	_check(main._kind_buttons.size() == 5, "five kind buttons")
+	_check(main._kind_buttons.size() == 6, "six kind buttons")
 	var only_mote: bool = main._kind_buttons[0].button_pressed
-	for i in range(1, 5):
+	for i in range(1, 6):
 		only_mote = only_mote and not main._kind_buttons[i].button_pressed
 	_check(only_mote, "only the mote kind button is selected")
 	_check(main._speed == 60 and _near(main._speed_slider.value, 60.0), "default speed is 60 steps/s")
@@ -227,7 +227,7 @@ func _test_v04_kinds_and_dock(main) -> void:
 	for child in main._legend_row.get_children():
 		if child is Label:
 			legend_text += child.text + " "
-	_check(legend_text.contains("孢子") and legend_text.contains("晶粒"), "legend lists spore and crystal shapes")
+	_check(legend_text.contains("孢子") and legend_text.contains("晶粒") and legend_text.contains("膜粒"), "legend lists spore, crystal and lipid shapes")
 	for i in ProtoConfig.KIND_COUNT:
 		_check(main._kind_buttons[i].text == ProtoConfig.KIND_NAMES[i], "kind button %d shows its name" % i)
 		_check(main._kind_buttons[i].tooltip_text.contains("快捷键"), "kind button %d mentions its shortcut" % i)
@@ -284,6 +284,10 @@ func _test_controls(main) -> void:
 	_check(main._brush_kind == ProtoConfig.Kind.SPORE and main._kind_buttons[3].button_pressed, "key 4 selects spore")
 	main._unhandled_key_input(_key(KEY_5))
 	_check(main._brush_kind == ProtoConfig.Kind.CRYSTAL and main._kind_buttons[4].button_pressed, "key 5 selects crystal")
+	main._unhandled_key_input(_key(KEY_6))
+	_check(main._brush_kind == ProtoConfig.Kind.LIPID and main._kind_buttons[5].button_pressed, "key 6 selects lipid")
+	main._kind_buttons[5].pressed.emit()
+	_check(main._brush_kind == ProtoConfig.Kind.LIPID and main._view.brush_kind == ProtoConfig.Kind.LIPID, "lipid kind button selects lipid brush")
 	main._select_kind(ProtoConfig.Kind.MOTE)
 
 	# Speed slider.
@@ -1128,7 +1132,7 @@ func _test_v05_medium_controls(main) -> void:
 	_check(main._world.medium_drag == 0.0 and main._world.medium_stiffness == 0.0 and main._world.nutrient_diffusion == 0.0, "medium sliders can be zeroed")
 	_check(main._medium_drag_slider.tooltip_text.contains("阻力") and main._medium_stiffness_slider.tooltip_text.contains("压力") and main._nutrient_diffusion_slider.tooltip_text.contains("扩散"), "medium sliders carry explanatory tooltips")
 	var tips_ok := true
-	for i in 5:
+	for i in ProtoConfig.KIND_COUNT:
 		var tip: String = main._kind_buttons[i].tooltip_text
 		if not tip.contains("介质") or not (tip.contains("吸引") or tip.contains("排斥")) or tip.contains("追逐") or tip.contains("逃离"):
 			tips_ok = false
@@ -1559,70 +1563,91 @@ func _inside(inner: Rect2, outer: Rect2) -> bool:
 		and inner.end.y <= outer.end.y + 0.5
 
 
-func _spawn_ui_vesicle_cluster(world) -> void:
-	for offset in [Vector2(-10, 0), Vector2(0, 4), Vector2(10, 0)]:
-		var u = world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400) + offset, 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
-		u.colony_id = 7
-		u.colony_age = 10.0
-		u.aggregate_size = 3
-	world._colony_ages[7] = 10.0
+func _spawn_ui_lipid_ring(world, center: Vector2 = Vector2(640, 400), count: int = 6, ring_radius: float = 24.0, ratio: float = 0.6) -> void:
+	for i in count:
+		var a: float = -PI * 0.5 + TAU * float(i) / float(count)
+		var p: Vector2 = center + Vector2(cos(a), sin(a)) * ring_radius
+		world.spawn_unit(ProtoConfig.Kind.LIPID, p, ratio, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
 
 
-func _test_v14_vesicles_ui(main) -> void:
+func _run_ui_lipid_ring(world, frames: int = 120) -> void:
+	for i in frames:
+		world.step()
+		if not world.vesicles.is_empty():
+			return
+
+
+func _test_v15_lipid_vesicles_ui(main) -> void:
 	var view = main._view
 	var world = main._world
 	main._clear()
 	_quiet_eco(main)
+	world.metabolism_scale = 0.0
+	world.medium_stiffness = 0.0
+	world.medium_drag = 0.0
+	world.nutrient_diffusion = 0.0
 	world.vesicles_enabled = true
 	world.reset_vesicles()
 	world.reset_membranes()
-	main._select_kind(ProtoConfig.Kind.MOTE)
+	main._select_kind(ProtoConfig.Kind.LIPID)
+	main._select_tool(ProtoConfig.Tool.SEED)
+	_check(main._brush_kind == ProtoConfig.Kind.LIPID and main._kind_buttons[5].button_pressed, "lipid kind can be selected for painting")
+	_click_cell(main, 10, 10)
+	main._refresh_view()
+	_check(world.units.size() == 1 and world.units[0].kind == ProtoConfig.Kind.LIPID, "seed tool places a lipid unit")
+	main._clear()
+	world.reset_vesicles()
+	world.reset_membranes()
 	main._select_tool(ProtoConfig.Tool.MEMBRANE)
-	_check(world.vesicles_enabled == true, "vesicles are enabled by default and can be re-enabled in tests")
-	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "fresh world has zero vesicle count")
-
-	# Paint a static membrane first; the vesicle must coexist and be counted separately.
 	_click_cell(main, 5, 5)
 	var painted_count: int = world.membrane_cell_count
-	_check(painted_count > 0, "precondition: static membrane painted for vesicle test")
-	_spawn_ui_vesicle_cluster(world)
-	world.step()
+	_check(painted_count > 0, "precondition: static membrane painted for lipid vesicle test")
+	world.vesicles_enabled = true
+	_spawn_ui_lipid_ring(world)
+	_run_ui_lipid_ring(world)
 	main._refresh_view()
-	_check(world.vesicles.size() == 1 and world.vesicle_count == 1, "mature cluster forms a vesicle through the world step used by the UI")
-	_check(world.membrane_cell_count > painted_count, "vesicle membrane adds movable cells above the static paint")
-	_check(world.painted_membrane_inside.has(1) and world.inside_membrane_at(_cell_world(5, 5)), "static painted membrane remains after vesicle formation")
-	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 膜囊 1" % [world.compartment_count, world.enclosed_units], "membrane stat label reflects the automatic vesicle")
-	_check(world.vesicled_units == 3 and world.enclosed_units >= 3, "vesicle members are tracked as enclosed and vesicled units")
+	_check(world.vesicles.size() == 1 and world.vesicle_count == 1, "a stable lipid ring closes through the world step used by the UI")
+	_check(world.membrane_links.is_empty(), "closed ring is no longer an open chain")
+	_check(world.membrane_cell_count > painted_count, "closed vesicle adds movable membrane cells above the static paint")
+	_check(world.painted_membrane_inside.has(1) and world.inside_membrane_at(_cell_world(5, 5)), "static painted membrane remains after vesicle closure")
+	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 膜囊 1" % [world.compartment_count, world.enclosed_units], "membrane stat label reflects the lipid vesicle")
+	_check(world.vesicled_units == 6 and world.enclosed_units >= 6, "lipid shell units are tracked as enclosed and vesicled units")
 
 	# Erasing a vesicle with the membrane tool dissolves it but leaves distant paint.
 	main._select_tool(ProtoConfig.Tool.MEMBRANE)
 	_click_cell(main, 15, 9, MOUSE_BUTTON_RIGHT)
 	main._refresh_view()
-	_check(world.vesicles.is_empty() and world.vesicle_count == 0 and world.vesicled_units == 0, "membrane tool erase dissolves the vesicle under the brush")
+	_check(world.vesicles.is_empty() and world.vesicle_count == 0 and world.vesicled_units == 0, "membrane tool erase dissolves the lipid vesicle under the brush")
 	_check(world.inside_membrane_at(_cell_world(5, 5)), "membrane tool erase keeps distant static membrane")
 	for u in world.units:
 		_check(u.vesicle_id == 0, "erasing a vesicle releases its units in the UI flow")
 	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 膜囊 0" % [world.compartment_count, world.enclosed_units], "vesicle count clears in the membrane stat label")
 
-	# Clear and random reset both static and mobile membranes.
-	_spawn_ui_vesicle_cluster(world)
+	# Open chain appears in world state, reports no vesicle, and resets with clear/random.
+	main._clear()
+	world.reset_vesicles()
+	world.reset_membranes()
+	world.vesicles_enabled = true
+	for i in 4:
+		world.spawn_unit(ProtoConfig.Kind.LIPID, Vector2(500.0 + 16.0 * i, 400.0), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
 	world.step()
 	main._refresh_view()
-	_check(world.vesicles.size() == 1, "precondition: vesicle exists before clear")
+	_check(world.vesicles.is_empty() and world.membrane_links.size() == 3 and world.open_chain_count == 1, "open lipid chain is tracked without forming a vesicle")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "open chain keeps vesicle count at zero")
 	main._clear()
 	main._refresh_view()
-	_check(world.vesicles.is_empty() and world.vesicle_count == 0 and world.vesicled_units == 0, "clear removes automatic vesicles")
-	_check(world.membrane_cell_count == 0 and world.compartment_count == 0, "clear removes all membrane cells and compartments")
-	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane label resets after clear")
-	_spawn_ui_vesicle_cluster(world)
-	world.step()
+	_check(world.membrane_links.is_empty() and world.open_chain_count == 0 and world.membrane_cell_count == 0, "clear removes open lipid chains and timers")
+	main._refresh_view()
+	_spawn_ui_lipid_ring(world)
+	_run_ui_lipid_ring(world)
 	main._refresh_view()
 	_check(world.vesicles.size() == 1, "precondition: vesicle exists before random")
 	_click_random(main)
 	main._refresh_view()
-	_check(world.vesicles.is_empty() and world.vesicle_count == 0 and world.vesicled_units == 0, "random seeding removes automatic vesicles")
+	_check(world.vesicles.is_empty() and world.membrane_links.is_empty() and world.vesicle_count == 0 and world.vesicled_units == 0, "random seeding removes lipid vesicles and open chains")
 	_check(world.membrane_cell_count == 0 and world.painted_membrane_inside.find(1) == -1, "random seeding starts with no static or vesicle membrane")
 	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane label resets after random")
+	main._select_kind(ProtoConfig.Kind.MOTE)
 	main._select_tool(ProtoConfig.Tool.SEED)
 	main._clear()
 	await process_frame

@@ -189,6 +189,8 @@ func _draw() -> void:
 					draw_colored_polygon(_shape_points(p, s_r, 4, unit.heading - PI / 2.0), Color(core.r, core.g, core.b, 0.8))
 				ProtoConfig.Kind.CRYSTAL:
 					draw_colored_polygon(_shape_points(p, ProtoConfig.CRYSTAL_DRAW_RADIUS * 0.5 * _scale, 6, PI / 6.0 + unit.heading), Color(core.r, core.g, core.b, 0.5))
+				ProtoConfig.Kind.LIPID:
+					draw_circle(p, 2.8 * _scale, Color(core.r, core.g, core.b, 0.65))
 
 	# Brush preview at the pointer, matching the active tool.
 	if _hover_valid and rect.has_point(world_to_screen(_hover_world)):
@@ -331,6 +333,19 @@ func _draw_membranes(rect: Rect2) -> void:
 
 
 func _draw_vesicles(rect: Rect2) -> void:
+	# Open lipid chains: draw membrane bonds between linked LIPID units.
+	if not world.membrane_links.is_empty():
+		var by_id := {}
+		for unit in world.units:
+			by_id[unit.id] = unit
+		var chain_col: Color = ProtoConfig.COLOR_MEMBRANE_CHAIN
+		for link in world.membrane_links:
+			var a = by_id.get(link.x)
+			var b = by_id.get(link.y)
+			if a == null or b == null:
+				continue
+			draw_line(world_to_screen(a.pos), world_to_screen(b.pos), Color(chain_col.r, chain_col.g, chain_col.b, 0.30), maxf(2.0, 10.0 * _scale), true)
+			draw_line(world_to_screen(a.pos), world_to_screen(b.pos), chain_col, maxf(1.5, 3.0 * _scale), true)
 	if world.vesicles.is_empty():
 		return
 	var fill: Color = ProtoConfig.COLOR_VESICLE_FILL
@@ -363,7 +378,7 @@ func _draw_brush_preview(hp: Vector2) -> void:
 			var cc: Color = ProtoConfig.COLOR_COMPLEX
 			draw_circle(hp, feed_ring, Color(cc.r, cc.g, cc.b, 0.08))
 			draw_arc(hp, feed_ring, 0.0, TAU, 56, Color(cc.r, cc.g, cc.b, 0.9), 1.5, true)
-			var mc: Color = ProtoConfig.MONOMER_COLORS[brush_kind]
+			var mc: Color = ProtoConfig.MONOMER_COLORS[mini(brush_kind, ProtoConfig.MOLECULE_COUNT - 1)]
 			_draw_shape(hp, brush_kind, 0.0, mc, 0.85)
 		ProtoConfig.Tool.MEMBRANE:
 			var mem_ring := ProtoConfig.MEMBRANE_BRUSH_RADIUS * _scale
@@ -393,6 +408,11 @@ func _draw_shape(center: Vector2, kind: int, heading: float, color: Color, alpha
 			draw_colored_polygon(_shape_points(center, r, 4, heading - PI / 2.0), col)
 		ProtoConfig.Kind.CRYSTAL:
 			draw_colored_polygon(_shape_points(center, ProtoConfig.CRYSTAL_DRAW_RADIUS * _scale, 6, PI / 6.0 + heading), col)
+		ProtoConfig.Kind.LIPID:
+			var r := ProtoConfig.LIPID_DRAW_RADIUS * _scale
+			draw_circle(center, r, col)
+			var dark := Color(col.r * 0.35, col.g * 0.35, col.b * 0.35, col.a)
+			draw_arc(center, r * 0.52, 0.0, TAU, 20, dark, maxf(1.0, 1.8 * _scale), true)
 
 
 func _shape_points(center: Vector2, radius: float, sides: int, rotation: float) -> PackedVector2Array:

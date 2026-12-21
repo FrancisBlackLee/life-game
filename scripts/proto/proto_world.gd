@@ -72,6 +72,7 @@ class Vesicle extends RefCounted:
 	var colony_id: int = 0
 	var age: float = 0.0
 	var members: PackedInt32Array = PackedInt32Array()
+	var shell_ids: PackedInt32Array = PackedInt32Array()
 
 
 var width: float = ProtoConfig.WORLD_WIDTH
@@ -168,6 +169,10 @@ var vesicles: Array = []
 var vesicle_count: int = 0
 var vesicled_units: int = 0
 var _next_vesicle_id: int = 1
+## v0.15: open lipid chains and ring-closing timers.
+var open_chain_count: int = 0
+var membrane_links: Array = []
+var _ring_timers: Dictionary = {}
 
 # v0.10 chemical signal field on the same 32x20 grid as nutrient/medium.
 var signal_field := PackedFloat32Array()
@@ -435,6 +440,9 @@ func reset_vesicles() -> void:
 	_next_vesicle_id = 1
 	vesicle_count = 0
 	vesicled_units = 0
+	open_chain_count = 0
+	membrane_links.clear()
+	_ring_timers.clear()
 	for unit in units:
 		unit.vesicle_id = 0
 
@@ -603,95 +611,496 @@ func _union_vesicle_members(agg_parent: Array) -> void:
 			first[uid] = i
 
 
+func _release_vesicle_units(vid: int) -> void:
+	for unit in units:
+		if unit.vesicle_id == vid:
+			unit.vesicle_id = 0
+
+
+func _shell_ring_ok(shells: Array, center: Vector2) -> bool:
+	if shells.size() < ProtoConfig.MEMBRANE_RING_MIN_NODES:
+		return false
+	var used: Array = []
+	var order: Array = []
+	used.resize(shells.size())
+	used.fill(false)
+	var cur := 0
+	order.append(cur)
+	used[cur] = true
+	for step in range(1, shells.size()):
+		var a: Unit = shells[cur]
+		var best := -1
+		var best_d := INF
+		for j in shells.size():
+			if used[j]:
+				continue
+			var d := _delta(a.pos, shells[j].pos).length()
+			if d < best_d:
+				best_d = d
+				best = j
+		if best < 0:
+			return false
+		var limit: float = a.radius + shells[best].radius + ProtoConfig.MEMBRANE_LINK_GAP * 2.0
+		if best_d > limit:
+			return false
+		cur = best
+		used[cur] = true
+		order.append(cur)
+	var first: Unit = shells[order[0]]
+	var last: Unit = shells[order[order.size() - 1]]
+	var close_d := _delta(last.pos, first.pos).length()
+	return close_d <= last.radius + first.radius + ProtoConfig.MEMBRANE_LINK_GAP * 2.0
+
+
 func _prune_vesicles() -> void:
 	if vesicles.is_empty():
 		for unit in units:
 			if unit.vesicle_id != 0:
 				unit.vesicle_id = 0
 		return
-	var counts := {}
+	var groups := {}
 	for unit in units:
-		if unit.vesicle_id != 0:
-			counts[unit.vesicle_id] = int(counts.get(unit.vesicle_id, 0)) + 1
+		var vid: int = unit.vesicle_id
+		if vid != 0:
+			if not groups.has(vid):
+				groups[vid] = []
+			groups[vid].append(unit)
 	var kept: Array = []
 	for v in vesicles:
-		if int(counts.get(v.id, 0)) >= ProtoConfig.VESICLE_DISSOLVE_MIN_MEMBERS:
+		var group: Array = groups.get(v.id, [])
+		var shells: Array = []
+		var sum := Vector2.ZERO
+		var first: Unit = null
+		for u in group:
+			if u.kind == ProtoConfig.Kind.LIPID:
+				shells.append(u)
+				if first == null:
+					first = u
+				sum += _delta(first.pos, u.pos)
+		var valid := shells.size() >= ProtoConfig.MEMBRANE_RING_MIN_NODES
+		var center: Vector2 = v.center
+		if valid and first != null:
+			center = first.pos + sum / float(shells.size())
+			if wrap:
+				center.x = fposmod(center.x, width)
+				center.y = fposmod(center.y, height)
+			valid = _shell_ring_ok(shells, center)
+		if valid:
 			kept.append(v)
 		else:
-			for unit in units:
-				if unit.vesicle_id == v.id:
-					unit.vesicle_id = 0
+			_release_vesicle_units(v.id)
 	vesicles = kept
-	var valid := {}
+	var valid_ids := {}
 	for v in vesicles:
-		valid[v.id] = true
+		valid_ids[v.id] = true
 	for unit in units:
-		if unit.vesicle_id != 0 and not valid.has(unit.vesicle_id):
+		if unit.vesicle_id != 0 and not valid_ids.has(unit.vesicle_id):
 			unit.vesicle_id = 0
 
 
-func _maybe_form_vesicles() -> void:
-	if vesicles.size() >= ProtoConfig.VESICLE_MAX_COUNT:
-		return
-	var groups := {}
-	var order: Array = []
+func _link_candidate_less(a: Array, b: Array) -> bool:
+	if a[0] != b[0]:
+		return a[0] < b[0]
+	if a[1] != b[1]:
+		return a[1] < b[1]
+	return a[2] < b[2]
+
+
+func _update_membrane_chains(dt: float) -> void:
+	# Preserve already-closed chains across rebuilds. Without this a newly
+	# formed ring can lose one of its links to a shorter chord on the next
+	# update and never survive long enough to mature into a vesicle.
+	var old_cycles: Array = []
+	var old_free := {}
+	for u in units:
+		if u.kind == ProtoConfig.Kind.LIPID and u.vesicle_id == 0:
+			old_free[u.id] = true
+	var old_adj := {}
+	for link in membrane_links:
+		if old_free.has(link.x) and old_free.has(link.y):
+			if not old_adj.has(link.x):
+				old_adj[link.x] = []
+			if not old_adj.has(link.y):
+				old_adj[link.y] = []
+			old_adj[link.x].append(link.y)
+			old_adj[link.y].append(link.x)
+	var old_seen := {}
+	for start_id in old_adj.keys():
+		if old_seen.has(start_id):
+			continue
+		var comp: Array = []
+		var stack: Array = [start_id]
+		old_seen[start_id] = true
+		while not stack.is_empty():
+			var cur: int = stack.pop_back()
+			comp.append(cur)
+			for nb in old_adj[cur]:
+				if not old_seen.has(nb):
+					old_seen[nb] = true
+					stack.append(nb)
+		if comp.size() < ProtoConfig.MEMBRANE_RING_MIN_NODES:
+			continue
+		var all_two := true
+		for id in comp:
+			if old_adj[id].size() != 2:
+				all_two = false
+				break
+		if not all_two:
+			continue
+		for id in comp:
+			for nb in old_adj[id]:
+				if id < nb:
+					old_cycles.append(Vector2i(id, nb))
+	old_cycles.sort_custom(func(a, b): return a.x < b.x or (a.x == b.x and a.y < b.y))
+	membrane_links.clear()
+	open_chain_count = 0
+	var free: Array = []
 	for i in units.size():
-		var unit: Unit = units[i]
-		if unit.vesicle_id != 0 or unit.colony_id <= 0:
+		var u: Unit = units[i]
+		if u.kind == ProtoConfig.Kind.LIPID and u.vesicle_id == 0:
+			free.append(i)
+	var candidates: Array = []
+	for ai in free.size():
+		var a: Unit = units[free[ai]]
+		for bi in range(ai + 1, free.size()):
+			var b: Unit = units[free[bi]]
+			var d: float = _delta(a.pos, b.pos).length()
+			if d <= a.radius + b.radius + ProtoConfig.MEMBRANE_LINK_GAP:
+				var ida := mini(a.id, b.id)
+				var idb := maxi(a.id, b.id)
+				candidates.append([d, ida, idb, free[ai], free[bi]])
+	candidates.sort_custom(_link_candidate_less)
+	var degree := {}
+	var adj := {}
+	for i in free.size():
+		var id: int = units[free[i]].id
+		degree[id] = 0
+		adj[id] = []
+	var by_id := {}
+	for i in free.size():
+		var fu: Unit = units[free[i]]
+		by_id[fu.id] = fu
+	for link in old_cycles:
+		var a = by_id.get(link.x)
+		var b = by_id.get(link.y)
+		if a == null or b == null:
 			continue
-		if unit.aggregate_size < ProtoConfig.VESICLE_MIN_MEMBERS or unit.colony_age < ProtoConfig.VESICLE_FORM_AGE:
+		degree[link.x] = int(degree[link.x]) + 1
+		degree[link.y] = int(degree[link.y]) + 1
+		adj[link.x].append(link.y)
+		adj[link.y].append(link.x)
+		membrane_links.append(link)
+	for cand in candidates:
+		var ida: int = int(cand[1])
+		var idb: int = int(cand[2])
+		if int(degree[ida]) >= 2 or int(degree[idb]) >= 2:
 			continue
-		var cid: int = unit.colony_id
-		if not groups.has(cid):
-			groups[cid] = []
-			order.append(cid)
-		groups[cid].append(i)
+		if adj[ida].has(idb):
+			continue
+		degree[ida] = int(degree[ida]) + 1
+		degree[idb] = int(degree[idb]) + 1
+		adj[ida].append(idb)
+		adj[idb].append(ida)
+		membrane_links.append(Vector2i(ida, idb))
+	# Connected components: paths become open chains, closed cycles can mature.
+	var visited := {}
+	var cycle_keys: Array = []
+	var cycle_nodes := {}
+	for i in free.size():
+		var start_id: int = units[free[i]].id
+		if visited.has(start_id):
+			continue
+		var comp: Array = []
+		var stack: Array = [start_id]
+		visited[start_id] = true
+		while not stack.is_empty():
+			var cur: int = stack.pop_back()
+			comp.append(cur)
+			for nb in adj[cur]:
+				if not visited.has(nb):
+					visited[nb] = true
+					stack.append(nb)
+		if comp.size() < 2:
+			continue
+		var all_deg2 := true
+		for id in comp:
+			if int(degree[id]) != 2:
+				all_deg2 = false
+				break
+		if all_deg2 and comp.size() >= 3:
+			comp.sort()
+			var parts: PackedStringArray = []
+			for id in comp:
+				parts.append(str(id))
+			var key := ",".join(parts)
+			cycle_keys.append(key)
+			cycle_nodes[key] = comp
+			_ring_timers[key] = float(_ring_timers.get(key, 0.0)) + dt
+		else:
+			open_chain_count += 1
+	var known := {}
+	for key in cycle_keys:
+		known[key] = true
+	for old_key in _ring_timers.keys():
+		if not known.has(old_key):
+			_ring_timers.erase(old_key)
+	# Close stable rings that enclose enough area with enough energy.
 	var cell_w := width / float(ProtoConfig.ENV_COLS)
 	var cell_h := height / float(ProtoConfig.ENV_ROWS)
-	var half_cell_diag := Vector2(cell_w, cell_h).length() * 0.5
-	for cid in order:
+	var half_diag := Vector2(cell_w, cell_h).length() * 0.5
+	for key in cycle_keys:
 		if vesicles.size() >= ProtoConfig.VESICLE_MAX_COUNT:
-			return
-		var idxs: Array = groups[cid]
-		if idxs.size() < ProtoConfig.VESICLE_MIN_MEMBERS:
+			break
+		var comp: Array = cycle_nodes[key]
+		if comp.size() < ProtoConfig.MEMBRANE_RING_MIN_NODES:
 			continue
-		var energy_sum := 0.0
-		var cap_sum := 0.0
-		for idx in idxs:
-			var u: Unit = units[int(idx)]
-			energy_sum += u.energy
-			cap_sum += u.capacity
-		if cap_sum <= 0.0 or energy_sum / cap_sum < ProtoConfig.VESICLE_FORM_ENERGY_RATIO:
+		if float(_ring_timers.get(key, 0.0)) < ProtoConfig.MEMBRANE_CLOSE_DELAY:
 			continue
-		var first: Unit = units[int(idxs[0])]
-		var sum := Vector2.ZERO
-		for idx in idxs:
-			sum += _delta(first.pos, units[int(idx)].pos)
-		var center := first.pos + sum / float(idxs.size())
-		if wrap:
-			center.x = fposmod(center.x, width)
-			center.y = fposmod(center.y, height)
-		var max_d := 0.0
-		for idx in idxs:
-			var u: Unit = units[int(idx)]
-			var d := _delta(center, u.pos).length() + u.radius + half_cell_diag + ProtoConfig.VESICLE_PADDING
-			if d > max_d:
-				max_d = d
-		if max_d > ProtoConfig.VESICLE_MAX_RADIUS:
+		if _close_lipid_ring(comp, half_diag):
+			_ring_timers.erase(key)
+
+
+func _ring_signed_area(shells: Array) -> float:
+	var first: Unit = shells[0]
+	var sum := Vector2.ZERO
+	for u in shells:
+		sum += _delta(first.pos, u.pos)
+	var center: Vector2 = first.pos + sum / float(shells.size())
+	var pts: Array = []
+	for u in shells:
+		var rel: Vector2 = _delta(center, u.pos)
+		pts.append([rel.angle(), rel])
+	pts.sort_custom(func(a, b): return a[0] < b[0])
+	var area := 0.0
+	for i in pts.size():
+		var p: Vector2 = pts[i][1]
+		var q: Vector2 = pts[(i + 1) % pts.size()][1]
+		area += p.x * q.y - q.x * p.y
+	return absf(area) * 0.5
+
+
+func _close_lipid_ring(ids: Array, half_diag: float) -> bool:
+	var shells: Array = []
+	for unit in units:
+		if ids.has(unit.id) and unit.kind == ProtoConfig.Kind.LIPID:
+			shells.append(unit)
+	if shells.size() < ProtoConfig.MEMBRANE_RING_MIN_NODES:
+		return false
+	var first: Unit = shells[0]
+	var sum := Vector2.ZERO
+	var e_sum := 0.0
+	var c_sum := 0.0
+	for u in shells:
+		sum += _delta(first.pos, u.pos)
+		e_sum += u.energy
+		c_sum += u.capacity
+	if c_sum <= 0.0 or e_sum / c_sum < ProtoConfig.MEMBRANE_CLOSE_ENERGY_RATIO:
+		return false
+	var center: Vector2 = first.pos + sum / float(shells.size())
+	if wrap:
+		center.x = fposmod(center.x, width)
+		center.y = fposmod(center.y, height)
+	if _ring_signed_area(shells) < ProtoConfig.MEMBRANE_MIN_ENCLOSED_AREA:
+		return false
+	var max_d := 0.0
+	for u in shells:
+		max_d = maxf(max_d, _delta(center, u.pos).length() + u.radius + half_diag + ProtoConfig.VESICLE_PADDING)
+	var v := Vesicle.new()
+	v.id = _next_vesicle_id
+	_next_vesicle_id += 1
+	v.center = center
+	v.radius = clampf(maxf(ProtoConfig.VESICLE_MIN_RADIUS, max_d), ProtoConfig.VESICLE_MIN_RADIUS, ProtoConfig.VESICLE_MAX_RADIUS)
+	v.colony_id = first.colony_id
+	v.age = 0.0
+	# Ring links are represented by the vesicle itself from this step on.
+	var kept_links: Array = []
+	for link in membrane_links:
+		if not ids.has(link.x) and not ids.has(link.y):
+			kept_links.append(link)
+	membrane_links = kept_links
+	for u in shells:
+		u.vesicle_id = v.id
+		u.energy = maxf(0.0, u.energy - ProtoConfig.MEMBRANE_CLOSE_COST_RATIO * u.capacity)
+		v.members.append(u.id)
+		v.shell_ids.append(u.id)
+	# Capture free non-lipid units already inside the newly closed ring.
+	for u in units:
+		if u.vesicle_id != 0 or u.kind == ProtoConfig.Kind.LIPID:
 			continue
-		var v := Vesicle.new()
-		v.id = _next_vesicle_id
-		_next_vesicle_id += 1
-		v.center = center
-		v.radius = clampf(maxf(ProtoConfig.VESICLE_MIN_RADIUS, max_d), ProtoConfig.VESICLE_MIN_RADIUS, ProtoConfig.VESICLE_MAX_RADIUS)
-		v.colony_id = cid
-		v.age = 0.0
-		for idx in idxs:
-			var u: Unit = units[int(idx)]
+		if _delta(center, u.pos).length() <= v.radius - u.radius - half_diag + ProtoConfig.MEMBRANE_CAPTURE_PAD:
 			u.vesicle_id = v.id
-			u.energy = maxf(0.0, u.energy - ProtoConfig.VESICLE_FORM_COST_RATIO * u.capacity)
 			v.members.append(u.id)
-		vesicles.append(v)
+	vesicles.append(v)
+	return true
+
+
+func _apply_membrane_chain_bonds() -> void:
+	if membrane_links.is_empty():
+		return
+	var by_id := {}
+	for unit in units:
+		by_id[unit.id] = unit
+	for link in membrane_links:
+		var a = by_id.get(link.x)
+		var b = by_id.get(link.y)
+		if a == null or b == null:
+			continue
+		if a.vesicle_id != 0 or b.vesicle_id != 0:
+			continue
+		var delta: Vector2 = _delta(a.pos, b.pos)
+		var dist := delta.length()
+		if dist < 0.0001:
+			continue
+		var max_d: float = a.radius + b.radius + ProtoConfig.MEMBRANE_LINK_GAP
+		if dist <= max_d:
+			continue
+		var dir := delta / dist
+		var push := (dist - max_d) * 0.5
+		a.pos += dir * push
+		b.pos -= dir * push
+		_place_unit_in_bounds(a, dir * push)
+		_place_unit_in_bounds(b, -dir * push)
+		var rel: float = (b.vel - a.vel).dot(dir)
+		if rel > 0.0:
+			var corr := dir * rel * 0.5 * 0.5
+			a.vel += corr
+			b.vel -= corr
+	# Long open chains gently bend toward a closed ring. Bending every member
+	# (rather than only pulling the two ends, which the rigid bond lengths
+	# would undo) lets a chain curve over a few seconds; once the ends fit the
+	# chain update links them into a cycle and normal ring maturation takes
+	# over.
+	var degree := {}
+	var adj := {}
+	for link in membrane_links:
+		var a = by_id.get(link.x)
+		var b = by_id.get(link.y)
+		if a == null or b == null:
+			continue
+		if a.vesicle_id != 0 or b.vesicle_id != 0:
+			continue
+		var aid: int = a.id
+		var bid: int = b.id
+		if not adj.has(aid):
+			adj[aid] = []
+			degree[aid] = 0
+		if not adj.has(bid):
+			adj[bid] = []
+			degree[bid] = 0
+		adj[aid].append(bid)
+		adj[bid].append(aid)
+		degree[aid] = int(degree[aid]) + 1
+		degree[bid] = int(degree[bid]) + 1
+	if adj.is_empty():
+		return
+	var visited := {}
+	var bend := minf(1.0, ProtoConfig.MEMBRANE_CLOSING_RATE * ProtoConfig.FIXED_DT)
+	for start in adj.keys():
+		var sid: int = start
+		if visited.has(sid):
+			continue
+		var comp: Array = []
+		var stack: Array = [sid]
+		visited[sid] = true
+		while not stack.is_empty():
+			var cur: int = stack.pop_back()
+			comp.append(cur)
+			for nb in adj[cur]:
+				if not visited.has(nb):
+					visited[nb] = true
+					stack.append(nb)
+		if comp.size() < ProtoConfig.MEMBRANE_RING_MIN_NODES:
+			continue
+		var ends: Array = []
+		var is_path := true
+		for id in comp:
+			var deg: int = int(degree[id])
+			if deg == 1:
+				ends.append(id)
+			elif deg != 2:
+				is_path = false
+				break
+		if not is_path or ends.size() != 2:
+			continue
+		# Walk the path from one end to the other so ring targets follow the
+		# chain order instead of crossing chords.
+		var order: Array = [ends[0]]
+		var prev := -1
+		var cur: int = int(ends[0])
+		while cur != int(ends[1]) and order.size() <= comp.size():
+			var nxt := -1
+			for nb in adj[cur]:
+				if nb != prev:
+					nxt = nb
+					break
+			if nxt < 0:
+				break
+			order.append(nxt)
+			prev = cur
+			cur = nxt
+		if order.size() != comp.size():
+			continue
+		var first_u: Unit = by_id[order[0]]
+		var offset_sum := Vector2.ZERO
+		for id in order:
+			offset_sum += _delta(first_u.pos, by_id[id].pos)
+		var centroid: Vector2 = first_u.pos + offset_sum / float(order.size())
+		# Target ring circumference stays slightly inside the bond length so
+		# adjacent links remain valid while the ring settles in.
+		var spacing := 0.0
+		for i in order.size():
+			var u0: Unit = by_id[order[i]]
+			var u1: Unit = by_id[order[(i + 1) % order.size()]]
+			spacing += u0.radius + u1.radius + ProtoConfig.MEMBRANE_LINK_GAP
+		spacing = spacing / float(order.size()) * 0.98
+		var ring_radius: float = spacing / (2.0 * sin(PI / float(order.size())))
+		ring_radius = minf(ring_radius, ProtoConfig.VESICLE_MAX_RADIUS - ProtoConfig.MEMBRANE_SHELL_BAND)
+		var base_angle: float = _delta(centroid, first_u.pos).angle()
+		for i in order.size():
+			var u: Unit = by_id[order[i]]
+			var target: Vector2 = centroid + Vector2.from_angle(base_angle + TAU * float(i) / float(order.size())) * ring_radius
+			u.pos = u.pos.lerp(target, bend)
+			_place_unit_in_bounds(u, Vector2.ZERO)
+	# Bending must not stretch existing links past their allowed length;
+	# otherwise the next chain rebuild would drop a bond before it can close.
+	_enforce_membrane_links(by_id)
+
+
+func _enforce_membrane_links(by_id: Dictionary) -> void:
+	for link in membrane_links:
+		var a = by_id.get(link.x)
+		var b = by_id.get(link.y)
+		if a == null or b == null:
+			continue
+		if a.vesicle_id != 0 or b.vesicle_id != 0:
+			continue
+		var delta: Vector2 = _delta(a.pos, b.pos)
+		var dist := delta.length()
+		if dist < 0.0001:
+			continue
+		var max_d: float = a.radius + b.radius + ProtoConfig.MEMBRANE_LINK_GAP
+		if dist <= max_d:
+			continue
+		var dir := delta / dist
+		var push := (dist - max_d) * 0.5
+		a.pos += dir * push
+		b.pos -= dir * push
+		_place_unit_in_bounds(a, dir * push)
+		_place_unit_in_bounds(b, -dir * push)
+		var rel: float = (b.vel - a.vel).dot(dir)
+		if rel > 0.0:
+			var corr := dir * rel * 0.5 * 0.5
+			a.vel += corr
+			b.vel -= corr
+
+
+func _place_unit_in_bounds(unit: Unit, correction: Vector2) -> void:
+	if wrap:
+		unit.pos.x = fposmod(unit.pos.x, width)
+		unit.pos.y = fposmod(unit.pos.y, height)
+	else:
+		unit.pos.x = clampf(unit.pos.x, unit.radius, width - unit.radius)
+		unit.pos.y = clampf(unit.pos.y, unit.radius, height - unit.radius)
 
 
 func _sync_vesicle_geometry() -> void:
@@ -712,27 +1121,33 @@ func _sync_vesicle_geometry() -> void:
 	var alive: Array = []
 	for v in vesicles:
 		var idxs: Array = groups.get(v.id, [])
-		if idxs.is_empty():
-			continue
-		var first: Unit = units[int(idxs[0])]
-		var sum := Vector2.ZERO
+		var shell_idxs: Array = []
 		for idx in idxs:
+			if units[int(idx)].kind == ProtoConfig.Kind.LIPID:
+				shell_idxs.append(idx)
+		if idxs.is_empty() or shell_idxs.is_empty():
+			continue
+		var first: Unit = units[int(shell_idxs[0])]
+		var sum := Vector2.ZERO
+		for idx in shell_idxs:
 			sum += _delta(first.pos, units[int(idx)].pos)
-		var center := first.pos + sum / float(idxs.size())
+		var center := first.pos + sum / float(shell_idxs.size())
 		if wrap:
 			center.x = fposmod(center.x, width)
 			center.y = fposmod(center.y, height)
 		var max_d := 0.0
+		var shell_ids := PackedInt32Array()
+		for idx in shell_idxs:
+			var u: Unit = units[int(idx)]
+			shell_ids.append(u.id)
+			max_d = maxf(max_d, _delta(center, u.pos).length() + u.radius + half_cell_diag + ProtoConfig.VESICLE_PADDING)
 		var members := PackedInt32Array()
 		for idx in idxs:
-			var unit: Unit = units[int(idx)]
-			members.append(unit.id)
-			var d := _delta(center, unit.pos).length() + unit.radius + half_cell_diag + ProtoConfig.VESICLE_PADDING
-			if d > max_d:
-				max_d = d
+			members.append(units[int(idx)].id)
 		v.center = center
 		v.radius = clampf(maxf(ProtoConfig.VESICLE_MIN_RADIUS, max_d), ProtoConfig.VESICLE_MIN_RADIUS, ProtoConfig.VESICLE_MAX_RADIUS)
 		v.members = members
+		v.shell_ids = shell_ids
 		v.colony_id = first.colony_id
 		alive.append(v)
 	vesicles = alive
@@ -740,14 +1155,14 @@ func _sync_vesicle_geometry() -> void:
 
 func _update_vesicles(dt: float) -> void:
 	if not vesicles_enabled:
-		if not vesicles.is_empty() or vesicled_units > 0:
+		if not vesicles.is_empty() or vesicled_units > 0 or not membrane_links.is_empty():
 			reset_vesicles()
 			_refresh_membranes()
 		return
 	_prune_vesicles()
 	for v in vesicles:
 		v.age += dt
-	_maybe_form_vesicles()
+	_update_membrane_chains(dt)
 	_sync_vesicle_geometry()
 	_refresh_membranes()
 
@@ -774,6 +1189,17 @@ func _apply_vesicle_constraints(unit: Unit) -> void:
 				var out_vel: float = unit.vel.dot(mdir)
 				if out_vel > 0.0:
 					unit.vel -= mdir * out_vel * (1.0 + ProtoConfig.MEMBRANE_BOUNCE)
+			elif unit.kind == ProtoConfig.Kind.LIPID:
+				var inner_limit: float = maxf(0.0, member_limit - ProtoConfig.MEMBRANE_SHELL_BAND)
+				if inner_limit > 0.0 and dist < inner_limit:
+					var sdir: Vector2 = d / dist if dist > 0.00001 else Vector2.RIGHT
+					unit.pos = v_center + sdir * inner_limit
+					if wrap:
+						unit.pos.x = fposmod(unit.pos.x, width)
+						unit.pos.y = fposmod(unit.pos.y, height)
+					var in_vel: float = unit.vel.dot(sdir)
+					if in_vel < 0.0:
+						unit.vel -= sdir * in_vel * (1.0 + ProtoConfig.MEMBRANE_BOUNCE)
 		else:
 			var outsider_limit: float = v_radius + unit.radius
 			if dist < outsider_limit:
@@ -782,9 +1208,9 @@ func _apply_vesicle_constraints(unit: Unit) -> void:
 				if wrap:
 					unit.pos.x = fposmod(unit.pos.x, width)
 					unit.pos.y = fposmod(unit.pos.y, height)
-				var in_vel: float = unit.vel.dot(odir)
-				if in_vel < 0.0:
-					unit.vel -= odir * in_vel * (1.0 + ProtoConfig.MEMBRANE_BOUNCE)
+				var in_vel2: float = unit.vel.dot(odir)
+				if in_vel2 < 0.0:
+					unit.vel -= odir * in_vel2 * (1.0 + ProtoConfig.MEMBRANE_BOUNCE)
 
 
 # --- Chemical signal field (v0.10) -----------------------------------------
@@ -2185,7 +2611,9 @@ func step() -> void:
 				unit.ang_vel = move_toward(unit.ang_vel, desired_spin, ProtoConfig.TAXIS_ANGULAR_ACCEL * steering_scale * dt)
 			unit.heading = wrapf(unit.heading + unit.ang_vel * dt, -PI, PI)
 
-	# Vesicles follow their members and refresh their rasterized membrane mask.
+	# v0.15: open lipid chains slide together; closed vesicles follow their shells.
+	if not membrane_links.is_empty():
+		_apply_membrane_chain_bonds()
 	if not vesicles.is_empty():
 		_sync_vesicle_geometry()
 		_refresh_membranes()
@@ -2692,6 +3120,7 @@ func _apply_pairs_parallel(n: int, pairs: PackedInt32Array, pair_total: int, acc
 		worker.lj_switch_fraction = ProtoConfig.LJ_SWITCH_FRACTION
 		worker.well_flat = _pair_well_flat
 		worker.kind_radius = _kind_radius_flat
+		worker.kind_count = ProtoConfig.KIND_COUNT
 		worker.agg_link_factor = ProtoConfig.AGGREGATE_LINK_FACTOR
 		worker.accel = PackedVector2Array()
 		worker.accel.resize(n)
@@ -2964,6 +3393,8 @@ func _apply_divisions() -> void:
 	var count := units.size()
 	for i in count:
 		var unit: Unit = units[i]
+		if unit.kind == ProtoConfig.Kind.LIPID and unit.vesicle_id != 0:
+			continue
 		if unit.state != ProtoConfig.State.CHARGED:
 			continue
 		if unit.age < ProtoConfig.DIVISION_MIN_AGE:
@@ -3049,6 +3480,8 @@ func _recount() -> void:
 	quorum_units = 0
 	vesicle_count = 0
 	vesicled_units = 0
+	if not vesicles_enabled:
+		open_chain_count = 0
 	var agg_keys := {}
 	var mature_keys := {}
 	var half_w := width * 0.5
@@ -3187,6 +3620,7 @@ func snapshot() -> Array:
 		signal_field.duplicate(), signal_diffusion, signal_decay, signal_sensitivity, signal_enabled,
 		complex_regrowth_enabled, complex_regrow_rate, mature_colonies, mature_units, max_colony_age,
 		vesicles_enabled, vesicle_count, vesicled_units, _vesicle_snapshot_state(),
+		open_chain_count, _membrane_links_snapshot(),
 	])
 	return out
 
@@ -3194,7 +3628,14 @@ func snapshot() -> Array:
 func _vesicle_snapshot_state() -> Array:
 	var out: Array = []
 	for v in vesicles:
-		out.append([v.id, v.center.x, v.center.y, v.radius, v.colony_id, v.age, Array(v.members)])
+		out.append([v.id, v.center.x, v.center.y, v.radius, v.colony_id, v.age, Array(v.members), Array(v.shell_ids)])
+	return out
+
+
+func _membrane_links_snapshot() -> Array:
+	var out: Array = []
+	for link in membrane_links:
+		out.append([link.x, link.y])
 	return out
 
 
@@ -3219,7 +3660,7 @@ class PairForceWorker extends RefCounted:
 	var lj_switch_fraction: float = 0.85
 	var well_flat: PackedFloat32Array
 	var kind_radius: PackedFloat32Array
-	var kind_count: int = 5
+	var kind_count: int = 6
 	var agg_link_factor: float = 1.25
 	var accel: PackedVector2Array
 	var contacts: PackedInt32Array

@@ -93,7 +93,7 @@ func _run() -> void:
 	_test_v010_signal_field()
 	_test_v010_signal_steering_and_quorum()
 	_test_v012_threading()
-	_test_v014_vesicles()
+	_test_v015_lipid_membranes()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -761,7 +761,7 @@ func _test_seed_random() -> void:
 	_check(w.time == 0.0 and w.step_count == 0, "seed resets time")
 	_check(w.goal_state == ProtoConfig.Goal.IN_PROGRESS, "seed resets goal")
 	_check(w.goal_timer == 0.0 and w.dormant_timer == 0.0, "seed resets goal timers")
-	var seen: Array = [false, false, false, false, false]
+	var seen: Array = [false, false, false, false, false, false]
 	var all_ok: bool = true
 	for u in w.units:
 		seen[u.kind] = true
@@ -775,7 +775,7 @@ func _test_seed_random() -> void:
 		if u.pos.y < u.radius - 1e-3 or u.pos.y > w.height - u.radius + 1e-3:
 			all_ok = false
 	_check(all_ok, "seeded units are REST with 0.2..0.45 energy inside the world")
-	_check(seen[0] and seen[1] and seen[2] and seen[3] and seen[4], "seeded population contains all five kinds")
+	_check(seen[0] and seen[1] and seen[2] and seen[3] and seen[4] and seen[5], "seeded population contains all six kinds")
 	_check(w.state_counts[ProtoConfig.State.REST] == ProtoConfig.MAX_UNITS, "all seeded units counted as REST")
 	_check(w.active_count == 0, "no seeded unit starts active")
 	_check(w.units[0].id == 1 and w.units[1].id == 2, "ids restart after seeding")
@@ -1315,7 +1315,7 @@ func _test_snapshot_environment() -> void:
 	var snap: Array = w.snapshot()
 	_check(snap.size() == 21, "snapshot has one entry per unit plus environment metadata")
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 44, "snapshot metadata has forty-four fields")
+	_check(meta.size() == 46, "snapshot metadata has forty-six fields")
 	_check(meta[0] == w.goal_mode, "snapshot stores goal_mode")
 	_check(meta[1] == w.quadrant_active, "snapshot stores quadrant_active")
 	_check(meta[2].size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "snapshot stores the full nutrient field")
@@ -1808,7 +1808,7 @@ func _test_evolution_goal_and_stats() -> void:
 
 
 func _test_v04_kind_tables() -> void:
-	_check(ProtoConfig.KIND_COUNT == 5 and ProtoConfig.KIND_NAMES.size() == 5, "five kinds are named")
+	_check(ProtoConfig.KIND_COUNT == 6 and ProtoConfig.KIND_NAMES.size() == 6, "six kinds are named")
 	var tables: Array = [
 		ProtoConfig.KIND_RADIUS, ProtoConfig.KIND_MASS, ProtoConfig.KIND_CAPACITY,
 		ProtoConfig.KIND_SPEED_SCALE, ProtoConfig.KIND_METABOLISM_SCALE,
@@ -1820,7 +1820,7 @@ func _test_v04_kind_tables() -> void:
 		var ok: bool = table.size() == ProtoConfig.KIND_COUNT
 		for v in table:
 			ok = ok and is_finite(float(v)) and float(v) > 0.0
-		_check(ok, "kind table has five positive finite entries")
+		_check(ok, "kind table has six positive finite entries")
 	_check(ProtoConfig.PAIR_WELL_MATRIX.size() == ProtoConfig.KIND_COUNT and ProtoConfig.EXCHANGE_MATRIX.size() == ProtoConfig.KIND_COUNT, "matrices have one row per kind")
 	var dims_ok := true
 	var finite_ok := true
@@ -1834,7 +1834,7 @@ func _test_v04_kind_tables() -> void:
 				finite_ok = false
 			if not _near(ProtoConfig.EXCHANGE_MATRIX[a][b], ProtoConfig.EXCHANGE_MATRIX[b][a]):
 				symmetric = false
-	_check(dims_ok, "force and exchange matrices are 5x5")
+	_check(dims_ok, "force and exchange matrices are 6x6")
 	_check(finite_ok, "matrix coefficients are finite")
 	_check(symmetric, "exchange matrix is symmetric")
 
@@ -1858,7 +1858,7 @@ func _test_v04_spawn_traits() -> void:
 		props_ok = props_ok and u.kind == k and _near(u.radius, ProtoConfig.KIND_RADIUS[k]) and _near(u.mass, ProtoConfig.KIND_MASS[k]) and _near(u.capacity, ProtoConfig.KIND_CAPACITY[k])
 		traits_ok = traits_ok and _near(u.speed_scale, ProtoConfig.KIND_SPEED_SCALE[k]) and _near(u.kind_metabolism, ProtoConfig.KIND_METABOLISM_SCALE[k]) and _near(u.absorb_scale, ProtoConfig.KIND_ABSORB_SCALE[k]) and _near(u.nutrient_use_kind_scale, ProtoConfig.KIND_NUTRIENT_USE_SCALE[k]) and _near(u.nutrient_exponent, ProtoConfig.KIND_NUTRIENT_EXPONENT[k]) and _near(u.death_return_scale, ProtoConfig.KIND_DEATH_RETURN_SCALE[k]) and _near(u.lifespan_scale, ProtoConfig.KIND_LIFESPAN_SCALE[k]) and _near(u.division_scale, ProtoConfig.KIND_DIVISION_COOLDOWN_SCALE[k])
 		energy_ok = energy_ok and _near(u.energy, 0.5 * ProtoConfig.KIND_CAPACITY[k])
-	_check(w.unit_count() == count_before + ProtoConfig.KIND_COUNT, "each of the five kinds spawns")
+	_check(w.unit_count() == count_before + ProtoConfig.KIND_COUNT, "each of the six kinds spawns")
 	_check(props_ok, "spawned units take radius, mass and capacity from their kind")
 	_check(traits_ok, "spawned units cache all kind trait scales")
 	_check(energy_ok, "spawn energy ratio uses the kind capacity")
@@ -2176,7 +2176,7 @@ func _test_v05_medium_snapshot_and_reset() -> void:
 		w.step()
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 44, "snapshot metadata has forty-four fields")
+	_check(meta.size() == 46, "snapshot metadata has forty-six fields")
 	_check(meta[11] == w.medium_mass, "snapshot stores a copy of medium mass")
 	_check(meta[12] == Array(w.medium_velocity), "snapshot stores medium velocity")
 	_check(_near(meta[13], w.medium_drag) and _near(meta[14], w.medium_stiffness) and _near(meta[15], w.nutrient_diffusion), "snapshot stores medium parameters")
@@ -2235,7 +2235,7 @@ func _test_v05_medium_extreme_parameters() -> void:
 			units_ok = false
 	_check(units_ok, "extreme parameters keep units finite and in bounds")
 	var snap: Array = w.snapshot()
-	_check(snap[snap.size() - 1].size() == 44, "extreme world snapshot keeps forty-four metadata fields")
+	_check(snap[snap.size() - 1].size() == 46, "extreme world snapshot keeps forty-six metadata fields")
 
 
 func _test_v04_exchange_matrix() -> void:
@@ -2577,7 +2577,7 @@ func _test_v06_snapshot_and_reset() -> void:
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
 	_check(entry.size() == 27, "unit snapshot entry has twenty-seven fields")
-	_check(meta.size() == 44, "snapshot metadata has forty-four fields")
+	_check(meta.size() == 46, "snapshot metadata has forty-six fields")
 	_check(typeof(entry[20]) == TYPE_ARRAY and entry[20].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[20][0]), 0.12), "snapshot stores a copy of gut channels")
 	_check(typeof(entry[21]) == TYPE_ARRAY and entry[21].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[21][2]), 0.07), "snapshot stores a copy of waste channels")
 	_check(int(entry[22]) == u.aggregate_size, "snapshot stores aggregate size")
@@ -2817,7 +2817,7 @@ func _test_v07_membrane_stats_and_snapshot() -> void:
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
 	_check(snap[0].size() == 27, "membrane snapshot keeps unit entries at twenty-seven fields")
-	_check(meta.size() == 44, "membrane snapshot metadata has forty-four fields")
+	_check(meta.size() == 46, "membrane snapshot metadata has forty-six fields")
 	_check(meta[24] == w.membrane_inside and _near(float(meta[25]), w.membrane_permeability) and int(meta[26]) == 1 and int(meta[27]) == 1 and int(meta[28]) == 2, "snapshot metadata includes membrane mask, permeability, compartments, enclosed units and cell count")
 	_check(_near(float(meta[29]), w.taxis_strength), "snapshot metadata includes taxis strength")
 
@@ -3146,7 +3146,7 @@ func _test_v08_sensing_and_steering() -> void:
 	var snap_world: ProtoWorld = _taxis_world()
 	snap_world.taxis_strength = 1.75
 	var snap_meta: Array = snap_world.snapshot()
-	_check(snap_meta[snap_meta.size() - 1].size() == 44, "taxis snapshot metadata has forty-four fields")
+	_check(snap_meta[snap_meta.size() - 1].size() == 46, "taxis snapshot metadata has forty-six fields")
 	_check(_near(float(snap_meta[snap_meta.size() - 1][29]), 1.75), "snapshot stores taxis_strength")
 	var d1: ProtoWorld = _taxis_world()
 	var d2: ProtoWorld = _taxis_world()
@@ -3407,7 +3407,7 @@ func _test_v013_snapshot_and_reset() -> void:
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
 	_check(entry.size() == 27, "v0.13 unit snapshot has twenty-seven fields")
-	_check(meta.size() == 44, "v0.13 snapshot metadata has forty-four fields")
+	_check(meta.size() == 46, "v0.13 snapshot metadata has forty-six fields")
 	_check(meta[35] == true and _near(float(meta[36]), ProtoConfig.COMPLEX_REGROW_DEFAULT), "v0.13 snapshot records complex renewal flag and rate")
 	_check(meta[37] == w.mature_colonies and meta[38] == w.mature_units and _near(float(meta[39]), w.max_colony_age), "v0.13 snapshot records colony statistics")
 	_check(entry[24] == w.units[0].colony_id and _near(float(entry[25]), w.units[0].colony_age), "v0.13 unit snapshot appends colony id and age")
@@ -3422,7 +3422,7 @@ func _test_v013_snapshot_and_reset() -> void:
 	_check(w.mature_colonies == 0 and w._next_colony_id == 1, "v0.13 clear resets colony ids and statistics")
 	var legacy: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	var legacy_meta: Array = legacy.snapshot()[0]
-	_check(legacy_meta.size() == 44 and legacy_meta[35] == false, "v0.13 snapshot records disabled complex renewal")
+	_check(legacy_meta.size() == 46 and legacy_meta[35] == false, "v0.13 snapshot records disabled complex renewal")
 
 
 func _test_v010_signal_field() -> void:
@@ -3575,11 +3575,11 @@ func _test_v010_signal_field() -> void:
 		s2.step()
 	_check(s1.snapshot() == s2.snapshot(), "signal field simulation is deterministic for the same seed")
 	var meta: Array = s1.snapshot()[s1.snapshot().size() - 1]
-	_check(meta.size() == 44, "signal snapshot metadata has forty-four fields")
+	_check(meta.size() == 46, "signal snapshot metadata has forty-six fields")
 	_check(meta[30] == s1.signal_field, "snapshot stores the signal field")
 	_check(_near(float(meta[31]), 0.11) and _near(float(meta[32]), 0.35) and _near(float(meta[33]), 1.4) and meta[34] == true, "snapshot stores signal parameters and enabled flag")
 	var disabled_meta: Array = ProtoWorld.new(false, false, false, false).snapshot()[0]
-	_check(disabled_meta.size() == 44 and disabled_meta[34] == false, "disabled signal world snapshot records enabled=false")
+	_check(disabled_meta.size() == 46 and disabled_meta[34] == false, "disabled signal world snapshot records enabled=false")
 	var ex: ProtoWorld = ProtoWorld.new(false, true, false, false)
 	ex.seed_random(17, 20)
 	ex.signal_diffusion = ProtoConfig.SIGNAL_DIFFUSION_MAX
@@ -3592,7 +3592,7 @@ func _test_v010_signal_field() -> void:
 			_check(false, "extreme signal parameters stay finite and bounded")
 			break
 	_check(ex.quorum_units >= 0 and ex.quorum_units <= ex.unit_count(), "quorum count bounds hold under extreme signal parameters")
-	_check(ex.snapshot()[ex.snapshot().size() - 1].size() == 44, "extreme signal snapshot keeps forty-four metadata fields")
+	_check(ex.snapshot()[ex.snapshot().size() - 1].size() == 46, "extreme signal snapshot keeps forty-six metadata fields")
 
 
 func _signal_pair_loss(level: float) -> float:
@@ -3898,7 +3898,7 @@ func _test_v012_threading() -> void:
 	_check(t1.membrane_cell_count > 0 and t1.membrane_cell_count == t2.membrane_cell_count, "threaded determinism test exercises membrane paths")
 	_check(t1.complex_parts.size() > 0 and t1.complex_parts == t2.complex_parts, "threaded determinism covers complex nutrient transport")
 	var meta: Array = snap1[snap1.size() - 1]
-	_check(meta.size() == 44, "threading settings stay out of the 44-field snapshot metadata")
+	_check(meta.size() == 46, "threading settings stay out of the 46-field snapshot metadata")
 	t1.set_threading(true, 3)
 	t1.clear()
 	t1.seed_random(7, 10)
@@ -3971,7 +3971,7 @@ func _test_v012_threading() -> void:
 	_check(empty.free_parts.size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS * ProtoConfig.MOLECULE_COUNT, "threaded zero-unit field evolution keeps field size")
 
 
-# --- v0.14 mobile vesicles ------------------------------------------------
+# --- v0.15 lipid-assembled membranes ----------------------------------------
 
 func _vesicle_world(enabled: bool = true, wrap_enabled: bool = false) -> ProtoWorld:
 	var w: ProtoWorld = ProtoWorld.new(false, false, false, enabled)
@@ -3993,212 +3993,271 @@ func _vesicle_world(enabled: bool = true, wrap_enabled: bool = false) -> ProtoWo
 	return w
 
 
-func _vesicle_cluster(w: ProtoWorld, center: Vector2, age: float = 10.0, ratio: float = 0.5) -> Array:
-	var offsets := [Vector2(-10, 0), Vector2(0, 4), Vector2(10, 0)]
+func _ring_positions(center: Vector2, radius: float, count: int) -> Array:
 	var out: Array = []
-	for offset in offsets:
-		var u = w.spawn_unit(ProtoConfig.Kind.MOTE, center + offset, ratio, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
-		u.colony_id = 7
-		u.colony_age = age
-		u.aggregate_size = 3
-		out.append(u)
-	w._colony_ages[7] = age
+	for i in count:
+		var a: float = -PI * 0.5 + TAU * float(i) / float(count)
+		out.append(center + Vector2(cos(a), sin(a)) * radius)
 	return out
 
 
-func _test_v014_vesicles() -> void:
-	# Formation: mature aggregate with enough energy becomes a vesicle.
+func _spawn_lipid_ring(w: ProtoWorld, center: Vector2, count: int = 6, ring_radius: float = 24.0, ratio: float = 0.6) -> Array:
+	var out: Array = []
+	for p in _ring_positions(center, ring_radius, count):
+		out.append(w.spawn_unit(ProtoConfig.Kind.LIPID, p, ratio, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0))
+	return out
+
+
+func _test_v015_lipid_membranes() -> void:
+	# Old colony auto-formation must be gone.
+	var old: ProtoWorld = _vesicle_world()
+	for offset in [Vector2(-10, 0), Vector2(0, 4), Vector2(10, 0)]:
+		var u = old.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400) + offset, 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+		u.colony_id = 7
+		u.colony_age = 10.0
+		u.aggregate_size = 3
+	old._colony_ages[7] = 10.0
+	old.step()
+	_check(old.vesicles.is_empty() and old.vesicle_count == 0, "non-lipid aggregates no longer auto-form vesicles")
+	_check(old.membrane_links.is_empty() and old.open_chain_count == 0, "non-lipid aggregates create no membrane links")
+
+	# Open chain: lipids link with degree <=2 but stay open without a cycle.
 	var w: ProtoWorld = _vesicle_world()
-	var members: Array = _vesicle_cluster(w, Vector2(640, 400))
-	var expected_energy: float = members[0].energy - ProtoConfig.VESICLE_FORM_COST_RATIO * members[0].capacity
+	var chain_units: Array = []
+	for i in 4:
+		var p: Vector2 = Vector2(500.0 + 16.0 * i, 400.0)
+		chain_units.append(w.spawn_unit(ProtoConfig.Kind.LIPID, p, 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0))
 	w.step()
-	_check(w.vesicles.size() == 1 and w.vesicle_count == 1, "mature aggregate forms one vesicle")
-	_check(w.vesicled_units == 3, "vesicle tracks three enclosed units")
-	var v = w.vesicles[0]
-	_check(v.id == 1 and v.colony_id == 7 and v.members.size() == 3, "vesicle stores id, colony and member ids")
-	_check(_near(v.center.x, 640.0, 2.0) and _near(v.center.y, 401.3333, 2.0), "vesicle centers on its members")
-	_check(_near(v.radius, ProtoConfig.VESICLE_MIN_RADIUS, 0.01), "vesicle radius starts at the configured minimum")
-	_check(v.age == 0.0, "new vesicle age starts at zero")
-	for u in members:
-		_check(u.vesicle_id == 1, "vesicle formation tags members with the vesicle id")
-		_check(_near(u.energy, expected_energy, 0.0001), "vesicle formation charges 4% capacity energy per member")
-	_check(w.painted_membrane_inside.size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "static paint layer has a full grid")
-	var painted_cells := 0
-	for cell in w.painted_membrane_inside:
-		if cell != 0:
-			painted_cells += 1
-	_check(painted_cells == 0, "automatic vesicle cells are not stored as painted membrane")
-	_check(w.membrane_cell_count > 0 and w.compartment_count >= 1, "vesicle rasterizes a membrane into the world mask")
-	_check(w.enclosed_units >= 3, "vesicle members count as enclosed units")
-	_check(w.inside_membrane_at(v.center), "vesicle center lies inside the membrane mask")
+	_check(w.vesicles.is_empty() and w.vesicle_count == 0, "an open lipid chain is not a vesicle")
+	_check(w.membrane_links.size() == 3 and w.open_chain_count == 1, "four linear lipids form a three-link open chain")
+	_check(w.membrane_cell_count == 0 and w.compartment_count == 0, "an open chain does not rasterize a closed membrane")
+	var degree := {}
+	var max_degree: int = 0
+	for link in w.membrane_links:
+		degree[link.x] = int(degree.get(link.x, 0)) + 1
+		degree[link.y] = int(degree.get(link.y, 0)) + 1
+	for id in degree:
+		max_degree = maxi(max_degree, int(degree[id]))
+	_check(max_degree <= 2, "lipid links keep degree at most two")
+	for i in 40:
+		w.step()
+	_check(w.vesicles.is_empty() and w.open_chain_count == 1 and w.membrane_links.size() == 3, "an open chain persists without closing")
+	var x_before: float = chain_units[0].pos.x
+	for u in chain_units:
+		u.vel = Vector2(40, 0)
+	for i in 10:
+		w.step()
+	_check(chain_units[0].pos.x > x_before + 3.0, "lipid chain units can move together")
+	_check(w.open_chain_count == 1 and w.membrane_links.size() == 3, "moving open chain keeps its links")
 
-	# Formation requirements: age, energy ratio and member count.
-	var young: ProtoWorld = _vesicle_world()
-	_vesicle_cluster(young, Vector2(640, 400), 1.0, 0.5)
-	young.step()
-	_check(young.vesicles.is_empty(), "vesicle formation requires colony age")
-	var poor: ProtoWorld = _vesicle_world()
-	_vesicle_cluster(poor, Vector2(640, 400), 10.0, 0.2)
-	poor.step()
-	_check(poor.vesicles.is_empty(), "vesicle formation requires 40% energy ratio")
-	var pair: ProtoWorld = _vesicle_world()
-	var p0 = pair.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(630, 400), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
-	var p1 = pair.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
-	p0.colony_id = 7
-	p0.colony_age = 10.0
-	p1.colony_id = 7
-	p1.colony_age = 10.0
-	pair._colony_ages[7] = 10.0
-	pair.step()
-	_check(pair.vesicles.is_empty(), "vesicle formation requires three members")
-
-	# Disabled vesicles: no spontaneous membrane, units stay untouched.
-	var off: ProtoWorld = _vesicle_world(false)
-	var off_members: Array = _vesicle_cluster(off, Vector2(640, 400))
-	off.step()
-	_check(off.vesicles.is_empty() and off.vesicle_count == 0 and off.vesicled_units == 0, "vesicles_enabled=false disables automatic vesicles")
-	_check(off.membrane_cell_count == 0 and off.enclosed_units == 0, "disabled vesicles create no membrane cells")
-	for u in off_members:
-		_check(u.vesicle_id == 0, "disabled vesicles leave unit vesicle ids at zero")
-
-	# The vesicle membrane and its members move together as the units swim.
-	var w2: ProtoWorld = _vesicle_world()
-	_vesicle_cluster(w2, Vector2(640, 400))
-	w2.step()
-	var v2 = w2.vesicles[0]
-	var start_center: Vector2 = v2.center
-	var old_mask: PackedByteArray = w2.membrane_inside.duplicate()
-	_check(w2.inside_membrane_at(start_center - Vector2(65, 0)), "left edge cell starts inside the vesicle")
-	for u in w2.units:
-		u.vel = Vector2(100, 0)
+	# A closed cycle must persist for the delay before it becomes a vesicle.
+	var rw: ProtoWorld = _vesicle_world()
+	var ring: Array = _spawn_lipid_ring(rw, Vector2(640, 400), 6, 24.0, 0.6)
+	var expected_energy: float = ring[0].energy - ProtoConfig.MEMBRANE_CLOSE_COST_RATIO * ring[0].capacity
+	rw.step()
+	_check(rw.vesicles.is_empty() and rw._ring_timers.size() == 1, "lipid cycle starts a closure timer but does not close immediately")
 	for i in 30:
-		w2.step()
-	_check(w2.vesicles.size() == 1, "translating vesicle remains intact")
-	v2 = w2.vesicles[0]
-	_check(v2.center.x > start_center.x + 30.0, "vesicle center translates with its members")
-	_check(absf(v2.center.y - start_center.y) < 5.0, "straight translation keeps vesicle center on its axis")
-	_check(w2.membrane_inside != old_mask, "vesicle membrane mask moves with the vesicle")
-	_check(w2.inside_membrane_at(v2.center), "new vesicle center lies inside the moved mask")
-	_check(not w2.inside_membrane_at(start_center - Vector2(65, 0)), "old vesicle edge leaves the moved mask")
-	_check(w2.painted_membrane_inside.find(1) == -1, "moving vesicle does not pollute the static paint")
-	for u in w2.units:
-		_check(u.vesicle_id == v2.id and _near(u.energy, 0.5 * u.capacity - ProtoConfig.VESICLE_FORM_COST_RATIO * u.capacity, 0.0001), "moved vesicle keeps member ids and formation cost")
-		_check((u.pos - v2.center).length() <= v2.radius + 0.01, "moved member stays inside the vesicle radius")
+		rw.step()
+	_check(rw.vesicles.is_empty(), "lipid cycle waits for the closure delay")
+	for i in 90:
+		rw.step()
+		if not rw.vesicles.is_empty():
+			break
+	_check(rw.vesicles.size() == 1 and rw.vesicle_count == 1, "stable lipid ring closes into one vesicle")
+	var v = rw.vesicles[0]
+	_check(v.id == 1 and v.members.size() == 6 and v.shell_ids.size() == 6, "vesicle stores six shell units as members")
+	_check(rw.vesicled_units == 6 and rw.enclosed_units >= 6, "closed vesicle members count as enclosed units")
+	_check(rw.inside_membrane_at(v.center) and rw.membrane_cell_count > 0 and rw.compartment_count >= 1, "closed vesicle rasterizes a membrane mask")
+	for u in ring:
+		_check(u.vesicle_id == 1 and u.kind == ProtoConfig.Kind.LIPID, "shell lipids are tagged with the vesicle id")
+		_check(_near(u.energy, expected_energy, 0.001), "closing a ring charges a small energy cost per shell unit")
+	_check(rw.painted_membrane_inside.find(1) == -1, "automatic vesicle cells are not stored as painted membrane")
 
-	# Member and outsider constraints.
+	# Requirements: ring size, energy and enabled flag.
+	var four: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(four, Vector2(640, 400), 4, 18.0, 0.6)
+	for i in 120:
+		four.step()
+	_check(four.vesicles.is_empty() and four.open_chain_count == 0, "a four-lipid cycle cannot close")
+	var poor: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(poor, Vector2(640, 400), 6, 24.0, 0.1)
+	for i in 120:
+		poor.step()
+	_check(poor.vesicles.is_empty(), "an energy-poor lipid ring does not close")
+	var off: ProtoWorld = _vesicle_world(false)
+	_spawn_lipid_ring(off, Vector2(640, 400), 6, 24.0, 0.6)
+	for i in 120:
+		off.step()
+	_check(off.vesicles.is_empty() and off.vesicle_count == 0 and off.vesicled_units == 0, "vesicles_enabled=false disables lipid vesicle formation")
+	_check(off.membrane_links.is_empty() and off.open_chain_count == 0 and off.membrane_cell_count == 0, "disabled vesicles build no lipid links or membrane")
+
+	# Closing captures already-enclosed units and leaves outsiders out.
 	var cw: ProtoWorld = _vesicle_world()
-	var c_members: Array = _vesicle_cluster(cw, Vector2(640, 400))
-	cw.step()
+	_spawn_lipid_ring(cw, Vector2(640, 400), 6, 24.0, 0.6)
+	var cargo = cw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	var outsider = cw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(940, 400), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 120:
+		cw.step()
+	_check(cw.vesicles.size() == 1, "precondition: cargo ring closes")
 	var cv = cw.vesicles[0]
-	var free_member = c_members[0]
-	var cell_w: float = ProtoConfig.WORLD_WIDTH / float(ProtoConfig.ENV_COLS)
-	var cell_h: float = ProtoConfig.WORLD_HEIGHT / float(ProtoConfig.ENV_ROWS)
-	var half_diag: float = Vector2(cell_w, cell_h).length() * 0.5
-	free_member.pos = cv.center + Vector2(cv.radius + 40.0, 0.0)
-	free_member.vel = Vector2(30, 0)
-	cw._apply_vesicle_constraints(free_member)
-	var member_dist: float = (free_member.pos - cv.center).length()
-	_check(member_dist <= maxf(0.0, cv.radius - free_member.radius - half_diag) + 0.01, "member constraint keeps swimming members inside the vesicle")
-	_check(free_member.vel.x <= 0.0, "member constraint bounces outward velocity")
-	var outsider = cw.spawn_unit(ProtoConfig.Kind.MOTE, cv.center + Vector2(cv.radius - 2.0, 0.0), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
-	outsider.vel = Vector2(-20, 0)
-	cw._apply_vesicle_constraints(outsider)
-	var outsider_dist: float = (outsider.pos - cv.center).length()
-	_check(outsider_dist >= cv.radius + outsider.radius - 0.01, "outsider is pushed out of a mobile vesicle")
-	_check(outsider.vel.x >= 0.0, "outsider inward velocity reflects off the vesicle boundary")
+	_check(cargo.vesicle_id == cv.id and cv.members.has(cargo.id), "closing a ring captures the non-lipid unit inside")
+	_check(outsider.vesicle_id == 0 and not cv.members.has(outsider.id), "closing a ring leaves outside units outside")
+	_check(cv.shell_ids.size() == 6 and cv.members.size() == 7, "vesicle keeps shells separate from captured cargo")
+	_check(cw.vesicled_units == 7, "cargo counts as a vesicled unit")
 
-	# Painted static membrane and vesicle membrane coexist; erasing releases the vesicle.
+	# Closed vesicles move with their members and drag the rasterized membrane.
+	var mw: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(mw, Vector2(640, 400), 6, 24.0, 0.6)
+	for i in 120:
+		mw.step()
+		if not mw.vesicles.is_empty():
+			break
+	_check(mw.vesicles.size() == 1, "precondition: mobile vesicle closes")
+	var mv = mw.vesicles[0]
+	var start_center: Vector2 = mv.center
+	var old_mask: PackedByteArray = mw.membrane_inside.duplicate()
+	for u in mw.units:
+		u.vel = Vector2(80, 0)
+	for i in 30:
+		mw.step()
+	_check(mw.vesicles.size() == 1, "moving vesicle remains intact")
+	mv = mw.vesicles[0]
+	_check(mv.center.x > start_center.x + 20.0, "vesicle center translates with its lipid shells")
+	_check(mw.membrane_inside != old_mask and mw.inside_membrane_at(mv.center), "vesicle membrane mask moves with the vesicle")
+	for u in mw.units:
+		_check(u.vesicle_id == mv.id and (u.pos - mv.center).length() <= mv.radius + 0.01, "moving shell stays inside the vesicle radius")
+
+	# Shell constraints: shells stay near the rim, cargo inside, outsiders outside.
+	var sw: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(sw, Vector2(640, 400), 6, 24.0, 0.6)
+	var cargo2 = sw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 120:
+		sw.step()
+		if not sw.vesicles.is_empty():
+			break
+	var sv = sw.vesicles[0]
+	var half_cell_diag: float = Vector2(sw.width / float(ProtoConfig.ENV_COLS), sw.height / float(ProtoConfig.ENV_ROWS)).length() * 0.5
+	var shell_unit = sw.units[0]
+	shell_unit.pos = sv.center + Vector2(5, 0)
+	sw._apply_vesicle_constraints(shell_unit)
+	var shell_inner_limit: float = sv.radius - shell_unit.radius - half_cell_diag - ProtoConfig.MEMBRANE_SHELL_BAND
+	_check((shell_unit.pos - sv.center).length() >= shell_inner_limit - 0.01, "shell constraint keeps a lipid near the membrane rim")
+	var cargo_limit: float = sv.radius - cargo2.radius - half_cell_diag
+	cargo2.pos = sv.center + Vector2(sv.radius + 40.0, 0)
+	cargo2.vel = Vector2(30, 0)
+	sw._apply_vesicle_constraints(cargo2)
+	_check((cargo2.pos - sv.center).length() <= cargo_limit + 0.01 and cargo2.vel.x <= 0.0, "member constraint keeps cargo inside and bounces outward velocity")
+	var outsider2 = sw.spawn_unit(ProtoConfig.Kind.MOTE, sv.center + Vector2(sv.radius - 2.0, 0), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	outsider2.vel = Vector2(-20, 0)
+	sw._apply_vesicle_constraints(outsider2)
+	_check((outsider2.pos - sv.center).length() >= sv.radius + outsider2.radius - 0.01 and outsider2.vel.x >= 0.0, "outsider is pushed out of a closed vesicle and reflected")
+
+	# Shell lipids cannot divide; cargo can still divide and inherit the vesicle id.
+	var dw: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(dw, Vector2(640, 400), 6, 24.0, 0.6)
+	var cargo3 = dw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 120:
+		dw.step()
+		if not dw.vesicles.is_empty():
+			break
+	var before_units: int = dw.units.size()
+	var shell = dw.units[0]
+	shell.state = ProtoConfig.State.CHARGED
+	shell.age = 10.0
+	shell.energy = 0.95 * shell.capacity
+	shell.division_cooldown = 0.0
+	dw._apply_divisions()
+	_check(dw.units.size() == before_units, "vesicle shell lipids do not divide")
+	cargo3.state = ProtoConfig.State.CHARGED
+	cargo3.age = 10.0
+	cargo3.energy = 0.95 * cargo3.capacity
+	cargo3.division_cooldown = 0.0
+	shell.state = ProtoConfig.State.REST
+	dw._apply_divisions()
+	dw._sync_vesicle_geometry()
+	dw._refresh_membranes()
+	dw._recount()
+	_check(dw.units.size() == before_units + 1, "vesicle cargo can divide")
+	var child = dw.units[dw.units.size() - 1]
+	_check(child.vesicle_id == cargo3.vesicle_id and child.vesicle_id != 0, "cargo daughter inherits the vesicle id")
+	_check(dw.vesicles[0].members.has(child.id), "daughter is added to the vesicle members")
+
+	# Painted membrane coexist; erasing over the vesicle dissolves the mobile one.
 	var bw: ProtoWorld = _vesicle_world()
-	bw.paint_membrane(Vector2(220, 220), 80.0, true)
+	bw.paint_membrane(Vector2(200, 200), 80.0, true)
 	var painted_count: int = bw.membrane_cell_count
 	_check(painted_count > 0, "painted membrane creates static cells")
-	_vesicle_cluster(bw, Vector2(640, 400))
-	bw.step()
-	_check(bw.vesicles.size() == 1, "vesicle forms alongside a painted membrane")
-	_check(bw.membrane_cell_count > painted_count, "vesicle adds movable cells on top of painted cells")
-	_check(bw.compartment_count >= 2, "painted and vesicle compartments are both counted")
-	_check(bw.inside_membrane_at(Vector2(220, 220)) and bw.inside_membrane_at(bw.vesicles[0].center), "both membrane types appear in the combined mask")
+	_spawn_lipid_ring(bw, Vector2(640, 400), 6, 24.0, 0.6)
+	for i in 120:
+		bw.step()
+		if not bw.vesicles.is_empty():
+			break
+	_check(bw.vesicles.size() == 1, "lipid vesicle forms alongside a painted membrane")
+	_check(bw.membrane_cell_count > painted_count and bw.inside_membrane_at(Vector2(200, 200)) and bw.inside_membrane_at(bw.vesicles[0].center), "painted and vesicle compartments share the combined mask")
 	bw.paint_membrane(bw.vesicles[0].center, bw.vesicles[0].radius, false)
 	_check(bw.vesicles.is_empty() and bw.vesicle_count == 0 and bw.vesicled_units == 0, "erasing a vesicle area dissolves the mobile vesicle")
-	for u in bw.units:
-		_check(u.vesicle_id == 0, "erasing a vesicle releases its members")
-	_check(bw.inside_membrane_at(Vector2(220, 220)), "erasing a vesicle leaves distant painted membrane intact")
-	_check(bw.membrane_cell_count == painted_count, "erasing a vesicle restores the painted-only mask count")
+	_check(bw.inside_membrane_at(Vector2(200, 200)) and bw.membrane_cell_count == painted_count, "erasing a vesicle leaves distant painted membrane intact")
 
-	# Pruning: too few members dissolves the vesicle and clears its mask.
-	var dw: ProtoWorld = _vesicle_world()
-	_vesicle_cluster(dw, Vector2(640, 400))
-	dw.step()
-	_check(dw.vesicles.size() == 1, "precondition: vesicle exists for dissolution test")
-	dw.remove_units_within(dw.vesicles[0].center, 30.0)
-	dw._update_vesicles(1.0 / 60.0)
-	dw._recount()
-	_check(dw.vesicles.is_empty() and dw.vesicle_count == 0 and dw.vesicled_units == 0, "fewer than two members dissolves the vesicle")
-	_check(dw.membrane_cell_count == 0 and dw.compartment_count == 0 and dw.enclosed_units == 0, "dissolved vesicle clears its membrane from the mask")
+	# Pruning: removing shells dissolves the vesicle and releases cargo.
+	var pw: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(pw, Vector2(640, 400), 6, 24.0, 0.6)
+	var cargo4 = pw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 120:
+		pw.step()
+		if not pw.vesicles.is_empty():
+			break
+	_check(pw.vesicles.size() == 1, "precondition: vesicle exists before pruning")
+	var remaining: Array = []
+	for u in pw.units:
+		if u.kind != ProtoConfig.Kind.LIPID:
+			remaining.append(u)
+	pw.units = remaining
+	pw._update_vesicles(1.0 / 60.0)
+	pw._recount()
+	_check(pw.vesicles.is_empty() and pw.vesicle_count == 0 and pw.vesicled_units == 0, "removing shell lipids dissolves the vesicle")
+	_check(cargo4.vesicle_id == 0 and pw.membrane_cell_count == 0 and pw.compartment_count == 0, "dissolution releases cargo and clears the mask")
 
-	# Division: a daughter stays inside its parent's vesicle and inherits its id.
-	var vw: ProtoWorld = _vesicle_world()
-	var v_members: Array = _vesicle_cluster(vw, Vector2(640, 400))
-	vw.step()
-	var parent = v_members[0]
-	parent.state = ProtoConfig.State.CHARGED
-	parent.age = 10.0
-	parent.division_cooldown = 0.0
-	parent.energy = 0.95 * parent.capacity
-	for mate in v_members:
-		if mate != parent:
-			mate.state = ProtoConfig.State.REST
-			mate.age = 1.0
-	vw._apply_divisions()
-	vw._prune_vesicles()
-	vw._sync_vesicle_geometry()
-	vw._refresh_membranes()
-	vw._recount()
-	_check(vw.units.size() == 4, "charged mature member divides inside its vesicle")
-	_check(vw.vesicles.size() == 1, "division keeps the parent vesicle alive")
-	var dv = vw.vesicles[0]
-	var child = vw.units[vw.units.size() - 1]
-	_check(child.id != parent.id and child.vesicle_id == parent.vesicle_id and child.vesicle_id != 0, "divided daughter inherits the parent's vesicle id")
-	_check(dv.members.has(child.id) and dv.members.size() == 4, "vesicle member list includes the daughter")
-	_check((child.pos - dv.center).length() <= dv.radius + 0.01, "daughter is clamped inside the vesicle")
-	_check(vw.vesicled_units == 4, "divided vesicle tracks four enclosed units")
-
-	# Wrap formation rasterizes across the seam.
+	# Wrap seam linking and reset/snapshot/determinism.
 	var ww: ProtoWorld = _vesicle_world(true, true)
-	_vesicle_cluster(ww, Vector2(12, 400))
+	var wa = ww.spawn_unit(ProtoConfig.Kind.LIPID, Vector2(4, 400), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	var wb = ww.spawn_unit(ProtoConfig.Kind.LIPID, Vector2(ProtoConfig.WORLD_WIDTH - 4.0, 400), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
 	ww.step()
-	_check(ww.vesicles.size() == 1, "vesicle forms across the wrapped seam")
-	_check(ww.inside_membrane_at(Vector2(ww.width - 5.0, 400.0)), "wrapped vesicle mask spans the seam")
+	_check(ww.membrane_links.size() == 1 and ww.open_chain_count == 1, "lipid links span the wrapped seam")
+	var link_pair: Vector2i = ww.membrane_links[0]
+	_check((link_pair == Vector2i(wa.id, wb.id)) or (link_pair == Vector2i(wb.id, wa.id)), "wrapped link joins the seam lipids")
 
-	# Reset/clear and snapshot state.
-	var rw: ProtoWorld = _vesicle_world()
-	_vesicle_cluster(rw, Vector2(640, 400))
-	rw.step()
-	var snap: Array = rw.snapshot()
-	_check(snap[0].size() == 27, "v0.14 snapshot unit entries have twenty-seven fields")
-	_check(snap[snap.size() - 1].size() == 44, "v0.14 snapshot metadata has forty-four fields")
-	_check(snap[0][26] == rw.units[0].vesicle_id, "snapshot appends unit vesicle id")
+	var rw2: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(rw2, Vector2(640, 400), 6, 24.0, 0.6)
+	for i in 120:
+		rw2.step()
+		if not rw2.vesicles.is_empty():
+			break
+	var snap: Array = rw2.snapshot()
+	_check(snap[0].size() == 27, "v0.15 snapshot unit entries still have twenty-seven fields")
+	_check(snap[snap.size() - 1].size() == 46, "v0.15 snapshot metadata has forty-six fields")
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta[40] == rw.vesicles_enabled and meta[41] == 1 and meta[42] == 3, "snapshot metadata appends vesicle scalars")
-	_check(meta[43].size() == 1 and meta[43][0].size() == 7 and meta[43][0][0] == 1 and meta[43][0][6].size() == 3, "snapshot metadata appends vesicle geometry state")
-	rw.seed_random(123, 40)
-	_check(rw.vesicles.is_empty() and rw.vesicle_count == 0 and rw.vesicled_units == 0, "seed_random clears vesicles")
-	_vesicle_cluster(rw, Vector2(640, 400))
-	rw.step()
-	_check(rw.vesicles.size() == 1, "precondition: vesicle exists before clear")
-	rw.clear()
-	_check(rw.vesicles.is_empty() and rw.vesicle_count == 0 and rw.vesicled_units == 0, "clear resets vesicles")
-	_check(rw._next_vesicle_id == 1 and rw.membrane_cell_count == 0, "clear resets vesicle ids and membrane mask")
-	rw.seed_random(77, 30)
-	_check(rw.vesicles.is_empty() and rw.membrane_cell_count == 0, "seed_random starts with an empty membrane mask")
+	_check(meta[40] == true and meta[41] == 1 and meta[42] == 6 and meta[43].size() == 1, "snapshot metadata keeps vesicle scalars and geometry")
+	_check(meta[43][0].size() == 8 and meta[43][0][7].size() == 6, "vesicle snapshot includes shell ids")
+	_check(meta[44] == 0 and meta[45] is Array, "snapshot appends open chain count and membrane links")
+	rw2.seed_random(123, 40)
+	_check(rw2.vesicles.is_empty() and rw2.membrane_links.is_empty() and rw2._ring_timers.is_empty(), "seed_random clears vesicles, links and ring timers")
+	var clw: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(clw, Vector2(640, 400), 6, 24.0, 0.6)
+	for i in 120:
+		clw.step()
+		if not clw.vesicles.is_empty():
+			break
+	_check(clw.vesicles.size() == 1 and clw._next_vesicle_id == 2, "precondition: vesicle exists before clear")
+	clw.clear()
+	_check(clw.vesicles.is_empty() and clw.membrane_links.is_empty() and clw.open_chain_count == 0, "clear resets vesicles, links and open chains")
+	_check(clw._next_vesicle_id == 1 and clw._ring_timers.is_empty() and clw.membrane_cell_count == 0, "clear resets vesicle ids, timers and membrane mask")
 
-	# Determinism between two identically configured worlds.
 	var d1: ProtoWorld = _vesicle_world()
 	var d2: ProtoWorld = _vesicle_world()
-	_vesicle_cluster(d1, Vector2(640, 400))
-	_vesicle_cluster(d2, Vector2(640, 400))
-	for i in 8:
+	_spawn_lipid_ring(d1, Vector2(640, 400), 6, 24.0, 0.6)
+	_spawn_lipid_ring(d2, Vector2(640, 400), 6, 24.0, 0.6)
+	for i in 120:
 		d1.step()
 		d2.step()
-	_check(d1.snapshot() == d2.snapshot(), "vesicle simulation is deterministic")
-	_check(d1.vesicles.size() == 1 and d2.vesicles.size() == 1, "deterministic worlds form matching vesicles")
+	_check(d1.snapshot() == d2.snapshot(), "lipid vesicle simulation is deterministic")
+	_check(d1.vesicles.size() == 1 and d1.vesicles[0].members.size() == 6, "deterministic worlds form matching vesicles")

@@ -48,20 +48,20 @@ const HEADING_MIN_SPEED := 5.0
 ## angular speed. The rod keeps its existing velocity-facing steering rule;
 ## the other four kinds integrate free rotation from ang_vel.
 const SPIN_SEED_MAX := 1.6
-const KIND_SPIN_SCALE := [1.0, 0.6, 0.45, 1.4, 0.3]
+const KIND_SPIN_SCALE := [1.0, 0.6, 0.45, 1.4, 0.3, 0.4]
 const ANGULAR_DRAG_SCALE := 0.08
 const MAX_ANGULAR_SPEED := 4.0
 ## Fraction of tangential contact slip removed per contact pair per step.
 const CONTACT_SPIN_COUPLING := 0.2
 
 # --- Kinds -----------------------------------------------------------------
-enum Kind { MOTE, ROD, PLATE, SPORE, CRYSTAL }
-const KIND_COUNT := 5
-const KIND_NAMES := ["球粒", "杆体", "片体", "孢子", "晶粒"]
+enum Kind { MOTE, ROD, PLATE, SPORE, CRYSTAL, LIPID }
+const KIND_COUNT := 6
+const KIND_NAMES := ["球粒", "杆体", "片体", "孢子", "晶粒", "膜粒"]
 ## Physical collision radius (also used for seeding bounds).
-const KIND_RADIUS := [7.0, 11.0, 10.0, 6.0, 13.0]
-const KIND_MASS := [1.0, 1.8, 3.0, 0.6, 4.0]
-const KIND_CAPACITY := [60.0, 90.0, 120.0, 45.0, 150.0]
+const KIND_RADIUS := [7.0, 11.0, 10.0, 6.0, 13.0, 8.0]
+const KIND_MASS := [1.0, 1.8, 3.0, 0.6, 4.0, 1.2]
+const KIND_CAPACITY := [60.0, 90.0, 120.0, 45.0, 150.0, 70.0]
 ## Visual sizes for the renderer.
 const MOTE_DRAW_RADIUS := 7.0
 const ROD_LENGTH := 24.0
@@ -69,6 +69,7 @@ const ROD_THICKNESS := 8.0
 const PLATE_SIZE := 18.0
 const SPORE_DRAW_RADIUS := 6.0
 const CRYSTAL_DRAW_RADIUS := 13.0
+const LIPID_DRAW_RADIUS := 8.0
 
 # --- Kind traits -----------------------------------------------------------
 ## Per-kind multipliers, indexed by Kind. They make each base kind behave
@@ -79,16 +80,16 @@ const CRYSTAL_DRAW_RADIUS := 13.0
 ##   PLATE   nutrient-tolerant tank: slow, efficient, recycles a lot on death
 ##   SPORE   fast opportunist: high speed/absorption, short-lived, breeds fast
 ##   CRYSTAL slow recycler: low metabolism/uptake, long-lived, enriches soil
-const KIND_SPEED_SCALE := [1.0, 1.0, 0.65, 1.35, 0.45]
-const KIND_METABOLISM_SCALE := [1.0, 1.05, 0.8, 1.25, 0.7]
-const KIND_ABSORB_SCALE := [1.0, 1.15, 0.9, 1.2, 0.75]
-const KIND_NUTRIENT_USE_SCALE := [1.0, 0.9, 1.25, 1.1, 0.75]
+const KIND_SPEED_SCALE := [1.0, 1.0, 0.65, 1.35, 0.45, 0.72]
+const KIND_METABOLISM_SCALE := [1.0, 1.05, 0.8, 1.25, 0.7, 0.8]
+const KIND_ABSORB_SCALE := [1.0, 1.15, 0.9, 1.2, 0.75, 0.95]
+const KIND_NUTRIENT_USE_SCALE := [1.0, 0.9, 1.25, 1.1, 0.75, 0.85]
 ## Absorption scales with nutrient^exponent: >1 needs richer cells,
 ## <1 tolerates poor cells better.
-const KIND_NUTRIENT_EXPONENT := [1.0, 1.15, 0.8, 1.2, 0.8]
-const KIND_DEATH_RETURN_SCALE := [1.0, 0.85, 1.3, 0.8, 1.5]
-const KIND_LIFESPAN_SCALE := [1.0, 0.95, 1.25, 0.7, 1.5]
-const KIND_DIVISION_COOLDOWN_SCALE := [1.0, 1.0, 1.3, 0.65, 1.5]
+const KIND_NUTRIENT_EXPONENT := [1.0, 1.15, 0.8, 1.2, 0.8, 0.9]
+const KIND_DEATH_RETURN_SCALE := [1.0, 0.85, 1.3, 0.8, 1.5, 1.1]
+const KIND_LIFESPAN_SCALE := [1.0, 0.95, 1.25, 0.7, 1.5, 1.25]
+const KIND_DIVISION_COOLDOWN_SCALE := [1.0, 1.0, 1.3, 0.65, 1.5, 1.3]
 
 # --- States ----------------------------------------------------------------
 enum State { REST, ACTIVE, CHARGED, SPENT }
@@ -122,22 +123,24 @@ const LEAK_REST := 0.01
 ## Equilibrium distance of a pair is r_i + r_j; below it the pair repels, above
 ## it the pair attracts until the effect_range cutoff.
 const PAIR_WELL_MATRIX := [
-	[1.0, 0.7, 0.4, 0.7, 0.0], # MOTE
-	[0.7, 1.0, 0.5, 0.8, 0.0], # ROD
-	[0.4, 0.5, 1.0, 0.2, 0.7], # PLATE
-	[0.7, 0.8, 0.2, 1.0, 0.0], # SPORE
-	[0.0, 0.0, 0.7, 0.0, 1.0], # CRYSTAL
+	[1.0, 0.7, 0.4, 0.7, 0.0, 0.45], # MOTE
+	[0.7, 1.0, 0.5, 0.8, 0.0, 0.35], # ROD
+	[0.4, 0.5, 1.0, 0.2, 0.7, 0.35], # PLATE
+	[0.7, 0.8, 0.2, 1.0, 0.0, 0.35], # SPORE
+	[0.0, 0.0, 0.7, 0.0, 1.0, 0.25], # CRYSTAL
+	[0.45, 0.35, 0.35, 0.35, 0.25, 1.0], # LIPID
 ]
 
 # --- Contact exchange matrix ----------------------------------------------
 ## Multiplier on the contact energy flow between two touching kinds.
 ## Symmetric: 1.0 is the default sharing rate, >1 shares faster, <1 slower.
 const EXCHANGE_MATRIX := [
-	[1.0, 1.0, 1.0, 0.8, 0.5],
-	[1.0, 1.0, 1.0, 1.3, 0.6],
-	[1.0, 1.0, 1.0, 0.35, 1.25],
-	[0.8, 1.3, 0.35, 1.0, 0.4],
-	[0.5, 0.6, 1.25, 0.4, 1.0],
+	[1.0, 1.0, 1.0, 0.8, 0.5, 0.8],
+	[1.0, 1.0, 1.0, 1.3, 0.6, 0.8],
+	[1.0, 1.0, 1.0, 0.35, 1.25, 0.8],
+	[0.8, 1.3, 0.35, 1.0, 0.4, 0.8],
+	[0.5, 0.6, 1.25, 0.4, 1.0, 0.8],
+	[0.8, 0.8, 0.8, 0.8, 0.8, 1.0],
 ]
 
 # --- Seeding / brush -------------------------------------------------------
@@ -188,6 +191,7 @@ const KIND_MONOMER_PROFILE := [
 	[0.1, 0.1, 0.6, 0.1, 0.1],
 	[0.1, 0.1, 0.1, 0.6, 0.1],
 	[0.1, 0.1, 0.1, 0.1, 0.6],
+	[0.2, 0.2, 0.2, 0.2, 0.2],
 ]
 const COMPLEX_NUTRIENT_MAX := 1.0
 ## Seed_random adds this much complex nutrient (uniform composition) per cell.
@@ -226,9 +230,9 @@ const DIGEST_ENERGY_YIELD := 0.5
 ## Solitary units run these processes at a fraction of aggregate rates.
 const SOLITARY_ACTIVITY_FACTOR := 0.25
 ## Per-kind multipliers for uptake, digestion and excretion.
-const KIND_UPTAKE_SCALE := [1.0, 0.9, 1.2, 1.4, 0.8]
-const KIND_DIGEST_SCALE := [1.0, 1.1, 0.8, 1.2, 0.7]
-const KIND_EXCRETE_SCALE := [1.0, 0.9, 0.9, 1.2, 1.3]
+const KIND_UPTAKE_SCALE := [1.0, 0.9, 1.2, 1.4, 0.8, 0.95]
+const KIND_DIGEST_SCALE := [1.0, 1.1, 0.8, 1.2, 0.7, 0.9]
+const KIND_EXCRETE_SCALE := [1.0, 0.9, 0.9, 1.2, 1.3, 1.0]
 
 
 # --- Medium field (water-like continuous medium) ---------------------------
@@ -348,7 +352,7 @@ const TAXIS_ANGULAR_ACCEL := 24.0
 ## Minimum gradient magnitude that triggers steering.
 const TAXIS_GRADIENT_EPSILON := 0.001
 ## Per-kind steering responsiveness (MOTE, ROD, PLATE, SPORE, CRYSTAL).
-const KIND_TAXIS_SCALE := [1.0, 0.8, 0.5, 1.25, 0.35]
+const KIND_TAXIS_SCALE := [1.0, 0.8, 0.5, 1.25, 0.35, 0.55]
 const TAXIS_STRENGTH_TOOL_TIP: String = "单元感知局部养分梯度并主动转向的强度（0 关闭，2 最强）；影响朝向，不改变平移速度"
 
 # --- v0.9 Brownian motion and gentler division ejection --------------------
@@ -383,9 +387,9 @@ const SIGNAL_SENSITIVITY_MAX := 2.0
 ## Emission rate per unit (signal units per second) scaled by state and kind.
 const SIGNAL_EMISSION_RATE := 0.25
 const SIGNAL_STATE_EMISSION := [0.8, 1.0, 1.6, 0.25] # REST ACTIVE CHARGED SPENT
-const KIND_SIGNAL_EMISSION := [1.0, 0.85, 0.9, 1.2, 0.65]
+const KIND_SIGNAL_EMISSION := [1.0, 0.85, 0.9, 1.2, 0.65, 0.8]
 ## Per-kind sensitivity to the signal gradient (MOTE ROD PLATE SPORE CRYSTAL).
-const KIND_SIGNAL_SENSE := [1.0, 0.8, 0.6, 1.25, 0.45]
+const KIND_SIGNAL_SENSE := [1.0, 0.8, 0.6, 1.25, 0.45, 0.5]
 ## Local concentration above which a unit counts as quorum-sensing.
 const SIGNAL_QUORUM_THRESHOLD := 0.45
 ## Contact energy exchange bonus at the strongest quorum response.
@@ -416,10 +420,27 @@ const VESICLE_MIN_MEMBERS := 3
 const VESICLE_FORM_AGE := 6.0
 const VESICLE_FORM_ENERGY_RATIO := 0.4
 const VESICLE_FORM_COST_RATIO := 0.04
-const VESICLE_MIN_RADIUS := 70.0
+const VESICLE_MIN_RADIUS := 40.0
 const VESICLE_MAX_RADIUS := 150.0
 const VESICLE_PADDING := 8.0
 const VESICLE_MAX_COUNT := 24
 const VESICLE_DISSOLVE_MIN_MEMBERS := 2
 const COLOR_VESICLE := Color("8df2ff")
 const COLOR_VESICLE_FILL := Color(0.35, 0.88, 1.0, 0.08)
+
+# --- v0.15 Lipid-assembled membranes ----------------------------------------
+## Free LIPID units link into degree<=2 chains when their surfaces are within
+## this gap. A closed cycle of >= RING_MIN_NODES lipids that persists for
+## CLOSE_DELAY seconds and encloses enough area becomes a mobile vesicle.
+const MEMBRANE_LINK_GAP := 12.0
+## Open chains of at least MEMBRANE_RING_MIN_NODES gently bend toward a
+## closed ring at this fractional rate per second, so closure emerges gradually.
+const MEMBRANE_CLOSING_RATE := 4.0
+const MEMBRANE_RING_MIN_NODES := 5
+const MEMBRANE_CLOSE_DELAY := 1.5
+const MEMBRANE_MIN_ENCLOSED_AREA := 500.0
+const MEMBRANE_CLOSE_ENERGY_RATIO := 0.15
+const MEMBRANE_CLOSE_COST_RATIO := 0.03
+const MEMBRANE_SHELL_BAND := 14.0
+const MEMBRANE_CAPTURE_PAD := 4.0
+const COLOR_MEMBRANE_CHAIN := Color("b8f4ff")
