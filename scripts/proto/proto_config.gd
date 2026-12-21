@@ -382,3 +382,11 @@ const SIGNAL_DIFFUSION_TOOL_TIP: String = "信息素在介质中向邻近格扩�
 const SIGNAL_DECAY_TOOL_TIP: String = "信息素随时间的自然衰减速率（1/s，0 表示不衰减）"
 const SIGNAL_SENSITIVITY_TOOL_TIP: String = "单元感知信息素梯度并主动趋近的强度（0 关闭，2 最强）；高浓度区还会增强群体感应的能量共享"
 const SIGNAL_OVERLAY_TOOL_TIP: String = "显示或隐藏棋盘上的信息素叠层（紫色越亮浓度越高）"
+
+# --- v0.12 Multithreaded simulation ------------------------------------------
+## WorkerThreadPool acceleration is enabled by default. The number of workers
+## is resolved at runtime: 0 means auto (CPU cores - 1, clamped to MAX_WORKERS).
+const THREADING_ENABLED_DEFAULT := true
+const MAX_WORKERS := 8
+const AUTO_WORKERS := 4
+const THREADING_DEFAULT_WORKERS := 0

@@ -87,6 +87,7 @@ func _run() -> void:
 	_test_v09_gentle_division()
 	_test_v010_signal_field()
 	_test_v010_signal_steering_and_quorum()
+	_test_v012_threading()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -3617,3 +3618,108 @@ func _test_v09_gentle_division() -> void:
 		max_speed = maxf(max_speed, maxf(fparent.vel.length(), fchild.vel.length()))
 	_check(max_speed < ProtoConfig.DIVISION_EJECT_SPEED * 2.5, "gentle division avoids a high-speed LJ ejection pop")
 	_check(max_speed < 60.0, "division pop speed stays below the old extreme ejection regime")
+
+
+func _test_v012_threading() -> void:
+	var cfg_world: ProtoWorld = ProtoWorld.new(false, false)
+	_check(cfg_world.threads_enabled == ProtoConfig.THREADING_ENABLED_DEFAULT, "threading defaults to enabled")
+	var auto_expected := clampi(mini(OS.get_processor_count() - 1, ProtoConfig.AUTO_WORKERS), 1, ProtoConfig.MAX_WORKERS)
+	_check(cfg_world.effective_worker_count() == auto_expected, "auto worker count is cores-1 capped at AUTO_WORKERS")
+	cfg_world.set_threading(false, 0)
+	_check(cfg_world.effective_worker_count() == 1, "disabling threading falls back to one serial worker")
+	cfg_world.set_threading(true, 2)
+	_check(cfg_world.effective_worker_count() == 2, "explicit worker count is honoured")
+	cfg_world.set_threading(true, 99)
+	_check(cfg_world.effective_worker_count() == ProtoConfig.MAX_WORKERS, "worker count is clamped to MAX_WORKERS")
+	cfg_world.set_threading(true, -5)
+	_check(cfg_world.effective_worker_count() == auto_expected, "negative worker count falls back to auto")
+
+	# Same threaded setup + same seed must reproduce the exact same history.
+	var t1: ProtoWorld = ProtoWorld.new(true, true)
+	var t2: ProtoWorld = ProtoWorld.new(true, true)
+	t1.set_threading(true, 4)
+	t2.set_threading(true, 4)
+	t1.seed_random(2024, 150)
+	t2.seed_random(2024, 150)
+	t1.paint_membrane(Vector2(640, 400), 180.0, true)
+	t2.paint_membrane(Vector2(640, 400), 180.0, true)
+	for i in 20:
+		t1.step()
+		t2.step()
+	var snap1: Array = t1.snapshot()
+	var snap2: Array = t2.snapshot()
+	_check(snap1 == snap2, "threaded worlds are deterministic for identical seeds and membrane masks")
+	_check(t1.membrane_cell_count > 0 and t1.membrane_cell_count == t2.membrane_cell_count, "threaded determinism test exercises membrane paths")
+	_check(t1.complex_parts.size() > 0 and t1.complex_parts == t2.complex_parts, "threaded determinism covers complex nutrient transport")
+	var meta: Array = snap1[snap1.size() - 1]
+	_check(meta.size() == 35, "threading settings stay out of the 35-field snapshot metadata")
+	t1.set_threading(true, 3)
+	t1.clear()
+	t1.seed_random(7, 10)
+	_check(t1.threads_enabled and t1.worker_count == 3, "clear and seed_random preserve threading settings")
+
+	# Serial and threaded paths must agree closely on physics and fields.
+	var serial: ProtoWorld = ProtoWorld.new(true, true)
+	var parallel: ProtoWorld = ProtoWorld.new(true, true)
+	serial.set_threading(false)
+	parallel.set_threading(true, 4)
+	serial.seed_random(2024, 120)
+	parallel.seed_random(2024, 120)
+	serial.paint_membrane(Vector2(640, 400), 160.0, true)
+	parallel.paint_membrane(Vector2(640, 400), 160.0, true)
+	for i in 15:
+		serial.step()
+		parallel.step()
+	_check(serial.units.size() == parallel.units.size(), "serial and threaded runs keep the same unit count")
+	var max_pos := 0.0
+	var max_energy := 0.0
+	for i in mini(serial.units.size(), parallel.units.size()):
+		max_pos = maxf(max_pos, serial.units[i].pos.distance_to(parallel.units[i].pos))
+		max_energy = maxf(max_energy, absf(serial.units[i].energy - parallel.units[i].energy))
+	_check(max_pos < 0.25, "serial and threaded unit positions stay within tolerance")
+	_check(max_energy < 0.25, "serial and threaded unit energies stay within tolerance")
+	var max_nutrient := 0.0
+	for i in serial.nutrient.size():
+		max_nutrient = maxf(max_nutrient, absf(serial.nutrient[i] - parallel.nutrient[i]))
+	_check(max_nutrient < 0.001, "serial and threaded nutrient fields agree")
+	var max_mass := 0.0
+	for i in serial.medium_mass.size():
+		max_mass = maxf(max_mass, absf(serial.medium_mass[i] - parallel.medium_mass[i]))
+	_check(max_mass < 0.001, "serial and threaded medium mass agrees")
+	var max_vel := 0.0
+	for i in serial.medium_velocity.size():
+		max_vel = maxf(max_vel, serial.medium_velocity[i].distance_to(parallel.medium_velocity[i]))
+	_check(max_vel < 0.01, "serial and threaded medium velocity agrees")
+	var max_complex := 0.0
+	for i in serial.complex_parts.size():
+		max_complex = maxf(max_complex, absf(serial.complex_parts[i] - parallel.complex_parts[i]))
+	_check(max_complex < 0.001, "serial and threaded complex nutrient parts agree")
+
+	# Wrap + membranes must take the same threaded field/pair paths cleanly.
+	var wserial: ProtoWorld = ProtoWorld.new(false, false)
+	var wparallel: ProtoWorld = ProtoWorld.new(false, false)
+	wserial.set_threading(false)
+	wparallel.set_threading(true, 4)
+	wserial.wrap = true
+	wparallel.wrap = true
+	wserial.seed_random(31, 100)
+	wparallel.seed_random(31, 100)
+	wserial.paint_membrane(Vector2(128, 80), 120.0, true)
+	wparallel.paint_membrane(Vector2(128, 80), 120.0, true)
+	for i in 10:
+		wserial.step()
+		wparallel.step()
+	_check(wserial.units.size() == wparallel.units.size(), "wrapped threaded runs keep the same unit count")
+	var wdiff := 0.0
+	for i in wserial.nutrient.size():
+		wdiff = maxf(wdiff, absf(wserial.nutrient[i] - wparallel.nutrient[i]))
+	_check(wdiff < 0.001, "wrapped threaded nutrient fields agree with serial")
+
+	# Zero-unit branch runs threaded field evolution without errors.
+	var empty: ProtoWorld = ProtoWorld.new(false, false)
+	empty.set_threading(true, 4)
+	empty.nutrient_diffusion = 0.2
+	for i in 3:
+		empty.step()
+	_check(empty.step_count == 3 and empty.time > 0.0, "threaded zero-unit world advances normally")
+	_check(empty.free_parts.size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS * ProtoConfig.MOLECULE_COUNT, "threaded zero-unit field evolution keeps field size")

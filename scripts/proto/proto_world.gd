@@ -151,6 +151,11 @@ var dormant_timer: float = 0.0
 var quadrant_active: Array = [0, 0, 0, 0]
 
 var _next_id: int = 1
+## v0.12 multithreading: WorkerThreadPool acceleration. 0 workers means auto.
+var threads_enabled: bool = ProtoConfig.THREADING_ENABLED_DEFAULT
+var worker_count: int = ProtoConfig.THREADING_DEFAULT_WORKERS
+var _pair_well_flat: PackedFloat32Array = PackedFloat32Array()
+var _kind_radius_flat: PackedFloat32Array = PackedFloat32Array()
 
 
 func _init(enabled_brownian: bool = true, enabled_signal: bool = true) -> void:
@@ -161,6 +166,29 @@ func _init(enabled_brownian: bool = true, enabled_signal: bool = true) -> void:
 	reset_medium()
 	reset_membranes()
 	reset_signal()
+
+
+func set_threading(enabled: bool, count: int = 0) -> void:
+	threads_enabled = enabled
+	worker_count = maxi(0, count)
+
+
+func effective_worker_count() -> int:
+	if not threads_enabled:
+		return 1
+	var count := worker_count
+	if count <= 0:
+		count = mini(OS.get_processor_count() - 1, ProtoConfig.AUTO_WORKERS)
+	return clampi(count, 1, ProtoConfig.MAX_WORKERS)
+
+
+func _warm_parallel_cache() -> void:
+	if not _pair_well_flat.is_empty():
+		return
+	for a in ProtoConfig.KIND_COUNT:
+		for b in ProtoConfig.KIND_COUNT:
+			_pair_well_flat.append(float(ProtoConfig.PAIR_WELL_MATRIX[a][b]))
+	_kind_radius_flat = PackedFloat32Array(ProtoConfig.KIND_RADIUS)
 
 
 # --- Units and seeding -----------------------------------------------------
@@ -991,8 +1019,88 @@ func _has_medium_flow() -> bool:
 
 ## Advances the medium: pressure acceleration, viscosity, flow damping, then
 ## semi-Lagrangian advection of mass and velocity with total-mass renormalization.
+## Parallel row-chunked medium evolution (v0.12). Each worker computes the
+## new velocity rows it needs (including halo rows) and the mass update for
+## its own target rows. Main thread merges in fixed chunk order.
+func _evolve_medium_parallel(dt: float, worker_total: int) -> void:
+	var cols := ProtoConfig.ENV_COLS
+	var rows := ProtoConfig.ENV_ROWS
+	var total := cols * rows
+	var cell_w := width / float(cols)
+	var cell_h := height / float(rows)
+	var vis_factor := minf(1.0, ProtoConfig.MEDIUM_VISCOSITY * dt)
+	var damping := exp(-ProtoConfig.MEDIUM_FLOW_DAMPING * dt)
+	var max_speed: float = ProtoConfig.MEDIUM_MAX_SPEED
+	var workers := clampi(mini(worker_total, maxi(2, rows / 2)), 1, rows)
+	var total_before := total_medium_mass()
+	var tasks: Array = []
+	var chunk_workers: Array = []
+	for w in workers:
+		var rs := int(float(rows) * float(w) / float(workers))
+		var re := int(float(rows) * float(w + 1) / float(workers))
+		if rs >= re:
+			continue
+		var worker := MediumRowWorker.new()
+		worker.cols = cols
+		worker.rows = rows
+		worker.row_start = rs
+		worker.row_end = re
+		worker.dt = dt
+		worker.cell_w = cell_w
+		worker.cell_h = cell_h
+		worker.viscosity_factor = vis_factor
+		worker.damping = damping
+		worker.max_speed = max_speed
+		worker.wrap = wrap
+		worker.has_mem = membrane_cell_count > 0
+		worker.old_vel = medium_velocity
+		worker.old_mass = medium_mass.duplicate()
+		worker.pressure_accel = _pressure_accel
+		worker.membrane_inside = membrane_inside
+		worker.local_vel = PackedVector2Array()
+		worker.local_vel.resize(total)
+		worker.new_vel_rows = PackedVector2Array()
+		worker.new_vel_rows.resize((re - rs) * cols)
+		worker.new_mass_rows = PackedFloat32Array()
+		worker.new_mass_rows.resize((re - rs) * cols)
+		var task_id := WorkerThreadPool.add_task(Callable(worker, "run"))
+		tasks.append(task_id)
+		chunk_workers.append(worker)
+	for task_id in tasks:
+		WorkerThreadPool.wait_for_task_completion(task_id)
+	var new_vel := PackedVector2Array()
+	var new_mass := PackedFloat32Array()
+	new_vel.resize(total)
+	new_mass.resize(total)
+	for worker in chunk_workers:
+		var rs: int = worker.row_start
+		var re: int = worker.row_end
+		var vel_rows: PackedVector2Array = worker.new_vel_rows
+		var mass_rows: PackedFloat32Array = worker.new_mass_rows
+		for r in range(rs, re):
+			var row_base := r * cols
+			var local_base := (r - rs) * cols
+			for c in cols:
+				new_vel[row_base + c] = vel_rows[local_base + c]
+				new_mass[row_base + c] = mass_rows[local_base + c]
+	var total_after := 0.0
+	var heaviest := 0
+	for i in total:
+		total_after += new_mass[i]
+		if new_mass[i] > new_mass[heaviest]:
+			heaviest = i
+	if total_after > 0.000001 and total_before > 0.0:
+		new_mass[heaviest] = maxf(0.0, new_mass[heaviest] + total_before - total_after)
+	medium_mass = new_mass
+	medium_velocity = new_vel
+
+
 func _evolve_medium(dt: float) -> void:
 	if medium_stiffness <= 0.0 and not _has_medium_flow():
+		return
+	var worker_total := effective_worker_count()
+	if worker_total > 1:
+		_evolve_medium_parallel(dt, worker_total)
 		return
 	var cols := ProtoConfig.ENV_COLS
 	var rows := ProtoConfig.ENV_ROWS
@@ -1110,6 +1218,10 @@ func _evolve_nutrients(dt: float) -> void:
 	var has_flow := _has_medium_flow()
 	if nutrient_diffusion <= 0.0 and not has_flow:
 		return
+	var worker_total := effective_worker_count()
+	if worker_total > 1:
+		_evolve_nutrients_parallel(dt, has_flow, worker_total)
+		return
 	var has_complex := not complex_nutrient.is_empty() and total_complex_mass() > 0.0
 	var cols := ProtoConfig.ENV_COLS
 	var rows := ProtoConfig.ENV_ROWS
@@ -1214,6 +1326,83 @@ func _evolve_nutrients(dt: float) -> void:
 
 
 ## Adds this step's chemical emission from every living unit into its cell.
+## Parallel row-chunked nutrient advection + diffusion (v0.12).
+func _evolve_nutrients_parallel(dt: float, has_flow: bool, worker_total: int) -> void:
+	var has_complex := not complex_nutrient.is_empty() and total_complex_mass() > 0.0
+	var cols := ProtoConfig.ENV_COLS
+	var rows := ProtoConfig.ENV_ROWS
+	var total_cells := cols * rows
+	var mc := ProtoConfig.MOLECULE_COUNT
+	var fw := dt * float(cols) / width
+	var fh := dt * float(rows) / height
+	var out_free := PackedFloat32Array()
+	out_free.resize(total_cells * mc)
+	var out_complex := PackedFloat32Array()
+	if has_complex:
+		out_complex.resize(total_cells * mc)
+	var do_diff := nutrient_diffusion > 0.0
+	var coeff := minf(1.0, nutrient_diffusion * dt)
+	var spread := coeff * 0.25
+	var keep := 1.0 - coeff
+	var workers := clampi(mini(worker_total, maxi(2, rows / 2)), 1, rows)
+	var tasks: Array = []
+	var chunk_workers: Array = []
+	for w in workers:
+		var rs := int(float(rows) * float(w) / float(workers))
+		var re := int(float(rows) * float(w + 1) / float(workers))
+		if rs >= re:
+			continue
+		var worker := NutrientRowWorker.new()
+		worker.cols = cols
+		worker.rows = rows
+		worker.row_start = rs
+		worker.row_end = re
+		worker.mc = mc
+		worker.fw = fw
+		worker.fh = fh
+		worker.wrap = wrap
+		worker.has_mem = membrane_cell_count > 0
+		worker.perm = membrane_permeability
+		worker.has_flow = has_flow
+		worker.has_complex = has_complex
+		worker.has_diff = do_diff
+		worker.coeff = coeff
+		worker.spread = spread
+		worker.keep = keep
+		worker.max_complex = ProtoConfig.COMPLEX_NUTRIENT_MAX
+		worker.medium_velocity = medium_velocity
+		worker.membrane_inside = membrane_inside
+		worker.free_parts = free_parts
+		worker.complex_parts = complex_parts
+		worker.out_free_rows = PackedFloat32Array()
+		worker.out_free_rows.resize((re - rs) * cols * mc)
+		worker.out_complex_rows = PackedFloat32Array()
+		if has_complex:
+			worker.out_complex_rows.resize((re - rs) * cols * mc)
+		var task_id := WorkerThreadPool.add_task(Callable(worker, "run"))
+		tasks.append(task_id)
+		chunk_workers.append(worker)
+	for task_id in tasks:
+		WorkerThreadPool.wait_for_task_completion(task_id)
+	for worker in chunk_workers:
+		var rs: int = worker.row_start
+		var re: int = worker.row_end
+		var chunk_len := (re - rs) * cols * mc
+		var base_out := rs * cols * mc
+		var free_rows: PackedFloat32Array = worker.out_free_rows
+		for j in chunk_len:
+			out_free[base_out + j] = free_rows[j]
+		if has_complex:
+			var complex_rows: PackedFloat32Array = worker.out_complex_rows
+			for j in chunk_len:
+				out_complex[base_out + j] = complex_rows[j]
+	nutrient = _totals_from_parts(out_free, 1.0)
+	free_parts = out_free
+	if has_complex:
+		complex_nutrient = _totals_from_parts(out_complex, ProtoConfig.COMPLEX_NUTRIENT_MAX)
+		complex_parts = out_complex
+
+
 func _emit_signal(dt: float) -> void:
 	if not signal_enabled:
 		return
@@ -1456,25 +1645,34 @@ func step() -> void:
 
 	# 2. Pairwise interactions: only the 3x3 neighbourhood of cells can be
 	#    within the effect range. Each pair (i < j) is handled once.
-	for i in n:
-		var unit: Unit = units[i]
-		var cell := _cell_of(unit.pos, range_sq)
-		for oy in range(-1, 2):
-			for ox in range(-1, 2):
-				var cx := cell.x + ox
-				var cy := cell.y + oy
-				if wrap:
-					cx = posmod(cx, cols)
-					cy = posmod(cy, rows)
-				elif cx < 0 or cy < 0 or cx >= cols or cy >= rows:
-					continue
-				var key := cy * cols + cx
-				if not buckets.has(key):
-					continue
-				for j in buckets[key]:
-					if j <= i:
+	var parallel_pairs := effective_worker_count() > 1
+	if parallel_pairs:
+		var pair_list := _build_pair_list(n, cols, rows, buckets, range_sq)
+		var pair_total := pair_list.size() / 2
+		if pair_total >= 64:
+			_apply_pairs_parallel(n, pair_list, pair_total, accel, ignite, dt, conjugation_candidates, agg_parent)
+		else:
+			parallel_pairs = false
+	if not parallel_pairs:
+		for i in n:
+			var unit: Unit = units[i]
+			var cell := _cell_of(unit.pos, range_sq)
+			for oy in range(-1, 2):
+				for ox in range(-1, 2):
+					var cx := cell.x + ox
+					var cy := cell.y + oy
+					if wrap:
+						cx = posmod(cx, cols)
+						cy = posmod(cy, rows)
+					elif cx < 0 or cy < 0 or cx >= cols or cy >= rows:
 						continue
-					_process_pair(i, j, accel, ignite, dt, conjugation_candidates, agg_parent)
+					var key := cy * cols + cx
+					if not buckets.has(key):
+						continue
+					for j in buckets[key]:
+						if j <= i:
+							continue
+						_process_pair(i, j, accel, ignite, dt, conjugation_candidates, agg_parent)
 
 	# Contact links define aggregate membership for this step.
 	_compute_aggregate_sizes(n, agg_parent)
@@ -2014,6 +2212,147 @@ func _process_pair(i: int, j: int, accel: Array, ignite: Array, dt: float, conju
 		accel[j] += dir * (pair_force / b.mass)
 
 
+func _build_pair_list(n: int, cols: int, rows: int, buckets: Dictionary, range_sq: float) -> PackedInt32Array:
+	var pairs := PackedInt32Array()
+	for i in n:
+		var cell := _cell_of(units[i].pos, range_sq)
+		for oy in range(-1, 2):
+			for ox in range(-1, 2):
+				var cx := cell.x + ox
+				var cy := cell.y + oy
+				if wrap:
+					cx = posmod(cx, cols)
+					cy = posmod(cy, rows)
+				elif cx < 0 or cy < 0 or cx >= cols or cy >= rows:
+					continue
+				var key := cy * cols + cx
+				if not buckets.has(key):
+					continue
+				for j in buckets[key]:
+					if j <= i:
+						continue
+					pairs.append(i)
+					pairs.append(j)
+	return pairs
+
+
+## Parallel LJ force pass (v0.12). Workers only write their own accumulator and
+## contact list; merging happens on the main thread in fixed chunk order so the
+## result stays deterministic. Contacts are resolved sequentially afterwards in
+## the exact original pair order.
+func _apply_pairs_parallel(n: int, pairs: PackedInt32Array, pair_total: int, accel: Array, ignite: Array, dt: float, conjugation_candidates: Array, agg_parent: Array) -> void:
+	_warm_parallel_cache()
+	var workers := int(minf(float(effective_worker_count()), float(maxi(2, pair_total / 32))))
+	if workers > pair_total:
+		workers = maxi(1, pair_total)
+	var pos := PackedVector2Array()
+	var radii := PackedFloat32Array()
+	var masses := PackedFloat32Array()
+	var kinds := PackedInt32Array()
+	var ids := PackedInt32Array()
+	pos.resize(n)
+	radii.resize(n)
+	masses.resize(n)
+	kinds.resize(n)
+	ids.resize(n)
+	for i in n:
+		var unit: Unit = units[i]
+		pos[i] = unit.pos
+		radii[i] = unit.radius
+		masses[i] = unit.mass
+		kinds[i] = unit.kind
+		ids[i] = unit.id
+	var tasks: Array = []
+	var chunk_workers: Array = []
+	for w in workers:
+		var pair_start := int(float(pair_total) * float(w) / float(workers))
+		var pair_end := int(float(pair_total) * float(w + 1) / float(workers))
+		if pair_start >= pair_end:
+			continue
+		var worker := PairForceWorker.new()
+		worker.pos = pos
+		worker.radii = radii
+		worker.masses = masses
+		worker.kinds = kinds
+		worker.ids = ids
+		worker.pairs = pairs
+		worker.start_pair = pair_start
+		worker.end_pair = pair_end
+		worker.width = width
+		worker.height = height
+		worker.wrap = wrap
+		worker.force_strength = force_strength
+		worker.effect_range = maxf(1.0, effect_range)
+		worker.lj_softening = ProtoConfig.LJ_SOFTENING
+		worker.lj_switch_fraction = ProtoConfig.LJ_SWITCH_FRACTION
+		worker.well_flat = _pair_well_flat
+		worker.kind_radius = _kind_radius_flat
+		worker.agg_link_factor = ProtoConfig.AGGREGATE_LINK_FACTOR
+		worker.accel = PackedVector2Array()
+		worker.accel.resize(n)
+		worker.contacts = PackedInt32Array()
+		var task_id := WorkerThreadPool.add_task(Callable(worker, "run"))
+		tasks.append(task_id)
+		chunk_workers.append(worker)
+	for task_id in tasks:
+		WorkerThreadPool.wait_for_task_completion(task_id)
+	for worker in chunk_workers:
+		var local_accel: PackedVector2Array = worker.accel
+		for i in n:
+			accel[i] += local_accel[i]
+	var contacts := PackedInt32Array()
+	for worker in chunk_workers:
+		contacts.append_array(worker.contacts)
+	var contact_count := contacts.size() / 2
+	for c in contact_count:
+		_process_pair_contact(contacts[c * 2], contacts[c * 2 + 1], ignite, dt, conjugation_candidates, agg_parent)
+
+
+## Stateful contact half of `_process_pair`, run sequentially on the main
+## thread for the contact list gathered by the parallel force pass.
+func _process_pair_contact(i: int, j: int, ignite: Array, dt: float, conjugation_candidates: Array, agg_parent: Array) -> void:
+	var a: Unit = units[i]
+	var b: Unit = units[j]
+	var offset := _delta(a.pos, b.pos)
+	var dist := offset.length()
+	if dist < 0.0001:
+		offset = Vector2(1.0, 0.0).rotated(float((a.id * 7 + b.id * 13) % 628) * 0.01)
+		dist = 0.0001
+	var dir := offset / dist
+	var reach := a.radius + b.radius
+	if dist <= reach * ProtoConfig.AGGREGATE_LINK_FACTOR:
+		_agg_union(agg_parent, i, j)
+	if dist < reach:
+		_apply_contact_spin(a, b, dir)
+		if a.state == ProtoConfig.State.CHARGED and b.state == ProtoConfig.State.CHARGED and a.conjugation_cooldown <= 0.0 and b.conjugation_cooldown <= 0.0 and a.age >= ProtoConfig.CONJUGATION_MIN_AGE and b.age >= ProtoConfig.CONJUGATION_MIN_AGE:
+			conjugation_candidates.append([i, j])
+		if a.state != ProtoConfig.State.SPENT and b.state != ProtoConfig.State.SPENT:
+			var diff := a.energy / a.capacity - b.energy / b.capacity
+			if absf(diff) > 0.000001:
+				var pair_exchange: float = ProtoConfig.EXCHANGE_MATRIX[a.kind][b.kind]
+				var quorum_bonus := 1.0
+				if signal_enabled and not signal_field.is_empty():
+					var local_a := signal_field[cell_index_at(a.pos)]
+					var local_b := signal_field[cell_index_at(b.pos)]
+					var local_max := maxf(local_a, local_b)
+					if local_max > ProtoConfig.SIGNAL_QUORUM_THRESHOLD:
+						var span := ProtoConfig.SIGNAL_MAX - ProtoConfig.SIGNAL_QUORUM_THRESHOLD
+						quorum_bonus += ProtoConfig.SIGNAL_QUORUM_EXCHANGE_BONUS * clampf((local_max - ProtoConfig.SIGNAL_QUORUM_THRESHOLD) / maxf(span, 0.0001), 0.0, 1.0)
+				var flow := exchange_rate * diff * dt * 0.5 * (a.capacity + b.capacity) * pair_exchange * quorum_bonus
+				var max_flow := diff * (a.capacity * b.capacity) / (a.capacity + b.capacity)
+				flow = clampf(flow, -absf(max_flow), absf(max_flow))
+				if flow > 0.0:
+					flow = minf(flow, a.energy)
+				else:
+					flow = maxf(flow, -b.energy)
+				a.energy -= flow
+				b.energy += flow
+				if a.state == ProtoConfig.State.REST and b.state == ProtoConfig.State.CHARGED and diff < 0.0:
+					ignite[i] = true
+				elif b.state == ProtoConfig.State.REST and a.state == ProtoConfig.State.CHARGED and diff > 0.0:
+					ignite[j] = true
+
+
 ## Tangential contact friction transfers linear slip into spin (v0.7.1).
 ## It changes angular velocities only, so translational trajectories and
 ## energy balances from v0.7 are preserved.
@@ -2375,3 +2714,328 @@ func snapshot() -> Array:
 		signal_field.duplicate(), signal_diffusion, signal_decay, signal_sensitivity, signal_enabled,
 	])
 	return out
+
+
+
+## Worker-thread body for the v0.12 parallel LJ force pass. It reads only
+## immutable snapshots and writes only its own accumulator and contact list.
+class PairForceWorker extends RefCounted:
+	var pos: PackedVector2Array
+	var radii: PackedFloat32Array
+	var masses: PackedFloat32Array
+	var kinds: PackedInt32Array
+	var ids: PackedInt32Array
+	var pairs: PackedInt32Array
+	var start_pair: int = 0
+	var end_pair: int = 0
+	var width: float = 1280.0
+	var height: float = 800.0
+	var wrap: bool = false
+	var force_strength: float = 45.0
+	var effect_range: float = 90.0
+	var lj_softening: float = 0.35
+	var lj_switch_fraction: float = 0.85
+	var well_flat: PackedFloat32Array
+	var kind_radius: PackedFloat32Array
+	var kind_count: int = 5
+	var agg_link_factor: float = 1.25
+	var accel: PackedVector2Array
+	var contacts: PackedInt32Array
+
+	func run() -> void:
+		for p in range(start_pair, end_pair):
+			var i := pairs[p * 2]
+			var j := pairs[p * 2 + 1]
+			var offset := pos[j] - pos[i]
+			if wrap:
+				offset.x = wrapf(offset.x, -width * 0.5, width * 0.5)
+				offset.y = wrapf(offset.y, -height * 0.5, height * 0.5)
+			var dist := offset.length()
+			if dist < 0.0001:
+				offset = Vector2(1.0, 0.0).rotated(float((ids[i] * 7 + ids[j] * 13) % 628) * 0.01)
+				dist = 0.0001
+			var dir := offset / dist
+			var reach := radii[i] + radii[j]
+			if dist <= reach * agg_link_factor:
+				contacts.append(i)
+				contacts.append(j)
+			if force_strength == 0.0 or dist >= effect_range:
+				continue
+			var r_eq := kind_radius[kinds[i]] + kind_radius[kinds[j]]
+			var soft: float = lj_softening * r_eq
+			var sigma := sqrt(r_eq * r_eq + soft * soft) / pow(2.0, 1.0 / 6.0)
+			var r_eff := sqrt(dist * dist + soft * soft)
+			if r_eff < 0.0001:
+				r_eff = 0.0001
+			var sr := sigma / r_eff
+			var s6 := pow(sr, 6.0)
+			var s12 := s6 * s6
+			var well := well_flat[kinds[i] * kind_count + kinds[j]]
+			var force := 0.0
+			if well <= 0.0:
+				force = (24.0 * force_strength * sigma / r_eff) * (2.0 * s12)
+			else:
+				var eps := force_strength * well * sigma
+				force = (24.0 * eps / r_eff) * (2.0 * s12 - s6)
+			var r_switch := effect_range * lj_switch_fraction
+			if dist > r_switch:
+				var t := clampf((dist - r_switch) / maxf(0.0001, effect_range - r_switch), 0.0, 1.0)
+				force *= 1.0 - t * t * (3.0 - 2.0 * t)
+			if force != 0.0:
+				accel[i] -= dir * (force / masses[i])
+				accel[j] += dir * (force / masses[j])
+
+
+
+## Worker-thread body for one medium row chunk (v0.12).
+class MediumRowWorker extends RefCounted:
+	var cols: int = 32
+	var rows: int = 20
+	var row_start: int = 0
+	var row_end: int = 0
+	var dt: float = 1.0 / 60.0
+	var cell_w: float = 40.0
+	var cell_h: float = 40.0
+	var viscosity_factor: float = 0.1
+	var damping: float = 1.0
+	var max_speed: float = 180.0
+	var wrap: bool = false
+	var has_mem: bool = false
+	var old_vel: PackedVector2Array
+	var old_mass: PackedFloat32Array
+	var pressure_accel: PackedVector2Array
+	var membrane_inside: PackedByteArray
+	var local_vel: PackedVector2Array
+	var new_vel_rows: PackedVector2Array
+	var new_mass_rows: PackedFloat32Array
+
+	func _mi(c: int, r: int) -> int:
+		if wrap:
+			c = posmod(c, cols)
+			r = posmod(r, rows)
+		else:
+			c = clampi(c, 0, cols - 1)
+			r = clampi(r, 0, rows - 1)
+		return r * cols + c
+
+	func _map_row(r: int) -> int:
+		if wrap:
+			return posmod(r, rows)
+		return clampi(r, 0, rows - 1)
+
+	func _compute_row_vel(r: int) -> void:
+		for c in cols:
+			var idx := r * cols + c
+			var v := old_vel[idx] + pressure_accel[idx] * dt
+			if not has_mem:
+				var avg := (old_vel[_mi(c - 1, r)] + old_vel[_mi(c + 1, r)] + old_vel[_mi(c, r - 1)] + old_vel[_mi(c, r + 1)]) * 0.25
+				v += (avg - v) * viscosity_factor
+			else:
+				var side := membrane_inside[idx]
+				var sum := Vector2.ZERO
+				var cnt := 0
+				if wrap or c > 0:
+					var li := r * cols + posmod(c - 1, cols)
+					if membrane_inside[li] == side:
+						sum += old_vel[li]
+						cnt += 1
+				if wrap or c < cols - 1:
+					var ri := r * cols + posmod(c + 1, cols)
+					if membrane_inside[ri] == side:
+						sum += old_vel[ri]
+						cnt += 1
+				if wrap or r > 0:
+					var ti := posmod(r - 1, rows) * cols + c
+					if membrane_inside[ti] == side:
+						sum += old_vel[ti]
+						cnt += 1
+				if wrap or r < rows - 1:
+					var bi := posmod(r + 1, rows) * cols + c
+					if membrane_inside[bi] == side:
+						sum += old_vel[bi]
+						cnt += 1
+				if cnt > 0:
+					var avg := sum / float(cnt)
+					v += (avg - v) * viscosity_factor
+			v *= damping
+			if v.length() > max_speed:
+				v = v.normalized() * max_speed
+			local_vel[idx] = v
+
+	func run() -> void:
+		var computed: Dictionary = {}
+		for s in range(row_start - 1, row_end + 1):
+			var r := _map_row(s)
+			if computed.has(r):
+				continue
+			computed[r] = true
+			_compute_row_vel(r)
+		for r in range(row_start, row_end):
+			for c in cols:
+				var idx := r * cols + c
+				var m := old_mass[idx]
+				var vx := local_vel[idx].x
+				var vy := local_vel[idx].y
+				var delta := 0.0
+				var side := membrane_inside[idx] if has_mem else 0
+				if wrap or c > 0:
+					var li := r * cols + posmod(c - 1, cols)
+					if not has_mem or membrane_inside[li] == side:
+						var ul := 0.5 * (vx + local_vel[li].x)
+						if ul > 0.0:
+							delta += ul * old_mass[li] * dt / cell_w
+						else:
+							delta += ul * m * dt / cell_w
+				if wrap or c < cols - 1:
+					var ri := r * cols + posmod(c + 1, cols)
+					if not has_mem or membrane_inside[ri] == side:
+						var ur := 0.5 * (vx + local_vel[ri].x)
+						if ur > 0.0:
+							delta -= ur * m * dt / cell_w
+						else:
+							delta -= ur * old_mass[ri] * dt / cell_w
+				if wrap or r > 0:
+					var ti := posmod(r - 1, rows) * cols + c
+					if not has_mem or membrane_inside[ti] == side:
+						var ut := 0.5 * (vy + local_vel[ti].y)
+						if ut > 0.0:
+							delta += ut * old_mass[ti] * dt / cell_h
+						else:
+							delta += ut * m * dt / cell_h
+				if wrap or r < rows - 1:
+					var bi := posmod(r + 1, rows) * cols + c
+					if not has_mem or membrane_inside[bi] == side:
+						var ub := 0.5 * (vy + local_vel[bi].y)
+						if ub > 0.0:
+							delta -= ub * m * dt / cell_h
+						else:
+							delta -= ub * old_mass[bi] * dt / cell_h
+				var local_idx := (r - row_start) * cols + c
+				new_mass_rows[local_idx] = maxf(0.0, m + delta)
+				new_vel_rows[local_idx] = local_vel[idx]
+
+
+## Worker-thread body for one nutrient row chunk (v0.12). Handles advection
+## into a full-size local scratch field (for needed rows only) and diffusion.
+class NutrientRowWorker extends RefCounted:
+	var cols: int = 32
+	var rows: int = 20
+	var row_start: int = 0
+	var row_end: int = 0
+	var mc: int = 5
+	var fw: float = 0.0
+	var fh: float = 0.0
+	var wrap: bool = false
+	var has_mem: bool = false
+	var perm: float = 0.25
+	var has_flow: bool = false
+	var has_complex: bool = false
+	var has_diff: bool = false
+	var coeff: float = 0.0
+	var spread: float = 0.0
+	var keep: float = 1.0
+	var max_complex: float = 1.5
+	var medium_velocity: PackedVector2Array
+	var membrane_inside: PackedByteArray
+	var free_parts: PackedFloat32Array
+	var complex_parts: PackedFloat32Array
+	var out_free_rows: PackedFloat32Array
+	var out_complex_rows: PackedFloat32Array
+	var _adv_free: PackedFloat32Array
+	var _adv_complex: PackedFloat32Array
+
+	func _map_row(r: int) -> int:
+		if wrap:
+			return posmod(r, rows)
+		return clampi(r, 0, rows - 1)
+
+	func _map_col(c: int) -> int:
+		if wrap:
+			return posmod(c, cols)
+		return clampi(c, 0, cols - 1)
+
+	func _advect_row(r: int) -> void:
+		for c in cols:
+			var idx := r * cols + c
+			var base := idx * mc
+			var vx := medium_velocity[idx].x
+			var vy := medium_velocity[idx].y
+			var li := r * cols + posmod(c - 1, cols)
+			var ri := r * cols + posmod(c + 1, cols)
+			var ti := posmod(r - 1, rows) * cols + c
+			var bi := posmod(r + 1, rows) * cols + c
+			var lb := li * mc
+			var rb := ri * mc
+			var tb := ti * mc
+			var bb := bi * mc
+			var ul := 0.5 * (vx + medium_velocity[li].x)
+			var ur := 0.5 * (vx + medium_velocity[ri].x)
+			var ut := 0.5 * (vy + medium_velocity[ti].y)
+			var ub := 0.5 * (vy + medium_velocity[bi].y)
+			var side := membrane_inside[idx] if has_mem else 0
+			var cl := ul * fw if (wrap or c > 0) and (not has_mem or membrane_inside[li] == side) else 0.0
+			var cr := -ur * fw if (wrap or c < cols - 1) and (not has_mem or membrane_inside[ri] == side) else 0.0
+			var ct := ut * fh if (wrap or r > 0) and (not has_mem or membrane_inside[ti] == side) else 0.0
+			var cb := -ub * fh if (wrap or r < rows - 1) and (not has_mem or membrane_inside[bi] == side) else 0.0
+			var l_src := lb if ul > 0.0 else base
+			var r_src := base if ur > 0.0 else rb
+			var t_src := tb if ut > 0.0 else base
+			var b_src := base if ub > 0.0 else bb
+			for k in mc:
+				_adv_free[base + k] = clampf(free_parts[base + k] + cl * free_parts[l_src + k] + cr * free_parts[r_src + k] + ct * free_parts[t_src + k] + cb * free_parts[b_src + k], 0.0, 1.0)
+				if has_complex:
+					_adv_complex[base + k] = clampf(complex_parts[base + k] + cl * complex_parts[l_src + k] + cr * complex_parts[r_src + k] + ct * complex_parts[t_src + k] + cb * complex_parts[b_src + k], 0.0, max_complex)
+
+	func run() -> void:
+		var total := rows * cols * mc
+		if has_flow:
+			_adv_free = PackedFloat32Array()
+			_adv_free.resize(total)
+			if has_complex:
+				_adv_complex = PackedFloat32Array()
+				_adv_complex.resize(total)
+			var computed: Dictionary = {}
+			for s in range(row_start - 1, row_end + 1):
+				var rr := _map_row(s)
+				if computed.has(rr):
+					continue
+				computed[rr] = true
+				_advect_row(rr)
+		var src_free: PackedFloat32Array = _adv_free if has_flow else free_parts
+		var src_complex: PackedFloat32Array = _adv_complex if (has_flow and has_complex) else complex_parts
+		for r in range(row_start, row_end):
+			for c in cols:
+				var idx := r * cols + c
+				var base := idx * mc
+				var local_base := ((r - row_start) * cols + c) * mc
+				if not has_diff:
+					for k in mc:
+						out_free_rows[local_base + k] = src_free[base + k]
+						if has_complex:
+							out_complex_rows[local_base + k] = src_complex[base + k]
+					continue
+				var li := _map_row(r) * cols + _map_col(c - 1)
+				var ri := _map_row(r) * cols + _map_col(c + 1)
+				var ti := _map_row(r - 1) * cols + _map_col(c)
+				var bi := _map_row(r + 1) * cols + _map_col(c)
+				var lb := li * mc
+				var rb := ri * mc
+				var tb := ti * mc
+				var bb := bi * mc
+				if not has_mem:
+					for k in mc:
+						out_free_rows[local_base + k] = clampf(keep * src_free[base + k] + spread * (src_free[lb + k] + src_free[rb + k] + src_free[tb + k] + src_free[bb + k]), 0.0, 1.0)
+						if has_complex:
+							out_complex_rows[local_base + k] = clampf(keep * src_complex[base + k] + spread * (src_complex[lb + k] + src_complex[rb + k] + src_complex[tb + k] + src_complex[bb + k]), 0.0, max_complex)
+				else:
+					var side := membrane_inside[idx]
+					var pl := 1.0 if membrane_inside[li] == side else perm
+					var pr := 1.0 if membrane_inside[ri] == side else perm
+					var pt := 1.0 if membrane_inside[ti] == side else perm
+					var pb := 1.0 if membrane_inside[bi] == side else perm
+					for k in mc:
+						var f := src_free[base + k]
+						out_free_rows[local_base + k] = clampf(f + spread * (pl * (src_free[lb + k] - f) + pr * (src_free[rb + k] - f) + pt * (src_free[tb + k] - f) + pb * (src_free[bb + k] - f)), 0.0, 1.0)
+						if has_complex:
+							var fc := src_complex[base + k]
+							out_complex_rows[local_base + k] = clampf(fc + spread * (pl * (src_complex[lb + k] - fc) + pr * (src_complex[rb + k] - fc) + pt * (src_complex[tb + k] - fc) + pb * (src_complex[bb + k] - fc)), 0.0, max_complex)
