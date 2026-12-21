@@ -195,12 +195,27 @@ const COMPLEX_INITIAL_RANDOM := 0.25
 const COMPLEX_BRUSH_RADIUS := 40.0
 const COMPLEX_BRUSH_AMOUNT := 0.25
 const COMPLEX_PAINT_SPACING := 18.0
+## v0.13: slow light-driven conversion of free monomers into complex molecules
+## (per cell per second at light = 1). Default 0.002/s replaces long-term
+## decomposition and keeps a stable reserve without turning the dish into a
+## nutrient-rich soup.
+const COMPLEX_REGROW_DEFAULT := 0.002
+const COMPLEX_REGROW_MIN := 0.0
+const COMPLEX_REGROW_MAX := 0.01
 ## Internal gut capacity per unit mass (complex units per cell scale).
 const GUT_CAPACITY_PER_MASS := 0.25
 ## Two units belong to the same aggregate when their distance is within this
 ## multiple of the sum of their radii.
 const AGGREGATE_LINK_FACTOR := 1.25
 const AGGREGATE_MIN_SIZE := 2
+## v0.13 persistent multicellular colonies: an aggregate becomes a mature
+## colony after this many continuous seconds of group membership. Mature
+## colonies share energy between their cells and can divide at a lower energy
+## threshold (coordinated reproduction).
+const COLONY_MATURE_AGE := 4.0
+const COLONY_MIN_SIZE := 2
+const COLONY_SHARING_RATE := 0.6
+const COLONY_DIVISION_ENERGY_RATIO := 0.72
 ## Per-second rates: uptake from the cell, fraction digested, fraction excreted.
 const AGGREGATE_UPTAKE_RATE := 0.12
 const AGGREGATE_DIGEST_RATE := 0.35

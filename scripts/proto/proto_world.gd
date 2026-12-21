@@ -56,6 +56,9 @@ class Unit:
 	var waste: PackedFloat32Array = PackedFloat32Array()
 	var aggregate_size: int = 1
 	var aggregate_key: int = -1
+	# v0.13 persistent multicellular colony identity and continuous age.
+	var colony_id: int = 0
+	var colony_age: float = 0.0
 
 
 var width: float = ProtoConfig.WORLD_WIDTH
@@ -88,6 +91,9 @@ var taxis_strength: float = ProtoConfig.TAXIS_STRENGTH_DEFAULT
 var signal_diffusion: float = ProtoConfig.SIGNAL_DIFFUSION_DEFAULT
 var signal_decay: float = ProtoConfig.SIGNAL_DECAY_DEFAULT
 var signal_sensitivity: float = ProtoConfig.SIGNAL_SENSITIVITY_DEFAULT
+## v0.13: light-driven complex molecule renewal (off for legacy deterministic tests).
+var complex_regrowth_enabled: bool = true
+var complex_regrow_rate: float = ProtoConfig.COMPLEX_REGROW_DEFAULT
 
 # Statistics.
 var time: float = 0.0
@@ -114,6 +120,9 @@ var compartment_count: int = 0
 var enclosed_units: int = 0
 var membrane_cell_count: int = 0
 var quorum_units: int = 0
+var mature_colonies: int = 0
+var mature_units: int = 0
+var max_colony_age: float = 0.0
 
 # Environment: nutrient field on a coarse grid (values in [0, 1]).
 ## nutrient = dissolved free monomers (total). complex_nutrient = larger
@@ -151,6 +160,9 @@ var dormant_timer: float = 0.0
 var quadrant_active: Array = [0, 0, 0, 0]
 
 var _next_id: int = 1
+## v0.13 persistent colony ids and ages. Colony ids are monotonic within a run.
+var _next_colony_id: int = 1
+var _colony_ages: Dictionary = {}
 ## v0.12 multithreading: WorkerThreadPool acceleration. 0 workers means auto.
 var threads_enabled: bool = ProtoConfig.THREADING_ENABLED_DEFAULT
 var worker_count: int = ProtoConfig.THREADING_DEFAULT_WORKERS
@@ -158,9 +170,10 @@ var _pair_well_flat: PackedFloat32Array = PackedFloat32Array()
 var _kind_radius_flat: PackedFloat32Array = PackedFloat32Array()
 
 
-func _init(enabled_brownian: bool = true, enabled_signal: bool = true) -> void:
+func _init(enabled_brownian: bool = true, enabled_signal: bool = true, enabled_complex_regrowth: bool = true) -> void:
 	brownian_enabled = enabled_brownian
 	signal_enabled = enabled_signal
+	complex_regrowth_enabled = enabled_complex_regrowth
 	brownian_rng.seed = ProtoConfig.BROWNIAN_DEFAULT_SEED
 	reset_nutrient()
 	reset_medium()
@@ -354,6 +367,11 @@ func reset_evolution_stats() -> void:
 	aggregate_count = 0
 	aggregated_units = 0
 	quorum_units = 0
+	mature_colonies = 0
+	mature_units = 0
+	max_colony_age = 0.0
+	_next_colony_id = 1
+	_colony_ages = {}
 
 
 ## Switches the active goal mode. Resets goal state and timers but keeps
@@ -786,6 +804,39 @@ func _regenerate_nutrient(dt: float) -> void:
 		if value < 1.0:
 			var new_value := clampf(value + gain * (1.0 - value), 0.0, 1.0)
 			_set_free_total(i, new_value)
+
+
+## v0.13: light-driven complex molecule renewal. Converts a small fraction of
+## free monomers into complex molecules while conserving the total nutrient
+## mass (free + complex) within each cell.
+func _regenerate_complex(dt: float) -> void:
+	if not complex_regrowth_enabled or light <= 0.0 or complex_regrow_rate <= 0.0 or nutrient.is_empty():
+		return
+	var gain := complex_regrow_rate * light * dt
+	if gain <= 0.0:
+		return
+	var max_complex := ProtoConfig.COMPLEX_NUTRIENT_MAX
+	var kind_count := ProtoConfig.MOLECULE_COUNT
+	for i in nutrient.size():
+		var q := nutrient[i]
+		if q <= 0.0000001:
+			continue
+		var c := complex_nutrient[i]
+		if c >= max_complex:
+			continue
+		var convert := gain * (1.0 - c) * q
+		convert = minf(convert, minf(q, max_complex - c))
+		if convert <= 0.0000001:
+			continue
+		var base := i * kind_count
+		var frac := convert / q
+		for k in kind_count:
+			var idx := base + k
+			var taken := clampf(free_parts[idx] * frac, 0.0, free_parts[idx])
+			free_parts[idx] -= taken
+			complex_parts[idx] += taken
+		nutrient[i] = clampf(q - convert, 0.0, 1.0)
+		complex_nutrient[i] = clampf(c + convert, 0.0, max_complex)
 
 
 
@@ -1610,6 +1661,7 @@ func step() -> void:
 		_evolve_medium(dt)
 		_evolve_nutrients(dt)
 		_evolve_signal(dt)
+		_regenerate_complex(dt)
 		_regenerate_nutrient(dt)
 		_update_medium_fields()
 		time += dt
@@ -1675,7 +1727,7 @@ func step() -> void:
 						_process_pair(i, j, accel, ignite, dt, conjugation_candidates, agg_parent)
 
 	# Contact links define aggregate membership for this step.
-	_compute_aggregate_sizes(n, agg_parent)
+	_compute_aggregate_sizes(n, agg_parent, dt)
 
 	# 3. Integrate motion: LJ + pressure acceleration, medium drag, speed cap.
 	var heading_blend := 1.0 - exp(-ProtoConfig.HEADING_TURN_RATE * dt)
@@ -1879,7 +1931,9 @@ func step() -> void:
 	_evolve_medium(dt)
 	_evolve_nutrients(dt)
 	_evolve_signal(dt)
+	_regenerate_complex(dt)
 	_regenerate_nutrient(dt)
+	_apply_colony_sharing(dt)
 
 	# 5. State machine and state timers.
 	for i in n:
@@ -1992,16 +2046,56 @@ func _agg_union(parent: Array, a: int, b: int) -> void:
 		parent[ra] = rb
 
 
-func _compute_aggregate_sizes(n: int, parent: Array) -> void:
+func _compute_aggregate_sizes(n: int, parent: Array, dt: float = 0.0) -> void:
+	# v0.13: keep a persistent colony id/age for each connected aggregate.
+	# A component keeps the smallest previous colony id it contains (if that
+	# id is not already claimed by an earlier split-off component), otherwise
+	# it receives a new id. Merged/new components start from age 0 (merges keep
+	# the surviving id's age if it was already used in an earlier component,
+	# otherwise continue its previous age).
+	var old_ages := _colony_ages
 	var sizes := {}
+	var min_old := {}
+	var roots: Array = []
 	for i in n:
 		var root := _agg_find(parent, i)
-		sizes[root] = int(sizes.get(root, 0)) + 1
+		if not sizes.has(root):
+			sizes[root] = 0
+			roots.append(root)
+		sizes[root] = int(sizes[root]) + 1
+		var old_id: int = units[i].colony_id
+		if old_id > 0:
+			if not min_old.has(root) or old_id < int(min_old[root]):
+				min_old[root] = old_id
+	var assigned := {}
+	var new_ages := {}
+	var used_ids := {}
+	for root in roots:
+		var size: int = int(sizes[root])
+		if size >= ProtoConfig.AGGREGATE_MIN_SIZE:
+			var base_id: int = int(min_old.get(root, 0))
+			var cid := base_id
+			if cid <= 0 or used_ids.has(cid):
+				cid = _next_colony_id
+				_next_colony_id += 1
+				var age := 0.0
+				assigned[root] = [cid, age]
+			else:
+				var age := float(old_ages.get(cid, 0.0)) + (dt if dt > 0.0 else 0.0)
+				assigned[root] = [cid, age]
+			used_ids[cid] = true
+			new_ages[cid] = float(assigned[root][1])
+		else:
+			assigned[root] = [0, 0.0]
 	for i in n:
 		var root := _agg_find(parent, i)
 		var unit: Unit = units[i]
 		unit.aggregate_key = root
 		unit.aggregate_size = int(sizes[root])
+		var info: Array = assigned[root]
+		unit.colony_id = int(info[0])
+		unit.colony_age = float(info[1])
+	_colony_ages = new_ages
 
 
 func _unit_parts_ready(unit: Unit) -> void:
@@ -2466,6 +2560,37 @@ func _pair_less(a: Array, b: Array) -> bool:
 	return a[1] < b[1]
 
 
+## v0.13: mature colonies share energy towards a common energy ratio. Total
+## energy is conserved; only the distribution inside the colony changes.
+func _apply_colony_sharing(dt: float) -> void:
+	if dt <= 0.0 or ProtoConfig.COLONY_SHARING_RATE <= 0.0 or units.is_empty():
+		return
+	var groups := {}
+	var order: Array = []
+	for i in units.size():
+		var unit: Unit = units[i]
+		if unit.colony_id <= 0 or unit.aggregate_size < ProtoConfig.COLONY_MIN_SIZE or unit.colony_age < ProtoConfig.COLONY_MATURE_AGE:
+			continue
+		var cid := unit.colony_id
+		if not groups.has(cid):
+			groups[cid] = [0.0, 0.0, []]
+			order.append(cid)
+		var g: Array = groups[cid]
+		g[0] = float(g[0]) + unit.energy
+		g[1] = float(g[1]) + unit.capacity
+		g[2].append(i)
+	var blend := minf(1.0, ProtoConfig.COLONY_SHARING_RATE * dt)
+	for cid in order:
+		var g: Array = groups[cid]
+		var total_cap := float(g[1])
+		if total_cap <= 0.000001:
+			continue
+		var mean_ratio := float(g[0]) / total_cap
+		for idx in g[2]:
+			var unit: Unit = units[idx]
+			unit.energy = lerpf(unit.energy, mean_ratio * unit.capacity, blend)
+
+
 func _apply_senescence(dt: float, dead: Array) -> void:
 	for i in units.size():
 		var unit: Unit = units[i]
@@ -2534,7 +2659,10 @@ func _apply_divisions() -> void:
 			continue
 		if unit.division_cooldown > 0.0:
 			continue
-		if unit.energy / unit.capacity < ProtoConfig.DIVISION_ENERGY_RATIO:
+		var division_threshold: float = ProtoConfig.DIVISION_ENERGY_RATIO
+		if unit.colony_id > 0 and unit.aggregate_size >= ProtoConfig.COLONY_MIN_SIZE and unit.colony_age >= ProtoConfig.COLONY_MATURE_AGE:
+			division_threshold = ProtoConfig.COLONY_DIVISION_ENERGY_RATIO
+		if unit.energy / unit.capacity < division_threshold:
 			continue
 		if is_full():
 			break
@@ -2554,6 +2682,8 @@ func _apply_divisions() -> void:
 		child.generation = unit.generation + 1
 		child.lineage_id = unit.lineage_id
 		child.parent_id = unit.id
+		child.colony_id = unit.colony_id
+		child.colony_age = unit.colony_age
 		child.division_cooldown = _division_cooldown_for(child)
 		child.conjugation_cooldown = 0.0
 		_unit_parts_ready(unit)
@@ -2586,9 +2716,13 @@ func _recount() -> void:
 	evolved_count = 0
 	aggregate_count = 0
 	aggregated_units = 0
+	mature_colonies = 0
+	mature_units = 0
+	max_colony_age = 0.0
 	enclosed_units = 0
 	quorum_units = 0
 	var agg_keys := {}
+	var mature_keys := {}
 	var half_w := width * 0.5
 	var half_h := height * 0.5
 	var gene_sums: Array = [0.0, 0.0, 0.0, 0.0]
@@ -2612,11 +2746,18 @@ func _recount() -> void:
 		if unit.aggregate_size >= ProtoConfig.AGGREGATE_MIN_SIZE:
 			aggregated_units += 1
 			agg_keys[unit.aggregate_key] = true
+			if unit.colony_age > max_colony_age:
+				max_colony_age = unit.colony_age
+			if unit.colony_id > 0 and unit.colony_age >= ProtoConfig.COLONY_MATURE_AGE:
+				mature_units += 1
+				if unit.colony_id > 0:
+					mature_keys[unit.colony_id] = true
 		if membrane_cell_count > 0 and membrane_inside[cell_index_at(unit.pos)] != 0:
 			enclosed_units += 1
 		if signal_enabled and not signal_field.is_empty() and signal_field[cell_index_at(unit.pos)] >= ProtoConfig.SIGNAL_QUORUM_THRESHOLD:
 			quorum_units += 1
 	aggregate_count = agg_keys.size()
+	mature_colonies = mature_keys.size()
 	living_lineages = lineage_counts.size()
 	mean_genes = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
 	dominant_lineage_id = 0
@@ -2700,6 +2841,7 @@ func snapshot() -> Array:
 			unit.age, unit.generation, unit.lineage_id, unit.parent_id,
 			unit.division_cooldown, unit.conjugation_cooldown,
 			Array(unit.gut), Array(unit.waste), unit.aggregate_size, unit.ang_vel,
+			unit.colony_id, unit.colony_age,
 		])
 	# Final entry: environment, evolution stats, medium state and goal state.
 	out.append([
@@ -2712,6 +2854,7 @@ func snapshot() -> Array:
 		membrane_inside.duplicate(), membrane_permeability, compartment_count, enclosed_units, membrane_cell_count,
 		taxis_strength,
 		signal_field.duplicate(), signal_diffusion, signal_decay, signal_sensitivity, signal_enabled,
+		complex_regrowth_enabled, complex_regrow_rate, mature_colonies, mature_units, max_colony_age,
 	])
 	return out
 
