@@ -784,8 +784,8 @@ func _update_stats() -> void:
 
 func _update_evolution_display() -> void:
 	var mg: PackedFloat32Array = _world.mean_genes
-	_evolution_history_label.text = "出生 %d · 衰老 %d · 融合 %d · 最大世代 %d · 现存谱系 %d" % [
-		_world.births, _world.deaths, _world.fusions,
+	_evolution_history_label.text = "出生 %d · 衰老 %d · 接合 %d · 最大世代 %d · 现存谱系 %d" % [
+		_world.births, _world.deaths, _world.conjugations,
 		_world.max_generation, _world.living_lineages,
 	]
 	_evolution_genes_label.text = "平均基因：效率 %.2f · 运动 %.2f · 繁殖 %.2f · 寿命 %.2f" % [

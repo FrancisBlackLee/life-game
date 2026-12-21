@@ -927,7 +927,7 @@ func _test_v03_evolution(main) -> void:
 	main._clear()
 	_check(main._max_generation_label.text == "世代  0", "generation stat starts at zero")
 	_check(main._lineage_label.text == "谱系  0", "lineage stat starts at zero after clear")
-	_check(main._evolution_history_label.text == "出生 0 · 衰老 0 · 融合 0 · 最大世代 0 · 现存谱系 0", "empty evolution history text")
+	_check(main._evolution_history_label.text == "出生 0 · 衰老 0 · 接合 0 · 最大世代 0 · 现存谱系 0", "empty evolution history text")
 	_check(main._evolution_genes_label.text == "平均基因：效率 0.00 · 运动 0.00 · 繁殖 0.00 · 寿命 0.00", "empty average genes text")
 	_check(main._evolution_dominant_label.text == "优势谱系：—", "empty dominant lineage text")
 
@@ -956,7 +956,7 @@ func _test_v03_evolution(main) -> void:
 	_check(main._world.births == 1 and main._world.unit_count() == 2, "UI step triggers division and updates world")
 	_check(main._max_generation_label.text == "世代  4", "top generation label shows max_generation after division")
 	_check(main._lineage_label.text == "谱系  1", "top lineage label shows living lineages after division")
-	_check(main._evolution_history_label.text == "出生 1 · 衰老 0 · 融合 0 · 最大世代 4 · 现存谱系 1", "evolution history text after division")
+	_check(main._evolution_history_label.text == "出生 1 · 衰老 0 · 接合 0 · 最大世代 4 · 现存谱系 1", "evolution history text after division")
 	var mg: PackedFloat32Array = main._world.mean_genes
 	var expected_genes := "平均基因：效率 %.2f · 运动 %.2f · 繁殖 %.2f · 寿命 %.2f" % [
 		mg[ProtoConfig.Gene.EFFICIENCY], mg[ProtoConfig.Gene.MOTILITY],
@@ -1041,11 +1041,11 @@ func _test_v03_evolution(main) -> void:
 	_click_random(main)
 	_check(main._world.goal_mode == ProtoConfig.GoalMode.EVOLUTION, "random keeps EVOLUTION mode")
 	_check(main._world.goal_state == ProtoConfig.Goal.IN_PROGRESS and main._world.goal_timer == 0.0, "random resets the evolution goal")
-	_check(main._world.births == 0 and main._world.deaths == 0 and main._world.fusions == 0 and main._world.max_generation == 0, "random resets evolution history")
+	_check(main._world.births == 0 and main._world.deaths == 0 and main._world.conjugations == 0 and main._world.max_generation == 0, "random resets evolution history")
 	_check(main._world.evolved_count == 0, "random seed starts at generation zero")
 	_check(main._max_generation_label.text == "世代  0", "top generation label resets after random")
 	_check(main._lineage_label.text == "谱系  %d" % main._world.living_lineages, "top lineage label matches living lineages after random")
-	_check(main._evolution_history_label.text == "出生 0 · 衰老 0 · 融合 0 · 最大世代 0 · 现存谱系 %d" % main._world.living_lineages, "evolution history resets after random")
+	_check(main._evolution_history_label.text == "出生 0 · 衰老 0 · 接合 0 · 最大世代 0 · 现存谱系 %d" % main._world.living_lineages, "evolution history resets after random")
 	_check(main._goal_status_label.text.begins_with("世代≥3 0/%d" % needed), "random in EVOLUTION shows in-progress text")
 
 	# Restore defaults.

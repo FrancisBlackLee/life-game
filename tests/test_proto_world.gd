@@ -47,7 +47,7 @@ func _run() -> void:
 	_test_genes_spawn_and_seed()
 	_test_gene_effects()
 	_test_division()
-	_test_fusion()
+	_test_conjugation()
 	_test_senescence_and_death()
 	_test_evolution_goal_and_stats()
 	_test_v03_determinism()
@@ -806,7 +806,7 @@ func _test_determinism() -> void:
 		_check(snap_a == snap_b, "same seed + same steps gives identical snapshots (wrap=%s)" % wrap_mode)
 		_check(goal_a == b.goal_state and timer_a == b.goal_timer, "goal progress is deterministic (wrap=%s)" % wrap_mode)
 		_check(_near(a.time, 10.0, 0.0001) and a.step_count == 600, "600 steps is 10 seconds (wrap=%s)" % wrap_mode)
-		_check(a.unit_count() == 80 + a.births - a.deaths - a.fusions, "unit count matches births, deaths and fusions (wrap=%s)" % wrap_mode)
+		_check(a.unit_count() == 80 + a.births - a.deaths, "unit count matches births and deaths (conjugation is non-lethal) (wrap=%s)" % wrap_mode)
 
 
 func _cell_center(col: int, row: int, w: ProtoWorld) -> Vector2:
@@ -1370,7 +1370,7 @@ func _test_genes_spawn_and_seed() -> void:
 	var d = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(200, 200), 0.5)
 	_check(d.genes.size() == 4 and d.genes[0] == 1.0 and d.genes[1] == 1.0 and d.genes[2] == 1.0 and d.genes[3] == 1.0, "default spawn genes are all 1.0")
 	_check(d.generation == 0 and d.parent_id == 0 and d.lineage_id == d.id, "new founder starts generation 0 with its own lineage")
-	_check(d.age == 0.0 and d.division_cooldown == 0.0 and d.fusion_cooldown == 0.0, "new unit starts with zero age and cooldowns")
+	_check(d.age == 0.0 and d.division_cooldown == 0.0 and d.conjugation_cooldown == 0.0, "new unit starts with zero age and cooldowns")
 
 	var clamped = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(240, 200), 0.5, ProtoConfig.State.REST, 0.0, _genes(0.0, 5.0, -2.0, 1.2))
 	_check(_near(clamped.genes[0], ProtoConfig.GENE_MIN) and _near(clamped.genes[1], ProtoConfig.GENE_MAX) and _near(clamped.genes[2], ProtoConfig.GENE_MIN) and _near(clamped.genes[3], 1.2), "spawn clamps genes to [0.5, 1.5]")
@@ -1395,7 +1395,7 @@ func _test_genes_spawn_and_seed() -> void:
 			ok_ids = false
 	_check(ok_bounds, "seed_random genes stay within [0.75, 1.25]")
 	_check(ok_ids, "seed_random units are founders of their own lineage")
-	_check(s.max_generation == 0 and s.births == 0 and s.deaths == 0 and s.fusions == 0 and s.evolved_count == 0, "seed_random resets evolution statistics")
+	_check(s.max_generation == 0 and s.births == 0 and s.deaths == 0 and s.conjugations == 0 and s.evolved_count == 0, "seed_random resets evolution statistics")
 	_check(s.living_lineages == 40 and s.unit_count() == 40, "each seeded founder is its own living lineage")
 	for g in ProtoConfig.GENE_COUNT:
 		_check(_near(s.mean_genes[g], sums[g] / 40.0, 0.00001), "mean_genes[%d] matches the average of all seeded units" % g)
@@ -1484,7 +1484,7 @@ func _test_division() -> void:
 	parent.age = 6.0
 	parent.division_cooldown = 0.0
 	w.step()
-	_check(w.unit_count() == 2 and w.births == 1 and w.deaths == 0 and w.fusions == 0, "eligible CHARGED unit divides into two")
+	_check(w.unit_count() == 2 and w.births == 1 and w.deaths == 0 and w.conjugations == 0, "eligible CHARGED unit divides into two")
 	var child: ProtoWorld.Unit = w.units[1]
 	_check(parent.state == ProtoConfig.State.REST and child.state == ProtoConfig.State.REST, "parent and child both enter REST after division")
 	var cost: float = ProtoConfig.DIVISION_ENERGY_COST_RATIO * parent.capacity
@@ -1492,7 +1492,7 @@ func _test_division() -> void:
 	_check(_near(parent.energy, share, 0.0001) and _near(child.energy, share, 0.0001), "division pays 5% cost and splits the rest evenly")
 	_check(_near(parent.energy + child.energy, 0.9 * parent.capacity - cost, 0.0001), "division conserves energy minus the cost")
 	_check(child.kind == parent.kind and child.generation == 1 and child.lineage_id == parent.lineage_id, "child inherits kind, lineage and generation 1")
-	_check(child.parent_id == parent.id and child.age == 0.0 and child.fusion_cooldown == 0.0, "child records its parent and starts at age 0")
+	_check(child.parent_id == parent.id and child.age == 0.0 and child.conjugation_cooldown == 0.0, "child records its parent and starts at age 0")
 	_check(_near(parent.division_cooldown, 12.0 / (0.5 + 0.5 * 1.4), 0.0001), "parent gets a fecundity-based division cooldown")
 	_check(_near(child.division_cooldown, 12.0 / (0.5 + 0.5 * child.genes[ProtoConfig.Gene.FECUNDITY]), 0.0001), "child gets a division cooldown from its own fecundity gene")
 	_check(_near(child.pos.distance_to(parent.pos), parent.radius * 2.0 + ProtoConfig.DIVISION_SPAWN_GAP, 0.001), "child spawns just beyond contact (2 * radius + gap)")
@@ -1531,7 +1531,7 @@ func _test_division() -> void:
 			unit.energy = 0.9 * unit.capacity
 			unit.age = 6.0
 			unit.division_cooldown = 0.0
-			unit.fusion_cooldown = 1e9
+			unit.conjugation_cooldown = 1e9
 		mut.step()
 		for unit in mut.units:
 			for g in ProtoConfig.GENE_COUNT:
@@ -1585,87 +1585,120 @@ func _test_division() -> void:
 	cap.step()
 	_check(cap.unit_count() == ProtoConfig.MAX_UNITS and cap.births == 0, "unit cap of 600 blocks division")
 
-	# A fused keeper cannot also divide in the same step.
-	var fused: ProtoWorld = _quiet_world()
-	var fa = fused.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
-	var fb = fused.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(308, 300), 0.9, ProtoConfig.State.CHARGED)
+	# Conjugation is non-lethal and does not block division in the same step.
+	var both: ProtoWorld = _quiet_world()
+	both.rng.seed = 9
+	var fa = both.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
+	var fb = both.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(306, 300), 0.9, ProtoConfig.State.CHARGED)
 	for u in [fa, fb]:
 		u.age = 6.0
 		u.division_cooldown = 0.0
-		u.fusion_cooldown = 0.0
-	fused.step()
-	_check(fused.fusions == 1 and fused.births == 0 and fused.unit_count() == 1, "fusion is resolved before division and blocks it for that step")
+		u.conjugation_cooldown = 0.0
+	both.step()
+	_check(both.conjugations == 1 and both.births == 2 and both.unit_count() == 4, "conjugation keeps both cells alive and both may divide in the same step")
 
-
-
-func _test_fusion() -> void:
+func _test_conjugation() -> void:
 	var w: ProtoWorld = _quiet_world()
 	w.rng.seed = 55
-	var a = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.62, ProtoConfig.State.CHARGED, 0.0, _genes(0.6, 1.4, 0.74, 1.0))
-	var b = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(310, 300), 0.52, ProtoConfig.State.CHARGED, 0.0, _genes(1.4, 0.6, 1.26, 1.2))
+	var genes_a: PackedFloat32Array = _genes(0.6, 1.4, 0.7, 1.0)
+	var genes_b: PackedFloat32Array = _genes(1.4, 0.6, 1.3, 1.2)
+	var a = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.62, ProtoConfig.State.CHARGED, 0.0, genes_a)
+	var b = w.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(310, 300), 0.62, ProtoConfig.State.CHARGED, 0.0, genes_b)
 	a.age = 10.0
-	b.age = 5.0
+	b.age = 6.0
 	a.generation = 1
 	b.generation = 2
 	var ea: float = a.energy
 	var eb: float = b.energy
-	var wgt: float = ea / (ea + eb)
 	w.step()
-	_check(w.unit_count() == 1 and w.fusions == 1 and w.deaths == 0, "two touching CHARGED units fuse into one")
-	var keeper = w.units[0]
-	_check(keeper == a and keeper.kind == ProtoConfig.Kind.MOTE, "equal-mass fusion keeps the smaller id")
-	_check(_near(keeper.energy, (ea + eb) * ProtoConfig.FUSION_ENERGY_KEEP, 0.0001), "fusion keeps 85% of the summed energy")
-	_check(keeper.state == ProtoConfig.State.CHARGED, "58.14/60 energy after fusion stays CHARGED")
-	_check(keeper.pos.x > 300.0 and keeper.pos.x < 305.0 and absf(keeper.pos.x - 300.0) < absf(keeper.pos.x - 310.0) and _near(keeper.pos.y, 300.0, 0.5), "fused position is energy-weighted toward the larger donor")
-	_check(keeper.generation == 3 and w.max_generation == 3, "fusion generation is the larger parent generation plus one")
-	_check(_near(keeper.age, 10.0 + 1.0 / 60.0, 0.001) and keeper.lineage_id == a.lineage_id and keeper.id == a.id, "keeper keeps its id/lineage and takes the older age")
-	_check(_near(keeper.fusion_cooldown, ProtoConfig.FUSION_COOLDOWN, 0.0001), "fused unit gets the fusion cooldown")
-	_check(keeper.state_timer == 0.0 and keeper.parent_id == 0, "fused state timer resets and keeper parent is unchanged")
-	var blend_ok: bool = true
+	_check(w.unit_count() == 2 and w.conjugations == 1 and w.deaths == 0 and w.births == 0, "two touching CHARGED units conjugate without dying")
+	_check(w.units[0] == a and w.units[1] == b and a.kind == ProtoConfig.Kind.MOTE and b.kind == ProtoConfig.Kind.MOTE, "both cells keep their identity and kind")
+	_check(_near(a.energy, ea, 0.0001) and _near(b.energy, eb, 0.0001), "conjugation leaves energies unchanged when ratios are equal")
+	_check(a.generation == 1 and b.generation == 2, "conjugation does not inflate generation")
+	_check(_near(a.age, 10.0 + ProtoConfig.FIXED_DT, 0.001) and _near(b.age, 6.0 + ProtoConfig.FIXED_DT, 0.001), "conjugation leaves ages on their normal clock")
+	_check(_near(a.conjugation_cooldown, ProtoConfig.CONJUGATION_COOLDOWN, 0.0001) and _near(b.conjugation_cooldown, ProtoConfig.CONJUGATION_COOLDOWN, 0.0001), "both partners get the conjugation cooldown")
+	var genes_ok: bool = true
+	var changed: bool = false
 	for g in ProtoConfig.GENE_COUNT:
-		var expected: float = a_orig_genes_value(g, 0.6, 1.4, 0.74, 1.0, 1.4, 0.6, 1.26, 1.2, wgt)
-		if absf(keeper.genes[g] - expected) > ProtoConfig.MUTATION_STEP + 0.001:
-			blend_ok = false
-	_check(blend_ok, "fused genes are the energy-weighted blend within +/-0.1")
+		var ga: float = a.genes[g]
+		var gb: float = b.genes[g]
+		if absf(ga - genes_a[g]) > ProtoConfig.MUTATION_STEP + 0.001 and absf(ga - genes_b[g]) > ProtoConfig.MUTATION_STEP + 0.001:
+			genes_ok = false
+		if absf(gb - genes_a[g]) > ProtoConfig.MUTATION_STEP + 0.001 and absf(gb - genes_b[g]) > ProtoConfig.MUTATION_STEP + 0.001:
+			genes_ok = false
+		if ga < ProtoConfig.GENE_MIN or ga > ProtoConfig.GENE_MAX or gb < ProtoConfig.GENE_MIN or gb > ProtoConfig.GENE_MAX:
+			genes_ok = false
+		if absf(ga - genes_a[g]) > 0.001 or absf(gb - genes_b[g]) > 0.001:
+			changed = true
+	_check(genes_ok, "each conjugated gene is a crossover allele from either parent within +/-0.1")
+	_check(changed, "conjugation changes at least one inherited gene")
+	_check(a.lineage_id != 0 and b.lineage_id != 0, "both cells keep their lineage ids")
 
-	# Heavier kind is kept even when its id is larger.
-	var h: ProtoWorld = _quiet_world()
-	var small = h.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
-	var big = h.spawn_unit(ProtoConfig.Kind.PLATE, Vector2(305, 300), 0.9, ProtoConfig.State.CHARGED)
-	h.step()
-	_check(h.unit_count() == 1 and h.units[0] == big and big.kind == ProtoConfig.Kind.PLATE, "heavier PLATE is the fusion keeper")
-	_check(_near(big.energy, 120.0, 0.0001), "mixed-capacity fusion clamps energy to the keeper capacity")
+	# Mixed kinds conjugate, keep their kinds and equal-ratio energies.
+	var mixed: ProtoWorld = _quiet_world()
+	mixed.rng.seed = 7
+	var m1 = mixed.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
+	var m2 = mixed.spawn_unit(ProtoConfig.Kind.PLATE, Vector2(305, 300), 0.9, ProtoConfig.State.CHARGED)
+	m1.age = 6.0
+	m2.age = 6.0
+	m1.division_cooldown = 1e9
+	m2.division_cooldown = 1e9
+	var e1: float = m1.energy
+	var e2: float = m2.energy
+	mixed.step()
+	_check(mixed.unit_count() == 2 and mixed.conjugations == 1 and m1.kind == ProtoConfig.Kind.MOTE and m2.kind == ProtoConfig.Kind.PLATE, "mixed kind conjugation keeps both shapes")
+	_check(_near(m1.energy, e1, 0.0001) and _near(m2.energy, e2, 0.0001), "mixed conjugation does not clamp or transfer energy at equal ratios")
 
-	# Non-fusion conditions.
+	# Conditions that block conjugation.
 	var nc: ProtoWorld = _quiet_world()
-	nc.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
-	nc.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(306, 300), 0.9, ProtoConfig.State.REST)
+	var na = nc.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
+	var nb = nc.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(306, 300), 0.9, ProtoConfig.State.REST)
+	na.age = 6.0
+	nb.age = 6.0
+	na.division_cooldown = 1e9
+	nb.division_cooldown = 1e9
 	nc.step()
-	_check(nc.fusions == 0 and nc.unit_count() == 2, "REST touching CHARGED does not fuse")
+	_check(nc.conjugations == 0 and nc.unit_count() == 2, "REST touching CHARGED does not conjugate")
 	var nf: ProtoWorld = _quiet_world()
-	nf.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
-	nf.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(330, 300), 0.9, ProtoConfig.State.CHARGED)
+	var nfa = nf.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
+	var nfb = nf.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(330, 300), 0.9, ProtoConfig.State.CHARGED)
+	nfa.age = 6.0
+	nfb.age = 6.0
+	nfa.division_cooldown = 1e9
+	nfb.division_cooldown = 1e9
 	nf.step()
-	_check(nf.fusions == 0 and nf.unit_count() == 2, "CHARGED units beyond contact distance do not fuse")
+	_check(nf.conjugations == 0 and nf.unit_count() == 2, "CHARGED units beyond contact distance do not conjugate")
 	var nc2: ProtoWorld = _quiet_world()
 	var x1 = nc2.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
 	var x2 = nc2.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(306, 300), 0.9, ProtoConfig.State.CHARGED)
-	x1.fusion_cooldown = 2.0
+	x1.age = 6.0
+	x2.age = 6.0
+	x1.division_cooldown = 1e9
+	x2.division_cooldown = 1e9
+	x1.conjugation_cooldown = 2.0
 	nc2.step()
-	_check(nc2.fusions == 0 and nc2.unit_count() == 2, "fusion cooldown blocks fusion")
+	_check(nc2.conjugations == 0 and nc2.unit_count() == 2, "conjugation cooldown blocks conjugation")
+	var young: ProtoWorld = _quiet_world()
+	var y1 = young.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300, 300), 0.9, ProtoConfig.State.CHARGED)
+	var y2 = young.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(306, 300), 0.9, ProtoConfig.State.CHARGED)
+	y1.age = 5.0
+	y2.age = 6.0
+	y1.division_cooldown = 1e9
+	y2.division_cooldown = 1e9
+	young.step()
+	_check(young.conjugations == 0 and young.unit_count() == 2, "units younger than 6s do not conjugate")
 
-	# Greedy pairing leaves the third unit alone.
+	# Greedy pairing lets one pair conjugate and leaves the third unit untouched.
 	var tri: ProtoWorld = _quiet_world()
+	tri.rng.seed = 3
+	var trio: Array = []
 	for i in 3:
-		tri.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300 + i, 300), 0.9, ProtoConfig.State.CHARGED)
+		var u = tri.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300 + i, 300), 0.9, ProtoConfig.State.CHARGED)
+		u.age = 6.0
+		u.division_cooldown = 1e9
+		trio.append(u)
 	tri.step()
-	_check(tri.fusions == 1 and tri.unit_count() == 2, "three overlapping units fuse one pair and leave the third alive")
-
-
-func a_orig_genes_value(g: int, e0: float, m0: float, f0: float, l0: float, e1: float, m1: float, f1: float, l1: float, wgt: float) -> float:
-	var vals0: Array = [e0, m0, f0, l0]
-	var vals1: Array = [e1, m1, f1, l1]
-	return vals0[g] * wgt + vals1[g] * (1.0 - wgt)
+	_check(tri.conjugations == 1 and tri.unit_count() == 3 and trio[2].conjugation_cooldown == 0.0, "three overlapping units conjugate one pair and leave the third untouched")
 
 
 func _test_senescence_and_death() -> void:
@@ -1755,15 +1788,15 @@ func _test_evolution_goal_and_stats() -> void:
 	su.generation = 2
 	su.parent_id = 99
 	su.division_cooldown = 4.0
-	su.fusion_cooldown = 1.0
+	su.conjugation_cooldown = 1.0
 	snap_w._recount()
 	var snap: Array = snap_w.snapshot()
 	var entry: Array = snap[0]
 	_check(_near(entry[10], 1.1) and _near(entry[11], 0.9) and _near(entry[12], 1.3) and _near(entry[13], 0.7), "snapshot stores all four genes")
 	_check(entry[14] == 7.5 and entry[15] == 2 and entry[16] == su.lineage_id and entry[17] == 99, "snapshot stores age, generation, lineage and parent id")
-	_check(entry[18] == 4.0 and entry[19] == 1.0, "snapshot stores division and fusion cooldowns")
+	_check(entry[18] == 4.0 and entry[19] == 1.0, "snapshot stores division and conjugation cooldowns")
 	var meta: Array = snap[1]
-	_check(meta[5] == snap_w.births and meta[6] == snap_w.deaths and meta[7] == snap_w.fusions, "snapshot stores birth, death and fusion counters")
+	_check(meta[5] == snap_w.births and meta[6] == snap_w.deaths and meta[7] == snap_w.conjugations, "snapshot stores birth, death and conjugation counters")
 	_check(meta[8] == snap_w.max_generation and meta[9] == snap_w.living_lineages and meta[10] == snap_w.evolved_count, "snapshot stores generation, lineage and evolved statistics")
 
 
@@ -2247,7 +2280,7 @@ func _test_v03_determinism() -> void:
 	for i in 2400:
 		b.step()
 	_check(a.snapshot() == b.snapshot(), "v0.3 lifecycle run is deterministic with identical snapshots")
-	_check(a.births == b.births and a.deaths == b.deaths and a.fusions == b.fusions, "v0.3 counters are deterministic")
+	_check(a.births == b.births and a.deaths == b.deaths and a.conjugations == b.conjugations, "v0.3 counters are deterministic")
 	_check(a.living_lineages == b.living_lineages and a.evolved_count == b.evolved_count and a.dominant_lineage_id == b.dominant_lineage_id, "v0.3 lineage statistics are deterministic")
 	var finite_ok: bool = true
 	for unit in a.units:
@@ -2482,10 +2515,13 @@ func _test_v06_lifecycle_parts() -> void:
 	_check(_near(w.nutrient[cell], returned_energy + 0.04, 0.0005), "energy and waste return to free nutrient on death")
 	_check(_near(w.free_parts[base + ProtoConfig.Kind.ROD], 0.04 + returned_energy / 5.0, 0.0005) and _near(w.free_parts[base + ProtoConfig.Kind.MOTE], returned_energy / 5.0, 0.0005), "waste credits its own channel while energy returns uniformly")
 
-	# Fusion merges gut and waste, returns overflow to the environment.
+	# Conjugation keeps each cell's own gut and waste intact.
 	var wf: ProtoWorld = _quiet_world()
+	wf.rng.seed = 11
 	var a = wf.spawn_unit(ProtoConfig.Kind.ROD, Vector2(300.0, 300.0), 0.35, ProtoConfig.State.CHARGED)
 	var b = wf.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(306.0, 300.0), 0.35, ProtoConfig.State.CHARGED)
+	a.age = 6.0
+	b.age = 6.0
 	wf.set_complex_at(a.pos, 0.0)
 	a.gut[0] = 0.05
 	a.gut[1] = 0.02
@@ -2493,29 +2529,16 @@ func _test_v06_lifecycle_parts() -> void:
 	b.gut[1] = 0.01
 	a.waste[2] = 0.02
 	b.waste[2] = 0.03
+	var ea: float = a.energy
+	var eb: float = b.energy
 	var dead_f: Array = [false, false]
-	var fused_f: Array = [false, false]
-	wf._apply_fusions([[0, 1]], dead_f, fused_f)
-	var keeper = wf.units[0]
-	_check(dead_f[1] == true and fused_f[0] == true and wf.fusions == 1, "fusion removes the smaller unit")
-	_check(_near(keeper.gut[0], 0.08, 0.0005) and _near(keeper.gut[1], 0.03, 0.0005), "fusion sums gut channels")
-	_check(_near(keeper.waste[2], 0.05, 0.0005), "fusion sums waste channels")
-	_check(wf.complex_nutrient[wf.cell_index_at(keeper.pos)] == 0.0, "fusion without gut overflow adds nothing to the environment")
-
-	var wo: ProtoWorld = _quiet_world()
-	var oa = wo.spawn_unit(ProtoConfig.Kind.ROD, Vector2(300.0, 300.0), 0.35, ProtoConfig.State.CHARGED)
-	var ob = wo.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(306.0, 300.0), 0.35, ProtoConfig.State.CHARGED)
-	wo.set_complex_at(oa.pos, 0.0)
-	oa.gut[ProtoConfig.Kind.MOTE] = 0.1
-	ob.gut[ProtoConfig.Kind.MOTE] = 0.1
-	var dead_o: Array = [false, false]
-	var fused_o: Array = [false, false]
-	wo._apply_fusions([[0, 1]], dead_o, fused_o)
-	var okeeper = wo.units[0]
-	var cap: float = wo.gut_capacity_of(okeeper)
-	var oc: int = wo.cell_index_at(okeeper.pos)
-	_check(_near(_sum_channels(okeeper.gut), cap, 0.0005), "fusion clips merged gut to the keeper capacity")
-	_check(_near(wo.complex_nutrient[oc], 0.2 - cap, 0.0005) and _near(wo.complex_parts[oc * ProtoConfig.MOLECULE_COUNT + ProtoConfig.Kind.MOTE], 0.2 - cap, 0.0005), "gut overflow returns to the cell with its composition")
+	var conj_f: Array = [false, false]
+	wf._apply_conjugations([[0, 1]], dead_f, conj_f)
+	_check(dead_f[0] == false and dead_f[1] == false and conj_f[0] == true and conj_f[1] == true and wf.conjugations == 1, "conjugation keeps both units alive and marks both")
+	_check(_near(a.gut[0], 0.05, 0.0005) and _near(a.gut[1], 0.02, 0.0005) and _near(b.gut[0], 0.03, 0.0005) and _near(b.gut[1], 0.01, 0.0005), "conjugation leaves each gut unchanged")
+	_check(_near(a.waste[2], 0.02, 0.0005) and _near(b.waste[2], 0.03, 0.0005), "conjugation leaves each waste unchanged")
+	_check(_near(a.energy, ea, 0.0001) and _near(b.energy, eb, 0.0001), "conjugation leaves both energies unchanged")
+	_check(wf.complex_nutrient[wf.cell_index_at(a.pos)] == 0.0, "conjugation adds nothing to the environment")
 
 	# Division splits gut and waste evenly between parent and child.
 	var wd: ProtoWorld = _quiet_world()
@@ -2527,7 +2550,7 @@ func _test_v06_lifecycle_parts() -> void:
 	parent.gut[2] = 0.04
 	parent.waste[1] = 0.06
 	parent.waste[4] = 0.02
-	wd._apply_divisions([false])
+	wd._apply_divisions()
 	_check(wd.unit_count() == 2 and wd.births == 1, "direct division spawns one child")
 	var child = wd.units[1]
 	_check(_near(parent.gut[0], 0.04, 0.0005) and _near(child.gut[0], 0.04, 0.0005) and _near(parent.gut[2], 0.02, 0.0005) and _near(child.gut[2], 0.02, 0.0005), "division splits gut channels evenly")
@@ -2944,19 +2967,20 @@ func _test_v071_rotation() -> void:
 		_check(_near(child.heading, mother.heading, 0.0001), "division child inherits heading")
 		_check(_near(child.ang_vel, mother.ang_vel, 0.0001) and child.ang_vel != 0.0, "division child inherits angular velocity")
 
-	# Fusion blends angular velocity by inertia.
-	var fuse_world: ProtoWorld = _quiet_world()
-	var fa = fuse_world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300.0, 300.0), 0.9, ProtoConfig.State.CHARGED, 0.0, PackedFloat32Array(), 1.0)
-	var fb = fuse_world.spawn_unit(ProtoConfig.Kind.PLATE, Vector2(305.0, 300.0), 0.9, ProtoConfig.State.CHARGED, 0.0, PackedFloat32Array(), 1.5)
-	var expected_fused_spin: float = (fa.inertia * 1.0 + fb.inertia * 1.5) / (fa.inertia + fb.inertia)
+	# Conjugation keeps both cells' angular velocities and inertia untouched.
+	var conj_world: ProtoWorld = _quiet_world()
+	conj_world.rng.seed = 17
+	var fa = conj_world.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(300.0, 300.0), 0.9, ProtoConfig.State.CHARGED, 0.0, PackedFloat32Array(), 1.0)
+	var fb = conj_world.spawn_unit(ProtoConfig.Kind.PLATE, Vector2(305.0, 300.0), 0.9, ProtoConfig.State.CHARGED, 0.0, PackedFloat32Array(), 1.5)
+	fa.age = 6.0
+	fb.age = 6.0
 	var dead_f: Array = [false, false]
-	var fused_f: Array = [false, false]
-	fuse_world._apply_fusions([[0, 1]], dead_f, fused_f)
-	_check(fuse_world.fusions == 1 and dead_f[0] == true and fused_f[1] == true, "touching charged units fuse directly")
-	_check(fuse_world.units[1] == fb, "fusion keeps the heavier plate as keeper")
-	_check(_near(fb.ang_vel, expected_fused_spin, 0.0001), "fusion blends angular velocity by inertia")
-	_check(_near(fb.inertia, 0.5 * fb.mass * fb.radius * fb.radius, 0.0001), "keeper inertia matches its kind")
-
+	var conj_f: Array = [false, false]
+	conj_world._apply_conjugations([[0, 1]], dead_f, conj_f)
+	_check(conj_world.conjugations == 1 and not dead_f[0] and not dead_f[1] and conj_f[0] and conj_f[1], "touching charged units conjugate directly")
+	_check(conj_world.units[0] == fa and conj_world.units[1] == fb, "conjugation keeps both bodies")
+	_check(_near(fa.ang_vel, 1.0, 0.0001) and _near(fb.ang_vel, 1.5, 0.0001), "conjugation leaves angular velocities untouched")
+	_check(_near(fb.inertia, 0.5 * fb.mass * fb.radius * fb.radius, 0.0001), "inertia still matches the kind")
 	# seed_random gives non-rods deterministic orientation and spin while
 	# preserving the existing RNG stream for everything else.
 	var seeded: ProtoWorld = ProtoWorld.new(false, false)

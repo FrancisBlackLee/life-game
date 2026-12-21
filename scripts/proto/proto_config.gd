@@ -255,8 +255,10 @@ const DIVISION_COOLDOWN := 12.0
 const DIVISION_ENERGY_COST_RATIO := 0.05
 const DIVISION_ENERGY_RATIO := 0.8
 const BASE_LIFESPAN := 90.0
-const FUSION_ENERGY_KEEP := 0.85
-const FUSION_COOLDOWN := 3.0
+## v0.11 conjugation (non-lethal horizontal gene transfer): both cells keep
+## their body and energy; each gets a crossover + mutation of the two genomes.
+const CONJUGATION_MIN_AGE := 6.0
+const CONJUGATION_COOLDOWN := 12.0
 const DEATH_NUTRIENT_RETURN := 0.5
 ## Motility cost factor: 0.75 + 0.25 * motility^2.
 const MOTILITY_COST_BASE := 0.75

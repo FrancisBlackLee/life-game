@@ -49,7 +49,7 @@ class Unit:
 	var lineage_id: int = 0
 	var parent_id: int = 0
 	var division_cooldown: float = 0.0
-	var fusion_cooldown: float = 0.0
+	var conjugation_cooldown: float = 0.0
 	# v0.6 nutrient molecules: undigested complex molecules in the gut and
 	# monomer waste waiting to be excreted (one channel per Kind).
 	var gut: PackedFloat32Array = PackedFloat32Array()
@@ -96,7 +96,7 @@ var state_counts: Array = [0, 0, 0, 0]
 var active_count: int = 0
 var births: int = 0
 var deaths: int = 0
-var fusions: int = 0
+var conjugations: int = 0
 var max_generation: int = 0
 var living_lineages: int = 0
 var mean_genes: PackedFloat32Array = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
@@ -311,7 +311,7 @@ func reset_goal() -> void:
 func reset_evolution_stats() -> void:
 	births = 0
 	deaths = 0
-	fusions = 0
+	conjugations = 0
 	max_generation = 0
 	living_lineages = 0
 	mean_genes = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
@@ -1431,7 +1431,7 @@ func step() -> void:
 
 	var accel: Array = []
 	var ignite: Array = []
-	var fusion_candidates: Array = []
+	var conjugation_candidates: Array = []
 	var agg_parent: Array = []
 	accel.resize(n)
 	ignite.resize(n)
@@ -1474,7 +1474,7 @@ func step() -> void:
 				for j in buckets[key]:
 					if j <= i:
 						continue
-					_process_pair(i, j, accel, ignite, dt, fusion_candidates, agg_parent)
+					_process_pair(i, j, accel, ignite, dt, conjugation_candidates, agg_parent)
 
 	# Contact links define aggregate membership for this step.
 	_compute_aggregate_sizes(n, agg_parent)
@@ -1716,26 +1716,26 @@ func step() -> void:
 		dead[i] = false
 	_apply_senescence(dt, dead)
 
-	# 7. Resolve fusion candidates greedily (lexicographic pair order).
-	fusion_candidates.sort_custom(_pair_less)
-	var fused: Array = []
-	fused.resize(n)
+	# 7. Resolve conjugation candidates greedily (lexicographic pair order).
+	# v0.11: conjugation is non-lethal horizontal gene transfer; both cells
+	# remain in the world and keep their body/energy.
+	conjugation_candidates.sort_custom(_pair_less)
+	var conjugated: Array = []
+	conjugated.resize(n)
 	for i in n:
-		fused[i] = false
-	_apply_fusions(fusion_candidates, dead, fused)
+		conjugated[i] = false
+	_apply_conjugations(conjugation_candidates, dead, conjugated)
 
-	# Rebuild the unit array in original order, dropping dead and fused-away units.
+	# Rebuild the unit array in original order, dropping only dead units.
 	var rebuilt_units: Array = []
-	var rebuilt_fused: Array = []
 	for i in n:
 		if dead[i]:
 			continue
 		rebuilt_units.append(units[i])
-		rebuilt_fused.append(fused[i])
 	units = rebuilt_units
 
 	# 8. Divisions in original order; children are appended at the end.
-	_apply_divisions(rebuilt_fused)
+	_apply_divisions()
 	_update_medium_fields()
 
 	# 9. Statistics and goal tracking.
@@ -1966,7 +1966,7 @@ func _apply_complex_metabolism(dt: float) -> void:
 				unit.gut[k] = kept
 
 
-func _process_pair(i: int, j: int, accel: Array, ignite: Array, dt: float, fusion_candidates: Array, agg_parent: Array) -> void:
+func _process_pair(i: int, j: int, accel: Array, ignite: Array, dt: float, conjugation_candidates: Array, agg_parent: Array) -> void:
 	var a: Unit = units[i]
 	var b: Unit = units[j]
 	var offset := _delta(a.pos, b.pos)
@@ -1980,8 +1980,8 @@ func _process_pair(i: int, j: int, accel: Array, ignite: Array, dt: float, fusio
 		_agg_union(agg_parent, i, j)
 	if dist < reach:
 		_apply_contact_spin(a, b, dir)
-		if a.state == ProtoConfig.State.CHARGED and b.state == ProtoConfig.State.CHARGED and a.fusion_cooldown <= 0.0 and b.fusion_cooldown <= 0.0:
-			fusion_candidates.append([i, j])
+		if a.state == ProtoConfig.State.CHARGED and b.state == ProtoConfig.State.CHARGED and a.conjugation_cooldown <= 0.0 and b.conjugation_cooldown <= 0.0 and a.age >= ProtoConfig.CONJUGATION_MIN_AGE and b.age >= ProtoConfig.CONJUGATION_MIN_AGE:
+			conjugation_candidates.append([i, j])
 		# Contact energy exchange (SPENT units are inert to energy exchange).
 		if a.state != ProtoConfig.State.SPENT and b.state != ProtoConfig.State.SPENT:
 			var diff := a.energy / a.capacity - b.energy / b.capacity
@@ -2132,7 +2132,7 @@ func _apply_senescence(dt: float, dead: Array) -> void:
 		var unit: Unit = units[i]
 		unit.age += dt
 		unit.division_cooldown = maxf(0.0, unit.division_cooldown - dt)
-		unit.fusion_cooldown = maxf(0.0, unit.fusion_cooldown - dt)
+		unit.conjugation_cooldown = maxf(0.0, unit.conjugation_cooldown - dt)
 		if unit.age >= _lifespan_of(unit):
 			dead[i] = true
 			deaths += 1
@@ -2149,84 +2149,45 @@ func _apply_senescence(dt: float, dead: Array) -> void:
 			_add_free_from_parts(cell, unit.waste, waste_sum)
 
 
-func _apply_fusions(candidates: Array, dead: Array, fused: Array) -> void:
+func _apply_conjugations(candidates: Array, dead: Array, conjugated: Array) -> void:
 	for pair in candidates:
 		var i: int = pair[0]
 		var j: int = pair[1]
-		if dead[i] or dead[j] or fused[i] or fused[j]:
+		if dead[i] or dead[j] or conjugated[i] or conjugated[j]:
 			continue
 		var a: Unit = units[i]
 		var b: Unit = units[j]
 		if a.state != ProtoConfig.State.CHARGED or b.state != ProtoConfig.State.CHARGED:
 			continue
-		if a.fusion_cooldown > 0.0 or b.fusion_cooldown > 0.0:
+		if a.conjugation_cooldown > 0.0 or b.conjugation_cooldown > 0.0:
+			continue
+		if a.age < ProtoConfig.CONJUGATION_MIN_AGE or b.age < ProtoConfig.CONJUGATION_MIN_AGE:
 			continue
 		if _delta(a.pos, b.pos).length() >= a.radius + b.radius:
 			continue
-		var keep_a := a.mass > b.mass or (a.mass == b.mass and a.id < b.id)
-		var keeper: Unit = a if keep_a else b
-		var keeper_idx: int = i if keep_a else j
-		var victim_idx: int = j if keep_a else i
-		var ea := a.energy
-		var eb := b.energy
-		var energy_sum := ea + eb
-		var w := 0.5 if energy_sum <= 0.0 else ea / energy_sum
-		var new_genes := PackedFloat32Array()
-		new_genes.resize(ProtoConfig.GENE_COUNT)
+		var genes_a := a.genes.duplicate()
+		var genes_b := b.genes.duplicate()
+		var next_a := PackedFloat32Array()
+		var next_b := PackedFloat32Array()
+		next_a.resize(ProtoConfig.GENE_COUNT)
+		next_b.resize(ProtoConfig.GENE_COUNT)
 		for g in ProtoConfig.GENE_COUNT:
-			new_genes[g] = _mutate_gene(a.genes[g] * w + b.genes[g] * (1.0 - w))
-		keeper.genes = new_genes
-		var merged_inertia := a.inertia + b.inertia
-		if merged_inertia > 0.0:
-			keeper.ang_vel = (a.inertia * a.ang_vel + b.inertia * b.ang_vel) / merged_inertia
-		keeper.energy = minf(keeper.capacity, energy_sum * ProtoConfig.FUSION_ENERGY_KEEP)
-		var new_pos := a.pos + _delta(a.pos, b.pos) * (1.0 - w)
-		keeper.pos = new_pos
-		_apply_boundary(keeper)
-		keeper.age = maxf(a.age, b.age)
-		keeper.generation = maxi(a.generation, b.generation) + 1
-		if keeper.generation > max_generation:
-			max_generation = keeper.generation
-		var ratio := keeper.energy / keeper.capacity
-		if ratio >= ProtoConfig.ACTIVE_TO_CHARGED:
-			keeper.state = ProtoConfig.State.CHARGED
-		elif ratio >= ProtoConfig.REST_TO_ACTIVE:
-			keeper.state = ProtoConfig.State.ACTIVE
-		elif ratio > ProtoConfig.ACTIVE_TO_SPENT:
-			keeper.state = ProtoConfig.State.REST
-		else:
-			keeper.state = ProtoConfig.State.SPENT
-		keeper.state_timer = 0.0
-		keeper.fusion_cooldown = ProtoConfig.FUSION_COOLDOWN
-		keeper.division_cooldown = _division_cooldown_for(keeper)
-		_unit_parts_ready(keeper)
-		_unit_parts_ready(b)
-		var merged_gut := PackedFloat32Array()
-		merged_gut.resize(ProtoConfig.MOLECULE_COUNT)
-		var gut_sum := 0.0
-		for k in ProtoConfig.MOLECULE_COUNT:
-			merged_gut[k] = maxf(0.0, keeper.gut[k]) + maxf(0.0, b.gut[k])
-			gut_sum += merged_gut[k]
-		var gut_cap := gut_capacity_of(keeper)
-		if gut_sum > gut_cap and gut_sum > 0.0:
-			var overflow := gut_sum - gut_cap
-			_add_complex_from_parts(cell_index_at(keeper.pos), merged_gut, overflow)
-			var scale_gut := gut_cap / gut_sum
-			for k in ProtoConfig.MOLECULE_COUNT:
-				merged_gut[k] *= scale_gut
-		keeper.gut = merged_gut
-		for k in ProtoConfig.MOLECULE_COUNT:
-			keeper.waste[k] = maxf(0.0, keeper.waste[k]) + maxf(0.0, b.waste[k])
-		dead[victim_idx] = true
-		fused[keeper_idx] = true
-		fusions += 1
+			var pick_a: float = genes_a[g] if rng.randf() < 0.5 else genes_b[g]
+			var pick_b: float = genes_a[g] if rng.randf() < 0.5 else genes_b[g]
+			next_a[g] = _mutate_gene(pick_a)
+			next_b[g] = _mutate_gene(pick_b)
+		a.genes = next_a
+		b.genes = next_b
+		a.conjugation_cooldown = ProtoConfig.CONJUGATION_COOLDOWN
+		b.conjugation_cooldown = ProtoConfig.CONJUGATION_COOLDOWN
+		conjugated[i] = true
+		conjugated[j] = true
+		conjugations += 1
 
 
-func _apply_divisions(fused_flags: Array) -> void:
+func _apply_divisions() -> void:
 	var count := units.size()
 	for i in count:
-		if fused_flags[i]:
-			continue
 		var unit: Unit = units[i]
 		if unit.state != ProtoConfig.State.CHARGED:
 			continue
@@ -2255,7 +2216,7 @@ func _apply_divisions(fused_flags: Array) -> void:
 		child.lineage_id = unit.lineage_id
 		child.parent_id = unit.id
 		child.division_cooldown = _division_cooldown_for(child)
-		child.fusion_cooldown = 0.0
+		child.conjugation_cooldown = 0.0
 		_unit_parts_ready(unit)
 		# v0.9: gentle, momentum-conserving separation instead of spawning
 		# inside the repulsive LJ core and being flung apart at high speed.
@@ -2398,14 +2359,14 @@ func snapshot() -> Array:
 			unit.heading, unit.state_timer,
 			unit.genes[0], unit.genes[1], unit.genes[2], unit.genes[3],
 			unit.age, unit.generation, unit.lineage_id, unit.parent_id,
-			unit.division_cooldown, unit.fusion_cooldown,
+			unit.division_cooldown, unit.conjugation_cooldown,
 			Array(unit.gut), Array(unit.waste), unit.aggregate_size, unit.ang_vel,
 		])
 	# Final entry: environment, evolution stats, medium state and goal state.
 	out.append([
 		goal_mode, quadrant_active.duplicate(),
 		nutrient.duplicate(), nutrient_regrow_rate, nutrient_use_scale,
-		births, deaths, fusions, max_generation, living_lineages, evolved_count,
+		births, deaths, conjugations, max_generation, living_lineages, evolved_count,
 		medium_mass.duplicate(), Array(medium_velocity), medium_drag, medium_stiffness, nutrient_diffusion,
 		complex_nutrient.duplicate(), free_parts.duplicate(), complex_parts.duplicate(),
 		uptake_total, digest_total, excrete_total, aggregate_count, aggregated_units,
