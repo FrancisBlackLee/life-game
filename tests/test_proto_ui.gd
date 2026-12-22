@@ -111,12 +111,10 @@ func _test_initial_state(main) -> void:
 	_check(main._brush_kind == ProtoConfig.Kind.MOTE, "default brush is mote")
 	_check(main._view.brush_kind == ProtoConfig.Kind.MOTE, "view brush is mote")
 	_check(main._tool == ProtoConfig.Tool.SEED and main._view.tool == ProtoConfig.Tool.SEED, "default tool is SEED")
-	_check(main._tool_buttons.size() == 5, "five tool buttons")
-	_check(main._tool_buttons[0].button_pressed and not main._tool_buttons[1].button_pressed and not main._tool_buttons[2].button_pressed and not main._tool_buttons[3].button_pressed and not main._tool_buttons[4].button_pressed, "seed tool button is selected")
+	_check(main._tool_buttons.size() == 4, "four tool buttons")
+	_check(main._tool_buttons[0].button_pressed and not main._tool_buttons[1].button_pressed and not main._tool_buttons[2].button_pressed and not main._tool_buttons[3].button_pressed, "seed tool button is selected")
 	_check(main._tool_buttons[3].text == "投喂", "fourth tool button is FEED")
 	_check(main._tool_buttons[3].tooltip_text.contains("复杂分子"), "feed tool tooltip explains complex molecules")
-	_check(main._tool_buttons[4].text == "划膜", "fifth tool button is MEMBRANE")
-	_check(main._tool_buttons[4].tooltip_text == ProtoConfig.MEMBRANE_TOOL_TIP and main._tool_buttons[4].tooltip_text.contains("细胞膜"), "membrane tool tooltip explains closed compartments")
 	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane stat label starts empty")
 	_check(_near(main._membrane_permeability_slider.value, 0.25) and main._membrane_permeability_value.text == "0.25", "membrane permeability slider default")
 	_check(_near(main._world.membrane_permeability, ProtoConfig.MEMBRANE_PERMEABILITY_DEFAULT), "world membrane permeability default")
@@ -1248,56 +1246,24 @@ func _test_v07_membranes_ui(main) -> void:
 	main._clear()
 	_quiet_eco(main)
 	main._select_kind(ProtoConfig.Kind.MOTE)
+	main._select_tool(ProtoConfig.Tool.SEED)
 
-	# Keyboard shortcut and tool button select MEMBRANE.
+	# Manual membrane painting is gone: there are only four tools and M does
+	# nothing. Vesicle membranes are assembled from lipid units instead.
+	_check(ProtoConfig.TOOL_NAMES.size() == 4 and not ProtoConfig.TOOL_NAMES.has("划膜"), "membrane painting is not a toolbar tool")
+	_check(main._tool_buttons.size() == 4, "toolbar exposes four tools after removing membrane painting")
 	main._unhandled_key_input(_key(KEY_M))
-	_check(main._tool == ProtoConfig.Tool.MEMBRANE and view.tool == ProtoConfig.Tool.MEMBRANE, "M selects the MEMBRANE tool")
-	_check(main._tool_buttons[4].button_pressed and not main._tool_buttons[0].button_pressed, "membrane tool button is selected exclusively")
-	main._tool_buttons[0].pressed.emit()
-	_check(main._tool == ProtoConfig.Tool.SEED, "switching back to SEED works")
-	main._tool_buttons[4].pressed.emit()
-	_check(main._tool == ProtoConfig.Tool.MEMBRANE and view.tool == ProtoConfig.Tool.MEMBRANE, "membrane tool button selects MEMBRANE")
-
-	# Left click paints membrane cells and updates stats.
-	_click_cell(main, 5, 5)
-	_check(world.inside_membrane_at(_cell_world(5, 5)), "membrane click paints the target cell")
-	_check(world.membrane_cell_count > 0 and world.compartment_count >= 1, "membrane click creates compartment statistics")
-	_check(world.unit_count() == 0, "membrane click plants no units")
-	main._refresh_view()
-	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 膜囊 %d" % [world.compartment_count, world.enclosed_units, world.vesicle_count], "membrane stat label reflects world compartments")
-
-	# Left drag paints along the path, throttled to the paint spacing.
-	var before_drag: int = world.membrane_cell_count
-	var start_local: Vector2 = view.world_to_screen(_cell_world(8, 8))
-	view._gui_input(_button(start_local, MOUSE_BUTTON_LEFT, true))
-	view._gui_input(_motion(start_local + Vector2(60.0, 0.0), MOUSE_BUTTON_MASK_LEFT))
-	view._gui_input(_button(start_local + Vector2(60.0, 0.0), MOUSE_BUTTON_LEFT, false))
-	_check(world.membrane_cell_count > before_drag, "membrane drag paints more cells")
-	_check(world.inside_membrane_at(_cell_world(9, 8)), "membrane drag covers cells along the path")
-	_check(view._painting_left == false, "membrane drag release stops painting")
-
-	# A unit spawned inside the mask is counted as enclosed.
+	_check(main._tool == ProtoConfig.Tool.SEED and view.tool == ProtoConfig.Tool.SEED, "M no longer selects a manual membrane tool")
+	main._unhandled_key_input(_key(KEY_F))
+	main._unhandled_key_input(_key(KEY_M))
+	_check(main._tool == ProtoConfig.Tool.FEED, "M leaves the current tool unchanged")
 	main._select_tool(ProtoConfig.Tool.SEED)
 	_click_cell(main, 5, 5)
-	_check(world.unit_count() == 1 and world.enclosed_units == 1, "a unit seeded inside the membrane is enclosed")
-	main._refresh_view()
-	_check(main._membrane_label.text == "区室  %d · 膜内 1 · 膜囊 0" % world.compartment_count, "membrane label counts enclosed units")
-
-	# Right click with a non-membrane tool still erases units and leaves the membrane intact.
-	var cells_before: int = world.membrane_cell_count
+	_check(world.unit_count() == 1 and world.membrane_cell_count == 0, "seed click plants a unit without painting a membrane")
 	_click_cell(main, 5, 5, MOUSE_BUTTON_RIGHT)
-	_check(world.unit_count() == 0, "right click with a non-membrane tool still erases units")
-	_check(world.membrane_cell_count == cells_before, "right click with a non-membrane tool leaves membranes alone")
+	_check(world.unit_count() == 0 and world.membrane_cell_count == 0, "right click erases units and never paints or erases membrane cells")
 
-	# Right click with MEMBRANE erases membrane cells instead of units.
-	main._select_tool(ProtoConfig.Tool.MEMBRANE)
-	_click_cell(main, 5, 5, MOUSE_BUTTON_RIGHT)
-	_check(not world.inside_membrane_at(_cell_world(5, 5)), "right click with MEMBRANE erases the target membrane cell")
-	_check(world.membrane_cell_count < cells_before, "membrane erase lowers the membrane cell count")
-	main._refresh_view()
-	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 膜囊 %d" % [world.compartment_count, world.enclosed_units, world.vesicle_count], "membrane label updates after erasing")
-
-	# Permeability slider writes through to the world and label.
+	# Permeability slider still writes through to the world and label.
 	_check(_near(main._membrane_permeability_slider.min_value, 0.0) and _near(main._membrane_permeability_slider.max_value, 1.0), "permeability slider range is 0..1")
 	_check(_near(main._membrane_permeability_slider.step, 0.01), "permeability slider step is 0.01")
 	main._membrane_permeability_slider.value = 0.0
@@ -1309,22 +1275,12 @@ func _test_v07_membranes_ui(main) -> void:
 	_check(main._membrane_permeability_slider.tooltip_text == ProtoConfig.MEMBRANE_PERMEABILITY_TOOL_TIP and main._membrane_permeability_slider.tooltip_text.contains("细胞膜"), "permeability slider tooltip explains the membrane")
 	main._membrane_permeability_slider.value = ProtoConfig.MEMBRANE_PERMEABILITY_DEFAULT
 
-	# Clear and random both reset the membrane and its statistics.
-	main._select_tool(ProtoConfig.Tool.MEMBRANE)
-	_click_cell(main, 6, 6)
-	_check(world.membrane_cell_count > 0, "precondition: membrane exists before clear")
-	main._clear()
-	_check(world.membrane_cell_count == 0 and world.compartment_count == 0 and world.enclosed_units == 0 and world.inside_membrane_at(_cell_world(6, 6)) == false, "clear removes membrane cells and stats")
+	# Clear and random both reset membrane statistics left by internal masks.
+	_check(world.membrane_cell_count == 0 and world.compartment_count == 0 and world.enclosed_units == 0, "clear removes membrane cells and stats")
 	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane label resets after clear")
-	_click_cell(main, 7, 7)
-	_check(world.membrane_cell_count > 0, "precondition: membrane exists before random")
-	_click_random(main)
-	_check(world.membrane_cell_count == 0 and world.compartment_count == 0 and world.enclosed_units == 0, "random seeding resets membrane cells and stats")
-	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane label resets after random")
-	_check(main._tool == ProtoConfig.Tool.MEMBRANE, "random keeps the membrane tool active")
-	main._select_tool(ProtoConfig.Tool.SEED)
-	main._select_kind(ProtoConfig.Kind.MOTE)
 	main._clear()
+	main._select_kind(ProtoConfig.Kind.MOTE)
+	main._select_tool(ProtoConfig.Tool.SEED)
 	await process_frame
 
 
@@ -1598,29 +1554,27 @@ func _test_v15_lipid_vesicles_ui(main) -> void:
 	main._clear()
 	world.reset_vesicles()
 	world.reset_membranes()
-	main._select_tool(ProtoConfig.Tool.MEMBRANE)
-	_click_cell(main, 5, 5)
-	var painted_count: int = world.membrane_cell_count
-	_check(painted_count > 0, "precondition: static membrane painted for lipid vesicle test")
 	world.vesicles_enabled = true
 	_spawn_ui_lipid_ring(world)
 	_run_ui_lipid_ring(world)
 	main._refresh_view()
 	_check(world.vesicles.size() == 1 and world.vesicle_count == 1, "a stable lipid ring closes through the world step used by the UI")
 	_check(world.membrane_links.is_empty(), "closed ring is no longer an open chain")
-	_check(world.membrane_cell_count > painted_count, "closed vesicle adds movable membrane cells above the static paint")
-	_check(world.painted_membrane_inside.has(1) and world.inside_membrane_at(_cell_world(5, 5)), "static painted membrane remains after vesicle closure")
+	_check(world.membrane_cell_count > 0, "closed vesicle adds movable membrane cells")
+	_check(world.painted_membrane_inside.find(1) == -1, "vesicle cells do not come from manual painting")
 	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 膜囊 1" % [world.compartment_count, world.enclosed_units], "membrane stat label reflects the lipid vesicle")
 	_check(world.vesicled_units == 6 and world.enclosed_units >= 6, "lipid shell units are tracked as enclosed and vesicled units")
 
-	# Erasing a vesicle with the membrane tool dissolves it but leaves distant paint.
-	main._select_tool(ProtoConfig.Tool.MEMBRANE)
-	_click_cell(main, 15, 9, MOUSE_BUTTON_RIGHT)
+	# Right click erases units; removing two shell lipids makes the vesicle
+	# invalid and the next world step releases its remaining cargo.
+	_click_cell(main, 16, 9, MOUSE_BUTTON_RIGHT)
+	_click_cell(main, 16, 10, MOUSE_BUTTON_RIGHT)
+	_check(world.unit_count() == 4, "right click erases shell lipid units")
+	world.step()
 	main._refresh_view()
-	_check(world.vesicles.is_empty() and world.vesicle_count == 0 and world.vesicled_units == 0, "membrane tool erase dissolves the lipid vesicle under the brush")
-	_check(world.inside_membrane_at(_cell_world(5, 5)), "membrane tool erase keeps distant static membrane")
+	_check(world.vesicles.is_empty() and world.vesicle_count == 0 and world.vesicled_units == 0, "a broken lipid ring dissolves on the next step")
 	for u in world.units:
-		_check(u.vesicle_id == 0, "erasing a vesicle releases its units in the UI flow")
+		_check(u.vesicle_id == 0, "dissolving a vesicle releases its units")
 	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 膜囊 0" % [world.compartment_count, world.enclosed_units], "vesicle count clears in the membrane stat label")
 
 	# Open chain appears in world state, reports no vesicle, and resets with clear/random.

@@ -194,9 +194,18 @@ var threads_enabled: bool = ProtoConfig.THREADING_ENABLED_DEFAULT
 var worker_count: int = ProtoConfig.THREADING_DEFAULT_WORKERS
 var _pair_well_flat: PackedFloat32Array = PackedFloat32Array()
 var _kind_radius_flat: PackedFloat32Array = PackedFloat32Array()
+## v0.16: optional C++ GDExtension acceleration. When the extension is present
+## and native_enabled is true, hot numeric kernels run natively; otherwise the
+## GDScript reference path runs unchanged. Both paths follow the same rules.
+var native_available: bool = false
+var native_enabled: bool = true
+var _native: RefCounted = null
 
 
 func _init(enabled_brownian: bool = true, enabled_signal: bool = true, enabled_complex_regrowth: bool = true, enabled_vesicles: bool = true) -> void:
+	native_available = ClassDB.class_exists("ProtoNative")
+	if native_available:
+		_native = ClassDB.instantiate("ProtoNative")
 	brownian_enabled = enabled_brownian
 	signal_enabled = enabled_signal
 	complex_regrowth_enabled = enabled_complex_regrowth
@@ -1592,6 +1601,9 @@ func reset_medium() -> void:
 ## Recomputes per-cell solid fraction, free volume, density, pressure and
 ## pressure gradient from the current units and medium mass.
 func _update_medium_fields() -> void:
+	if native_enabled and native_available and _native != null:
+		_update_medium_fields_native()
+		return
 	_compute_solid_fraction()
 	_solid_dirty = false
 	var total := ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS
@@ -1604,6 +1616,30 @@ func _update_medium_fields() -> void:
 		medium_density[i] = rho
 		medium_pressure[i] = medium_stiffness * (rho / rest - 1.0)
 	_compute_pressure_accel()
+
+
+## v0.16: C++ GDExtension medium-field kernel (solid fraction, free volume,
+## density, pressure and pressure gradient).
+func _update_medium_fields_native() -> void:
+	var n := units.size()
+	var pos := PackedVector2Array()
+	var radii := PackedFloat32Array()
+	pos.resize(n)
+	radii.resize(n)
+	for i in n:
+		var unit: Unit = units[i]
+		pos[i] = unit.pos
+		radii[i] = unit.radius
+	var result: Array = _native.call("compute_medium_fields", n, pos, radii, medium_mass,
+		membrane_inside, membrane_cell_count, ProtoConfig.ENV_COLS, ProtoConfig.ENV_ROWS,
+		width, height, wrap, medium_stiffness, ProtoConfig.MEDIUM_REST_DENSITY,
+		ProtoConfig.MEDIUM_MAX_SOLID_FRACTION)
+	solid_fraction = result[0]
+	free_volume = result[1]
+	medium_density = result[2]
+	medium_pressure = result[3]
+	_pressure_accel = result[4]
+	_solid_dirty = false
 
 
 func _compute_solid_fraction() -> void:
@@ -1871,6 +1907,14 @@ func _evolve_medium_parallel(dt: float, worker_total: int) -> void:
 func _evolve_medium(dt: float) -> void:
 	if medium_stiffness <= 0.0 and not _has_medium_flow():
 		return
+	if native_enabled and native_available and _native != null:
+		var result: Array = _native.call("evolve_medium", dt, medium_velocity, medium_mass,
+			_pressure_accel, membrane_inside, membrane_cell_count, ProtoConfig.ENV_COLS,
+			ProtoConfig.ENV_ROWS, width, height, wrap, ProtoConfig.MEDIUM_VISCOSITY,
+			ProtoConfig.MEDIUM_FLOW_DAMPING, ProtoConfig.MEDIUM_MAX_SPEED)
+		medium_velocity = result[0]
+		medium_mass = result[1]
+		return
 	var worker_total := effective_worker_count()
 	if worker_total > 1:
 		_evolve_medium_parallel(dt, worker_total)
@@ -1990,6 +2034,20 @@ func _evolve_medium(dt: float) -> void:
 func _evolve_nutrients(dt: float) -> void:
 	var has_flow := _has_medium_flow()
 	if nutrient_diffusion <= 0.0 and not has_flow:
+		return
+	if native_enabled and native_available and _native != null:
+		var has_complex := not complex_nutrient.is_empty() and total_complex_mass() > 0.0
+		var result: Array = _native.call("evolve_nutrients", dt, free_parts, complex_parts,
+			medium_velocity, membrane_inside, membrane_cell_count, has_flow, has_complex,
+			nutrient_diffusion, membrane_permeability, ProtoConfig.ENV_COLS, ProtoConfig.ENV_ROWS,
+			width, height, wrap, ProtoConfig.MOLECULE_COUNT, ProtoConfig.COMPLEX_NUTRIENT_MAX)
+		var out_free: PackedFloat32Array = result[0]
+		nutrient = _totals_from_parts(out_free, 1.0)
+		free_parts = out_free
+		if has_complex:
+			var out_complex: PackedFloat32Array = result[1]
+			complex_nutrient = _totals_from_parts(out_complex, ProtoConfig.COMPLEX_NUTRIENT_MAX)
+			complex_parts = out_complex
 		return
 	var worker_total := effective_worker_count()
 	if worker_total > 1:
@@ -2200,6 +2258,12 @@ func _evolve_signal(dt: float) -> void:
 	var total := cols * rows
 	if signal_field.size() != total:
 		reset_signal()
+	if native_enabled and native_available and _native != null:
+		signal_field = _native.call("evolve_signal", dt, signal_field, medium_velocity,
+			membrane_inside, membrane_cell_count, _has_medium_flow(), wrap,
+			ProtoConfig.ENV_COLS, ProtoConfig.ENV_ROWS, width, height, signal_diffusion,
+			signal_decay, membrane_permeability, ProtoConfig.SIGNAL_MAX)
+		return
 	var out := PackedFloat32Array()
 	out.resize(total)
 	var has_flow := _has_medium_flow()
@@ -2420,34 +2484,40 @@ func step() -> void:
 
 	# 2. Pairwise interactions: only the 3x3 neighbourhood of cells can be
 	#    within the effect range. Each pair (i < j) is handled once.
-	var parallel_pairs := effective_worker_count() > 1
-	if parallel_pairs:
-		var pair_list := _build_pair_list(n, cols, rows, buckets, range_sq)
-		var pair_total := pair_list.size() / 2
-		if pair_total >= 64:
-			_apply_pairs_parallel(n, pair_list, pair_total, accel, ignite, dt, conjugation_candidates, agg_parent)
-		else:
-			parallel_pairs = false
-	if not parallel_pairs:
-		for i in n:
-			var unit: Unit = units[i]
-			var cell := _cell_of(unit.pos, range_sq)
-			for oy in range(-1, 2):
-				for ox in range(-1, 2):
-					var cx := cell.x + ox
-					var cy := cell.y + oy
-					if wrap:
-						cx = posmod(cx, cols)
-						cy = posmod(cy, rows)
-					elif cx < 0 or cy < 0 or cx >= cols or cy >= rows:
-						continue
-					var key := cy * cols + cx
-					if not buckets.has(key):
-						continue
-					for j in buckets[key]:
-						if j <= i:
+	#    v0.16: the C++ GDExtension builds the spatial hash, pair list and LJ
+	#    force pass, then GDScript resolves the stateful contacts in the same
+	#    pair order; without the extension the original GDScript paths run.
+	if native_enabled and native_available and _native != null:
+		_apply_pairs_native(n, accel, ignite, dt, conjugation_candidates, agg_parent)
+	else:
+		var parallel_pairs := effective_worker_count() > 1
+		if parallel_pairs:
+			var pair_list := _build_pair_list(n, cols, rows, buckets, range_sq)
+			var pair_total := pair_list.size() / 2
+			if pair_total >= 64:
+				_apply_pairs_parallel(n, pair_list, pair_total, accel, ignite, dt, conjugation_candidates, agg_parent)
+			else:
+				parallel_pairs = false
+		if not parallel_pairs:
+			for i in n:
+				var unit: Unit = units[i]
+				var cell := _cell_of(unit.pos, range_sq)
+				for oy in range(-1, 2):
+					for ox in range(-1, 2):
+						var cx := cell.x + ox
+						var cy := cell.y + oy
+						if wrap:
+							cx = posmod(cx, cols)
+							cy = posmod(cy, rows)
+						elif cx < 0 or cy < 0 or cx >= cols or cy >= rows:
 							continue
-						_process_pair(i, j, accel, ignite, dt, conjugation_candidates, agg_parent)
+						var key := cy * cols + cx
+						if not buckets.has(key):
+							continue
+						for j in buckets[key]:
+							if j <= i:
+								continue
+							_process_pair(i, j, accel, ignite, dt, conjugation_candidates, agg_parent)
 
 	# Contact links define aggregate membership for this step; vesicle
 	# members stay one colony even when contacts separate.
@@ -2922,6 +2992,9 @@ func gut_capacity_of(unit: Unit) -> float:
 
 
 func _apply_complex_metabolism(dt: float) -> void:
+	if native_enabled and native_available and _native != null:
+		_apply_complex_metabolism_native(dt)
+		return
 	for unit in units:
 		_unit_parts_ready(unit)
 		var cell := cell_index_at(unit.pos)
@@ -2997,6 +3070,76 @@ func _apply_complex_metabolism(dt: float) -> void:
 				unit.gut[k] = kept
 
 
+## v0.16: C++ GDExtension complex-metabolism kernel. Packs the per-unit gut,
+## waste and energy buffers (5 floats each), runs uptake/excretion/digestion in
+## C++ with the same sequential per-unit, per-cell semantics, and writes back
+## the field arrays and cumulative totals.
+func _apply_complex_metabolism_native(dt: float) -> void:
+	var n := units.size()
+	if n <= 0:
+		return
+	var mc: int = ProtoConfig.MOLECULE_COUNT
+	var pos := PackedVector2Array()
+	var kinds := PackedInt32Array()
+	var masses := PackedFloat32Array()
+	var agg_sizes := PackedInt32Array()
+	var energies := PackedFloat64Array()
+	var capacities := PackedFloat32Array()
+	var gut := PackedFloat32Array()
+	var waste := PackedFloat32Array()
+	pos.resize(n)
+	kinds.resize(n)
+	masses.resize(n)
+	agg_sizes.resize(n)
+	energies.resize(n)
+	capacities.resize(n)
+	gut.resize(n * mc)
+	waste.resize(n * mc)
+	for i in n:
+		var unit: Unit = units[i]
+		_unit_parts_ready(unit)
+		pos[i] = unit.pos
+		kinds[i] = unit.kind
+		masses[i] = unit.mass
+		agg_sizes[i] = unit.aggregate_size
+		energies[i] = unit.energy
+		capacities[i] = unit.capacity
+		for k in mc:
+			gut[i * mc + k] = unit.gut[k]
+			waste[i * mc + k] = unit.waste[k]
+	var scales := PackedFloat32Array()
+	for k in ProtoConfig.KIND_COUNT:
+		scales.append(float(ProtoConfig.KIND_UPTAKE_SCALE[k]))
+	for k in ProtoConfig.KIND_COUNT:
+		scales.append(float(ProtoConfig.KIND_EXCRETE_SCALE[k]))
+	for k in ProtoConfig.KIND_COUNT:
+		scales.append(float(ProtoConfig.KIND_DIGEST_SCALE[k]))
+	var result: Array = _native.call("apply_complex_metabolism", n, pos, kinds, masses, agg_sizes,
+		energies, capacities, gut, waste, complex_parts, complex_nutrient, free_parts, nutrient,
+		solid_fraction, dt, mc, ProtoConfig.ENV_COLS, ProtoConfig.ENV_ROWS, width, height,
+		ProtoConfig.COMPLEX_NUTRIENT_MAX, ProtoConfig.GUT_CAPACITY_PER_MASS,
+		ProtoConfig.SOLITARY_ACTIVITY_FACTOR, ProtoConfig.AGGREGATE_MIN_SIZE,
+		ProtoConfig.AGGREGATE_UPTAKE_RATE, scales, ProtoConfig.AGGREGATE_EXCRETE_RATE,
+		ProtoConfig.AGGREGATE_DIGEST_RATE, ProtoConfig.NUTRIENT_ENERGY_PER_CELL,
+		ProtoConfig.DIGEST_ENERGY_YIELD)
+	complex_parts = result[0]
+	complex_nutrient = result[1]
+	free_parts = result[2]
+	nutrient = result[3]
+	var gut_out: PackedFloat32Array = result[4]
+	var waste_out: PackedFloat32Array = result[5]
+	var energies_out: PackedFloat64Array = result[6]
+	for i in n:
+		var unit: Unit = units[i]
+		unit.energy = energies_out[i]
+		for k in mc:
+			unit.gut[k] = gut_out[i * mc + k]
+			unit.waste[k] = waste_out[i * mc + k]
+	uptake_total += float(result[7])
+	excrete_total += float(result[8])
+	digest_total += float(result[9])
+
+
 func _process_pair(i: int, j: int, accel: Array, ignite: Array, dt: float, conjugation_candidates: Array, agg_parent: Array) -> void:
 	var a: Unit = units[i]
 	var b: Unit = units[j]
@@ -3067,6 +3210,44 @@ func _build_pair_list(n: int, cols: int, rows: int, buckets: Dictionary, range_s
 					pairs.append(i)
 					pairs.append(j)
 	return pairs
+
+
+## v0.16: C++ GDExtension pair kernel. Mirrors the GDScript spatial hash and
+## LJ force pass, returning the acceleration array and contact pairs in the
+## same order as the reference path. Stateful contacts still run in GDScript.
+func _apply_pairs_native(n: int, accel: Array, ignite: Array, dt: float, conjugation_candidates: Array, agg_parent: Array) -> void:
+	_warm_parallel_cache()
+	var pos := PackedVector2Array()
+	var radii := PackedFloat32Array()
+	var masses := PackedFloat32Array()
+	var kinds := PackedInt32Array()
+	var ids := PackedInt32Array()
+	pos.resize(n)
+	radii.resize(n)
+	masses.resize(n)
+	kinds.resize(n)
+	ids.resize(n)
+	for i in n:
+		var unit: Unit = units[i]
+		pos[i] = unit.pos
+		radii[i] = unit.radius
+		masses[i] = unit.mass
+		kinds[i] = unit.kind
+		ids[i] = unit.id
+	var range_sq := maxf(1.0, effect_range)
+	var native_cols := int(ceil(width / range_sq))
+	var native_rows := int(ceil(height / range_sq))
+	var result: Array = _native.call("compute_pair_forces", n, pos, radii, masses, kinds, ids,
+		range_sq, native_cols, native_rows, width, height, wrap, force_strength, effect_range,
+		ProtoConfig.LJ_SOFTENING, ProtoConfig.LJ_SWITCH_FRACTION, _pair_well_flat, _kind_radius_flat,
+		ProtoConfig.KIND_COUNT, ProtoConfig.AGGREGATE_LINK_FACTOR)
+	var native_accel: PackedVector2Array = result[0]
+	for i in n:
+		accel[i] = native_accel[i]
+	var contacts: PackedInt32Array = result[1]
+	var contact_count := contacts.size() / 2
+	for c in contact_count:
+		_process_pair_contact(contacts[c * 2], contacts[c * 2 + 1], ignite, dt, conjugation_candidates, agg_parent)
 
 
 ## Parallel LJ force pass (v0.12). Workers only write their own accumulator and

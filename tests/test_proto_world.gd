@@ -94,6 +94,7 @@ func _run() -> void:
 	_test_v010_signal_steering_and_quorum()
 	_test_v012_threading()
 	_test_v015_lipid_membranes()
+	_test_v016_native_parity()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -2636,11 +2637,11 @@ func _test_v07_membrane_mask_and_compartments() -> void:
 	_check(w.compartment_count == 0 and w.enclosed_units == 0, "v0.7 starts with no compartments or enclosed units")
 
 	var center := Vector2(200.0, 200.0)
-	var changed: int = w.paint_membrane(center, ProtoConfig.MEMBRANE_BRUSH_RADIUS, true)
+	var changed: int = w.paint_membrane(center, 100.0, true)
 	_check(changed > 0 and w.membrane_cell_count == changed, "painting a membrane brush marks cells and updates the count")
 	_check(w.inside_membrane_at(center) and w.membrane_at(center), "a painted brush centre is inside the membrane")
 	_check(w.compartment_count == 1, "one painted membrane blob is one compartment")
-	var erased: int = w.paint_membrane(center, ProtoConfig.MEMBRANE_BRUSH_RADIUS, false)
+	var erased: int = w.paint_membrane(center, 100.0, false)
 	_check(erased == changed and w.membrane_cell_count == 0 and w.compartment_count == 0, "erasing the same brush removes every membrane cell")
 	_check(not w.inside_membrane_at(center), "an erased brush centre is outside the membrane")
 
@@ -2670,7 +2671,7 @@ func _test_v07_membrane_mask_and_compartments() -> void:
 	# Paint respects wrap distance near the seam.
 	w.set_wrap(true)
 	w.reset_membranes()
-	w.paint_membrane(Vector2(2.0, 100.0), ProtoConfig.MEMBRANE_BRUSH_RADIUS, true)
+	w.paint_membrane(Vector2(2.0, 100.0), 100.0, true)
 	_check(w.inside_membrane_at(Vector2(1278.0, 100.0)), "wrap-aware membrane painting reaches across the seam")
 	w.set_wrap(false)
 	w.reset_membranes()
@@ -2847,8 +2848,8 @@ func _test_v07_membrane_stats_and_snapshot() -> void:
 	var d2: ProtoWorld = ProtoWorld.new(false, false, false, false)
 	d1.seed_random(777, 8)
 	d2.seed_random(777, 8)
-	d1.paint_membrane(Vector2(600.0, 400.0), ProtoConfig.MEMBRANE_BRUSH_RADIUS, true)
-	d2.paint_membrane(Vector2(600.0, 400.0), ProtoConfig.MEMBRANE_BRUSH_RADIUS, true)
+	d1.paint_membrane(Vector2(600.0, 400.0), 100.0, true)
+	d2.paint_membrane(Vector2(600.0, 400.0), 100.0, true)
 	for i in 3:
 		d1.step()
 		d2.step()
@@ -4261,3 +4262,78 @@ func _test_v015_lipid_membranes() -> void:
 		d2.step()
 	_check(d1.snapshot() == d2.snapshot(), "lipid vesicle simulation is deterministic")
 	_check(d1.vesicles.size() == 1 and d1.vesicles[0].members.size() == 6, "deterministic worlds form matching vesicles")
+
+func _sum_float_array(values: PackedFloat32Array) -> float:
+	var total := 0.0
+	for value in values:
+		total += float(value)
+	return total
+
+
+func _max_abs_diff(a, b) -> float:
+	var worst := 0.0
+	var count := mini(a.size(), b.size())
+	for i in count:
+		worst = maxf(worst, absf(float(a[i]) - float(b[i])))
+	if a.size() != b.size():
+		return INF
+	return worst
+
+
+## v0.16: native GDExtension hot kernels must agree with the GDScript
+## reference fallback over a mixed scenario (wrap + painted membranes +
+## pair forces + metabolism + medium/nutrient/signal transport).
+func _test_v016_native_parity() -> void:
+	var native_world: ProtoWorld = ProtoWorld.new()
+	var fallback_world: ProtoWorld = ProtoWorld.new()
+	_check(native_world.native_available == ClassDB.class_exists("ProtoNative"), "native_available reflects the extension class presence")
+	_check(native_world.native_enabled, "native acceleration is enabled by default")
+	if not native_world.native_available:
+		_check(not native_world._native, "missing extension leaves the native handle empty")
+		fallback_world.native_enabled = false
+		fallback_world.seed_random(777, 60)
+		for i in 5:
+			fallback_world.step()
+		_check(fallback_world.unit_count() == 60, "fallback path keeps simulating without the extension")
+		return
+	fallback_world.native_enabled = false
+	for w in [native_world, fallback_world]:
+		w.seed_random(777, 120)
+		w.set_wrap(true)
+		w.paint_membrane(Vector2(400, 350), 120.0, true)
+		w.paint_membrane(Vector2(900, 500), 90.0, true)
+	for i in 60:
+		native_world.step()
+		fallback_world.step()
+	var snap_a: Array = native_world.snapshot()
+	var snap_b: Array = fallback_world.snapshot()
+	var meta_a: Array = snap_a[snap_a.size() - 1]
+	var meta_b: Array = snap_b[snap_b.size() - 1]
+	_check(snap_a.size() == snap_b.size(), "native and fallback keep the same unit count over sixty steps")
+	_check(native_world.active_count == fallback_world.active_count, "native and fallback agree on active count")
+	_check(_near(_sum_float_array(native_world.nutrient), _sum_float_array(fallback_world.nutrient), 0.01), "native and fallback nutrient totals agree")
+	_check(_near(_sum_float_array(native_world.complex_nutrient), _sum_float_array(fallback_world.complex_nutrient), 0.01), "native and fallback complex nutrient totals agree")
+	_check(_near(_sum_float_array(native_world.medium_mass), _sum_float_array(fallback_world.medium_mass), 0.01), "native and fallback medium mass agree")
+	_check(_near(_sum_float_array(native_world.signal_field), _sum_float_array(fallback_world.signal_field), 0.01), "native and fallback signal totals agree")
+	_check(meta_a[24] == meta_b[24], "native and fallback agree on the membrane mask")
+	_check(_max_abs_diff(meta_a[17], meta_b[17]) < 0.001, "native and fallback free nutrient parts agree")
+	_check(_max_abs_diff(meta_a[18], meta_b[18]) < 0.001, "native and fallback complex nutrient parts agree")
+	_check(meta_a[41] == meta_b[41] and meta_a[44] == meta_b[44], "native and fallback agree on vesicles and open chains")
+	var by_id := {}
+	for entry in snap_b.slice(0, snap_b.size() - 1):
+		by_id[entry[0]] = entry
+	var worst_pos := 0.0
+	var worst_energy := 0.0
+	var worst_state := 0.0
+	for entry in snap_a.slice(0, snap_a.size() - 1):
+		if not by_id.has(entry[0]):
+			worst_pos = INF
+			break
+		var other: Array = by_id[entry[0]]
+		worst_pos = maxf(worst_pos, absf(float(entry[4]) - float(other[4])) + absf(float(entry[5]) - float(other[5])))
+		worst_energy = maxf(worst_energy, absf(float(entry[3]) - float(other[3])))
+		if entry[1] != other[1] or entry[2] != other[2]:
+			worst_state = INF
+	_check(worst_pos < 0.05, "native and fallback unit positions stay within 0.05 px over sixty steps")
+	_check(worst_energy < 0.001, "native and fallback unit energies stay within 0.001")
+	_check(worst_state == 0.0, "native and fallback agree on unit ids, kinds and states")

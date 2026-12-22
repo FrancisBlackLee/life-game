@@ -157,7 +157,7 @@ func _build_ui() -> void:
 	column.add_child(_build_legend_row())
 
 	var hint := Label.new()
-	hint.text = "左键 播种/施肥/除养/投喂/划膜 · 右键 擦除 · 空格 播放/暂停 · N 单步 · R 随机 · C 清空 · 1/2/3/4/5/6 选形态 · Q 施肥 · E 除养 · F 投喂 · M 划膜"
+	hint.text = "左键 播种/施肥/除养/投喂 · 右键 擦除 · 空格 播放/暂停 · N 单步 · R 随机 · C 清空 · 1/2/3/4/5/6 选形态 · Q 施肥 · E 除养 · F 投喂"
 	hint.add_theme_color_override("font_color", ProtoConfig.COLOR_DIM)
 	hint.add_theme_font_size_override("font_size", 13)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -277,7 +277,6 @@ func _build_toolbar() -> PanelContainer:
 		"左键拖动增加养分：半径 %.0f px 内每格 +%.2f" % [ProtoConfig.NUTRIENT_BRUSH_RADIUS, ProtoConfig.NUTRIENT_BRUSH_AMOUNT],
 		"左键拖动消耗养分：半径 %.0f px 内每格 -%.2f" % [ProtoConfig.NUTRIENT_BRUSH_RADIUS, ProtoConfig.NUTRIENT_BRUSH_AMOUNT],
 		"左键拖动投放复杂分子：半径 %.0f px 内每格 +%.2f，组成跟随当前形态" % [ProtoConfig.COMPLEX_BRUSH_RADIUS, ProtoConfig.COMPLEX_BRUSH_AMOUNT],
-		ProtoConfig.MEMBRANE_TOOL_TIP,
 	]
 	for i in ProtoConfig.TOOL_NAMES.size():
 		var tool_button := _make_button(ProtoConfig.TOOL_NAMES[i])
@@ -749,7 +748,7 @@ func _select_kind(kind: int) -> void:
 
 
 func _select_tool(tool: int) -> void:
-	_tool = clampi(tool, ProtoConfig.Tool.SEED, ProtoConfig.Tool.MEMBRANE)
+	_tool = clampi(tool, ProtoConfig.Tool.SEED, ProtoConfig.Tool.FEED)
 	_view.set_tool(_tool)
 	for i in _tool_buttons.size():
 		var button: Button = _tool_buttons[i]
@@ -1057,8 +1056,6 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_select_tool(ProtoConfig.Tool.DEPLETE)
 		KEY_F:
 			_select_tool(ProtoConfig.Tool.FEED)
-		KEY_M:
-			_select_tool(ProtoConfig.Tool.MEMBRANE)
 		_:
 			return
 	get_viewport().set_input_as_handled()

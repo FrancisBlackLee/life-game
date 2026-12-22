@@ -1,0 +1,10 @@
+[configuration]
+
+entry_symbol = "proto_native_library_init"
+compatibility_minimum = "4.7"
+reloadable = true
+
+[libraries]
+
+windows.debug.x86_64 = "res://native/bin/proto_native.windows.release.x86_64.dll"
+windows.release.x86_64 = "res://native/bin/proto_native.windows.release.x86_64.dll"

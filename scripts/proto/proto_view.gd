@@ -5,10 +5,8 @@ extends Control
 ## The logical world is 1280x800 and is scaled uniformly to fit this control,
 ## centred with letterboxing. Left click / drag depends on the selected tool:
 ## SEED plants units of the selected kind, FERTILIZE / DEPLETE add / remove
-## nutrient, FEED adds complex molecules, MEMBRANE paints or erases the
-## membrane mask (all throttled to a minimum spacing). Right click / drag
-## erases units, or membrane cells when the membrane tool is active. A brush
-## preview follows the pointer.
+## nutrient, FEED adds complex molecules (all throttled to a minimum spacing).
+## Right click / drag erases units. A brush preview follows the pointer.
 
 const ProtoConfig := preload("res://scripts/proto/proto_config.gd")
 const ProtoWorld := preload("res://scripts/proto/proto_world.gd")
@@ -53,7 +51,7 @@ func set_brush_kind(kind: int) -> void:
 
 
 func set_tool(new_tool: int) -> void:
-	tool = clampi(new_tool, ProtoConfig.Tool.SEED, ProtoConfig.Tool.MEMBRANE)
+	tool = clampi(new_tool, ProtoConfig.Tool.SEED, ProtoConfig.Tool.FEED)
 	queue_redraw()
 
 
@@ -143,8 +141,7 @@ func _draw() -> void:
 	if show_signal:
 		_draw_signal_field(rect)
 
-	# Cell membrane overlay: static painted membranes, then mobile vesicles.
-	_draw_membranes(rect)
+	# Mobile membranes assembled by lipid chains and closed vesicles.
 	_draw_vesicles(rect)
 
 	# Faint reference grid every 160 logical pixels, so motion is readable.
@@ -289,49 +286,6 @@ func _draw_signal_field(rect: Rect2) -> void:
 				draw_circle(center, (0.8 + 1.6 * sqrt(ratio)) * _scale, Color(high.r, high.g, high.b, 0.25 + 0.4 * ratio))
 
 
-func _draw_membranes(rect: Rect2) -> void:
-	var painted: PackedByteArray = world.painted_membrane_inside
-	if painted.size() != ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS:
-		return
-	var col_w: float = world.width / float(ProtoConfig.ENV_COLS)
-	var row_h: float = world.height / float(ProtoConfig.ENV_ROWS)
-	var fill: Color = ProtoConfig.COLOR_MEMBRANE_FILL
-	var wall: Color = ProtoConfig.COLOR_MEMBRANE
-	var wrap: bool = world.wrap
-	for row in ProtoConfig.ENV_ROWS:
-		for col in ProtoConfig.ENV_COLS:
-			var idx := row * ProtoConfig.ENV_COLS + col
-			if painted[idx] == 0:
-				continue
-			var tl := rect.position + Vector2(col * col_w, row * row_h) * _scale
-			var size := Vector2(col_w, row_h) * _scale
-			draw_rect(Rect2(tl, size), fill)
-			# Top / bottom / left / right neighbours outside the mask become walls.
-			for dir in [Vector2i(0, -1), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(1, 0)]:
-				var nc: int = col + dir.x
-				var nr: int = row + dir.y
-				var outside := false
-				if wrap:
-					nc = (nc + ProtoConfig.ENV_COLS) % ProtoConfig.ENV_COLS
-					nr = (nr + ProtoConfig.ENV_ROWS) % ProtoConfig.ENV_ROWS
-				elif nc < 0 or nr < 0 or nc >= ProtoConfig.ENV_COLS or nr >= ProtoConfig.ENV_ROWS:
-					outside = true
-				if not outside:
-					outside = painted[nr * ProtoConfig.ENV_COLS + nc] == 0
-				if not outside:
-					continue
-				var a := tl
-				var b := tl + size
-				if dir == Vector2i(0, -1):
-					draw_line(a, Vector2(b.x, a.y), wall, 2.0, true)
-				elif dir == Vector2i(0, 1):
-					draw_line(Vector2(a.x, b.y), b, wall, 2.0, true)
-				elif dir == Vector2i(-1, 0):
-					draw_line(a, Vector2(a.x, b.y), wall, 2.0, true)
-				else:
-					draw_line(Vector2(b.x, a.y), b, wall, 2.0, true)
-
-
 func _draw_vesicles(rect: Rect2) -> void:
 	# Open lipid chains: draw membrane bonds between linked LIPID units.
 	if not world.membrane_links.is_empty():
@@ -380,11 +334,6 @@ func _draw_brush_preview(hp: Vector2) -> void:
 			draw_arc(hp, feed_ring, 0.0, TAU, 56, Color(cc.r, cc.g, cc.b, 0.9), 1.5, true)
 			var mc: Color = ProtoConfig.MONOMER_COLORS[mini(brush_kind, ProtoConfig.MOLECULE_COUNT - 1)]
 			_draw_shape(hp, brush_kind, 0.0, mc, 0.85)
-		ProtoConfig.Tool.MEMBRANE:
-			var mem_ring := ProtoConfig.MEMBRANE_BRUSH_RADIUS * _scale
-			var memc: Color = ProtoConfig.COLOR_MEMBRANE
-			draw_circle(hp, mem_ring, Color(memc.r, memc.g, memc.b, 0.07))
-			draw_arc(hp, mem_ring, 0.0, TAU, 56, Color(memc.r, memc.g, memc.b, 0.9), 1.5, true)
 
 
 func _draw_shape(center: Vector2, kind: int, heading: float, color: Color, alpha: float) -> void:
@@ -478,8 +427,6 @@ func _apply_left_at(point: Vector2, first: bool) -> void:
 			_paint_nutrient_at(point, -ProtoConfig.NUTRIENT_BRUSH_AMOUNT, first)
 		ProtoConfig.Tool.FEED:
 			_paint_complex_at(point, first)
-		ProtoConfig.Tool.MEMBRANE:
-			_paint_membrane_at(point, first, true)
 		_:
 			_plant_at(point, first)
 
@@ -527,23 +474,8 @@ func _paint_complex_at(point: Vector2, first: bool) -> void:
 		queue_redraw()
 
 
-func _paint_membrane_at(point: Vector2, first: bool, inside: bool) -> void:
-	if not world_rect().has_point(point):
-		return
-	var wp := screen_to_world(point)
-	if not first and wp.distance_to(_last_paint_pos) < ProtoConfig.MEMBRANE_PAINT_SPACING:
-		return
-	_last_paint_pos = wp
-	if world.paint_membrane(wp, ProtoConfig.MEMBRANE_BRUSH_RADIUS, inside) > 0:
-		edited.emit()
-		queue_redraw()
-
-
 func _erase_at(point: Vector2, first: bool = false) -> void:
 	if not world_rect().has_point(point):
-		return
-	if tool == ProtoConfig.Tool.MEMBRANE:
-		_paint_membrane_at(point, first, false)
 		return
 	var wp := screen_to_world(point)
 	if world.remove_units_within(wp, ProtoConfig.BRUSH_RADIUS) > 0:
