@@ -264,7 +264,7 @@ scenes/main.tscn           Classic Conway mode scene
 scripts/proto/proto_config.gd  Constants: six kinds, kind-trait multipliers, rotational degrees of freedom, taxis steering, pheromone signal, affinity/exchange matrices, LJ potential and softening/cutoff, states/thresholds/energy rates/palette/environment/tools/goal/genes/medium/nutrient molecules/aggregates and metabolism/cell membranes/Brownian kicks, division ejection, conjugation, multithreading, complex-molecule renewal, persistent multicellular groups, and lipid-assembled mobile vesicles
 scripts/proto/proto_world.gd   Proto-Life simulation core (no rendering dependency, runs headless; includes kind traits, angular velocity and orientation integration, local nutrient/pheromone-gradient sensing and taxis steering, pheromone field and quorum sensing, Brownian random walk, nutrient molecules and medium fields, cell membranes and transmembrane transport, LJ potential, gentle division ejection, non-lethal conjugation, aggregates and metabolism, complex-molecule renewal, persistent multicellular colony sharing and linked division, lipid open chains/rings and closed mobile vesicles, goal modes, genes, and evolution, plus C++ native kernel calls with GDScript fallback)
 native/src/proto_native.cpp  Native C++ GDExtension numeric kernels (LJ pair forces, complex metabolism, medium/nutrient/signal fields)
-native/build_windows.bat  Windows x64 build script (MSVC + godot-cpp 4.7)
+native/CMakeLists.txt  CMake build configuration for the C++ native extension (builds godot-cpp 4.7 automatically)
 native/bin/proto_native.windows.release.x86_64.dll  Prebuilt native extension (Windows x64)
 proto_native.gdextension  Godot native extension descriptor (ProtoNative)
 scripts/proto/proto_view.gd    Dish rendering (including kinds and highlights rotated with heading), nutrient molecule, medium, and pheromone overlays, membrane overlay and walls, lipid open-chain bonds and vesicle rings, aggregate outlines, tool brushes, canvas interaction
@@ -313,12 +313,12 @@ Benchmark results on the development machine (headless, C++ native extension ena
 
 | Case | Time/step | Speed | Relative to real time (60 steps/s) |
 | --- | --- | --- | --- |
-| 120 units × 600 steps (default params) | 3.377 ms | ~296.1 steps/s | 4.9× |
-| 300 units × 300 steps (default params) | 7.715 ms | ~129.6 steps/s | 2.2× |
-| 600 units × 120 steps (default params) | 15.956 ms | ~62.7 steps/s | 1.0× |
-| 600 units × 120 steps (all parameters extreme, including extreme medium params) | 16.728 ms | ~59.8 steps/s | 1.0× |
+| 120 units × 600 steps (default params) | 3.402 ms | ~293.9 steps/s | 4.9× |
+| 300 units × 300 steps (default params) | 7.738 ms | ~129.2 steps/s | 2.2× |
+| 600 units × 120 steps (default params) | 15.941 ms | ~62.7 steps/s | 1.0× |
+| 600 units × 120 steps (all parameters extreme, including extreme medium params) | 16.784 ms | ~59.6 steps/s | 1.0× |
 
-The benchmark was measured with the C++ native extension enabled; if the extension is not built or is deleted, the project automatically falls back to GDScript + `WorkerThreadPool` (see `docs/plans/v0.15-lipids.md` for the v0.15 baseline). Rebuilding the native extension requires MSVC and godot-cpp 4.7, then run `native\build_windows.bat [path-to-godot-cpp]`; only a prebuilt Windows x64 library is provided currently. See `docs/plans/v0.16-native.md` for why the project chose CPU C++ GDExtension over CUDA.
+The benchmark was measured with the C++ native extension enabled; if the extension is not built or is deleted, the project automatically falls back to GDScript + `WorkerThreadPool` (see `docs/plans/v0.15-lipids.md` for the v0.15 baseline). Rebuilding the native extension requires MSVC, CMake, and a godot-cpp 4.7 source checkout; run `cmake -S native -B native/build -A x64 -DGODOT_CPP_DIR=<path-to-godot-cpp>` from the project root, then `cmake --build native/build --config Release --parallel` (the path can also be set with the `GODOT_CPP_DIR` environment variable); only a prebuilt Windows x64 library is provided currently. See `docs/plans/v0.16-native.md` for why the project chose CPU C++ GDExtension over CUDA.
 
 The benchmark script exits non-zero if 300 units fail to reach 60 steps/s. If the `.godot` cache is missing on first run, execute `--import` once first.
 

@@ -264,7 +264,7 @@ scenes/main.tscn           经典康威模式场景
 scripts/proto/proto_config.gd  常量：六种形态、形态特性倍率、转动自由度、趋性转向、信息素信号、亲和度/交换矩阵、LJ 势能与软化/截断、状态/阈值/能量速率/配色/环境/工具/目标/基因/介质/养分分子/集合体与代谢/细胞膜/布朗热扰动、分裂弹出、接合、多线程、复杂分子再生、持久多细胞群与膜粒自组装可移动膜囊
 scripts/proto/proto_world.gd   Proto-Life 模拟核心（无渲染依赖，可 headless 运行；含形态特性、角速度与朝向积分、局部养分/信息素梯度感知与趋性转向、信息素场与群体感应、布朗随机游走、养分分子与介质场、细胞膜与跨膜输运、LJ 势能、温和分裂弹出、非致死性接合、集合体与代谢、复杂分子再生、持久多细胞群共享与联动分裂、膜粒开链/成环与闭合膜囊、目标模式、基因与演化、C++ 原生内核调用与 GDScript 回退）
 native/src/proto_native.cpp  原生 C++ GDExtension 数值内核（LJ 配对力、复杂分子代谢、介质/养分/信息素场）
-native/build_windows.bat  Windows x64 构建脚本（MSVC + godot-cpp 4.7）
+native/CMakeLists.txt  C++ 原生扩展的 CMake 构建配置（自动构建 godot-cpp 4.7）
 native/bin/proto_native.windows.release.x86_64.dll  预编译原生扩展（Windows x64）
 proto_native.gdextension  Godot 原生扩展描述（ProtoNative）
 scripts/proto/proto_view.gd    培养皿绘制（含随朝向旋转的形态与高光）、养分分子、介质与信息素叠层、膜叠层与膜壁、膜粒开链连线与膜囊圆环、集合体轮廓、工具画笔、画布交互
@@ -313,12 +313,12 @@ Godot_v4.7.2-stable_win64_console.exe --headless --path . --script res://tests/b
 
 | 场景 | 耗时/步 | 速度 | 相对实时（60 步/秒） |
 | --- | --- | --- | --- |
-| 120 单元 × 600 步（默认参数） | 3.377 ms | ~296.1 步/秒 | 4.9× |
-| 300 单元 × 300 步（默认参数） | 7.715 ms | ~129.6 步/秒 | 2.2× |
-| 600 单元 × 120 步（默认参数） | 15.956 ms | ~62.7 步/秒 | 1.0× |
-| 600 单元 × 120 步（全部极端参数，含极端介质参数） | 16.728 ms | ~59.8 步/秒 | 1.0× |
+| 120 单元 × 600 步（默认参数） | 3.402 ms | ~293.9 步/秒 | 4.9× |
+| 300 单元 × 300 步（默认参数） | 7.738 ms | ~129.2 步/秒 | 2.2× |
+| 600 单元 × 120 步（默认参数） | 15.941 ms | ~62.7 步/秒 | 1.0× |
+| 600 单元 × 120 步（全部极端参数，含极端介质参数） | 16.784 ms | ~59.6 步/秒 | 1.0× |
 
-基准在启用 C++ 原生扩展时测得；未构建或删除原生扩展时会自动使用 GDScript + `WorkerThreadPool` 回退（v0.15 基线见 `docs/plans/v0.15-lipids.md`）。重新构建原生扩展需安装 MSVC 与 godot-cpp 4.7，再运行 `native\build_windows.bat [godot-cpp 路径]`；当前只提供 Windows x64 预编译库。项目选择 CPU C++ GDExtension 而非 CUDA 的原因见 `docs/plans/v0.16-native.md`。
+基准在启用 C++ 原生扩展时测得；未构建或删除原生扩展时会自动使用 GDScript + `WorkerThreadPool` 回退（v0.15 基线见 `docs/plans/v0.15-lipids.md`）。重新构建原生扩展需安装 MSVC、CMake 与 godot-cpp 4.7 源码，在项目根目录运行 `cmake -S native -B native/build -A x64 -DGODOT_CPP_DIR=<godot-cpp 源码目录>`，再运行 `cmake --build native/build --config Release --parallel`（也可用同名环境变量 `GODOT_CPP_DIR` 指定路径）；当前只提供 Windows x64 预编译库。项目选择 CPU C++ GDExtension 而非 CUDA 的原因见 `docs/plans/v0.16-native.md`。
 
 基准脚本会在 300 单元达不到 60 步/秒时以非零状态退出。首次运行前如缺少 `.godot` 缓存，可先执行一次 `--import`。
 
