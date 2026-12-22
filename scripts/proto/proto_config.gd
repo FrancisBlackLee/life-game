@@ -356,7 +356,16 @@ const TAXIS_STRENGTH_TOOL_TIP: String = "单元感知局部养分梯度并主动
 ## Fluctuation-dissipation relation: per-step velocity kick RMS is
 ## BROWNIAN_THERMAL_SPEED / sqrt(mass) * sqrt(2 * gamma * dt), where
 ## gamma = medium_drag * rho_ratio. Zero when medium_drag is 0.
-const BROWNIAN_THERMAL_SPEED := 12.0
+## v0.19 raises the baseline from 12 to 20 so random motion is clearly visible
+## in the default petri dish.
+const BROWNIAN_THERMAL_SPEED := 20.0
+## v0.19: an aggregate (two or more touching units) receives an additional
+## shared Brownian drift and tumbling kick, so clusters visibly wander and
+## rotate in the medium instead of only jiggling internally. The drift is
+## scaled by 1/sqrt(size * mean mass); set world.brownian_collective_boost=0
+## to disable it (deterministic tests use this).
+const BROWNIAN_AGGREGATE_BOOST := 2.5
+const BROWNIAN_AGGREGATE_SPIN := 0.25
 const BROWNIAN_DEFAULT_SEED := 0x42524F57
 ## Division (v0.9): children spawn just beyond contact (2 * radius + gap) so
 ## they do not start deep inside the repulsive LJ core. The two bodies then
@@ -436,6 +445,14 @@ const COLOR_VESICLE_FILL := Color(0.35, 0.88, 1.0, 0.08)
 ## CLOSE_DELAY seconds and encloses enough area becomes a flexible cell.
 ## Cell membranes are polygons of linked lipid particles, not circles.
 const MEMBRANE_LINK_GAP := 12.0
+## v0.19: linked lipids keep a soft rest spacing (radii sum + this gap), so a
+## membrane cannot collapse into a tight clump; links may still stretch freely
+## up to MEMBRANE_LINK_GAP.
+const MEMBRANE_LINK_REST_GAP := 4.0
+## A closed flexible ring keeps at least this fraction of the area of a regular
+## polygon with the same perimeter (a soft lumen/turgor constraint). The shape
+## itself stays an arbitrary flexible polygon.
+const MEMBRANE_LUMEN_TARGET_RATIO := 0.55
 ## Open chains of at least MEMBRANE_RING_MIN_NODES gently bend toward a
 ## closed ring at this fractional rate per second, so closure emerges gradually.
 const MEMBRANE_CLOSING_RATE := 4.0
@@ -462,5 +479,13 @@ const MEMBRANE_COHESION_ENDPOINT_FACTOR := 2.0
 const MEMBRANE_CHAIN_CLOSE_RANGE := 120.0
 ## Distance from a non-lipid unit's centre to a cell membrane edge at which
 ## it may pass through the membrane (the membrane is permeable to other kinds).
-const MEMBRANE_PERMEATION_MARGIN := 18.0
+## v0.19: lipid <-> non-lipid pairs interact weakly so motes and other
+## particles can slip through lipid clusters and cell membranes instead of
+## being repelled away by a wall of lipid shells.
+const LIPID_NONLIPID_FORCE_SCALE := 0.0
+const MEMBRANE_PERMEATION_MARGIN := 28.0
+## A unit already inside a cell needs at least this speed toward the edge to
+## be pushed out through the membrane, so gentle Brownian motion does not eject
+## newly entered units on the next step.
+const MEMBRANE_EXIT_SPEED := 60.0
 const COLOR_MEMBRANE_CHAIN := Color("b8f4ff")

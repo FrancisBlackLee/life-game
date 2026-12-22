@@ -87,6 +87,10 @@ var rng := RandomNumberGenerator.new()
 var brownian_rng := RandomNumberGenerator.new()
 ## False disables thermal velocity noise (deterministic physics tests).
 var brownian_enabled: bool = true
+## v0.19: multiplier for the extra shared Brownian drift/tumbling kick given to
+## aggregates of two or more touching units. Set to 0 to disable while keeping
+## the same RNG stream (used by deterministic comparisons).
+var brownian_collective_boost: float = ProtoConfig.BROWNIAN_AGGREGATE_BOOST
 ## v0.10: chemical signal field. False disables emission, transport and all
 ## signal steering/quorum responses (deterministic legacy tests).
 var signal_enabled: bool = true
@@ -1372,6 +1376,8 @@ func _apply_membrane_chain_bonds() -> void:
 		return
 	var by_id := _unit_map()
 	_enforce_membrane_links(by_id)
+	_enforce_membrane_lumen(by_id)
+	_enforce_membrane_links(by_id)
 
 
 func _enforce_membrane_links(by_id: Dictionary) -> void:
@@ -1384,10 +1390,24 @@ func _enforce_membrane_links(by_id: Dictionary) -> void:
 		var dist := delta.length()
 		if dist < 0.0001:
 			continue
+		var dir := delta / dist
+		var min_d: float = a.radius + b.radius + ProtoConfig.MEMBRANE_LINK_REST_GAP
+		if dist < min_d:
+			# v0.19: keep adjacent membrane lipids from collapsing together.
+			var push_in := (min_d - dist) * 0.5
+			a.pos -= dir * push_in
+			b.pos += dir * push_in
+			_place_unit_in_bounds(a, -dir * push_in)
+			_place_unit_in_bounds(b, dir * push_in)
+			var rel_in: float = (b.vel - a.vel).dot(dir)
+			if rel_in < 0.0:
+				var corr_in := dir * rel_in * 0.25
+				a.vel += corr_in
+				b.vel -= corr_in
+			continue
 		var max_d: float = a.radius + b.radius + ProtoConfig.MEMBRANE_LINK_GAP
 		if dist <= max_d:
 			continue
-		var dir := delta / dist
 		var push := (dist - max_d) * 0.5
 		a.pos += dir * push
 		b.pos -= dir * push
@@ -1398,6 +1418,78 @@ func _enforce_membrane_links(by_id: Dictionary) -> void:
 			var corr := dir * rel * 0.5 * 0.5
 			a.vel += corr
 			b.vel -= corr
+
+
+## v0.19: a closed membrane ring cannot collapse into a clump. When its area
+## drops below a fraction of the regular-polygon area for its current
+## perimeter, scale it gently outward about its centroid. Shape stays a
+## flexible, non-regular polygon; this is a lumen / turgor constraint, not a
+## circular template or slot regularization.
+func _enforce_membrane_lumen(by_id: Dictionary) -> void:
+	if membrane_links.is_empty():
+		return
+	var adj: Dictionary = {}
+	var degree: Dictionary = {}
+	for link in membrane_links:
+		if not by_id.has(link.x) or not by_id.has(link.y):
+			continue
+		degree[link.x] = int(degree.get(link.x, 0)) + 1
+		degree[link.y] = int(degree.get(link.y, 0)) + 1
+		if not adj.has(link.x):
+			adj[link.x] = []
+		if not adj.has(link.y):
+			adj[link.y] = []
+		adj[link.x].append(link.y)
+		adj[link.y].append(link.x)
+	var seen := {}
+	for start in degree.keys():
+		if seen.has(start):
+			continue
+		var comp: Array = []
+		var stack: Array = [start]
+		var closed := true
+		while not stack.is_empty():
+			var cur: int = int(stack.pop_back())
+			if seen.has(cur):
+				continue
+			seen[cur] = true
+			comp.append(cur)
+			if int(degree[cur]) != 2:
+				closed = false
+			for nb in adj[cur]:
+				if not seen.has(nb):
+					stack.append(nb)
+		if not closed or comp.size() < ProtoConfig.MEMBRANE_RING_MIN_NODES:
+			continue
+		var order: Array = _membrane_order(comp, adj, degree)
+		if order.size() != comp.size():
+			continue
+		var first: Unit = by_id[order[0]]
+		var poly := PackedVector2Array()
+		for id in order:
+			poly.append(_delta(first.pos, by_id[id].pos))
+		var area := absf(_polygon_area(poly))
+		var perimeter := 0.0
+		var n := order.size()
+		for i in n:
+			var ua: Unit = by_id[order[i]]
+			var ub: Unit = by_id[order[(i + 1) % n]]
+			perimeter += _delta(ua.pos, ub.pos).length()
+		var max_area := perimeter * perimeter / (4.0 * float(n) * tan(PI / float(n)))
+		var target := max_area * ProtoConfig.MEMBRANE_LUMEN_TARGET_RATIO
+		if area <= 0.001 or area >= target * 0.98:
+			continue
+		var scale := minf(1.08, sqrt(target / area))
+		var centroid := Vector2.ZERO
+		for p in poly:
+			centroid += p
+		centroid /= float(n)
+		for id in order:
+			var u: Unit = by_id[id]
+			var local: Vector2 = _delta(first.pos, u.pos)
+			local = centroid + (local - centroid) * scale
+			u.pos = first.pos + local
+			_place_unit_in_bounds(u, Vector2.ZERO)
 
 
 func _place_unit_in_bounds(unit: Unit, correction: Vector2) -> void:
@@ -1487,8 +1579,8 @@ func _update_vesicles(dt: float) -> void:
 func _apply_membrane_permeability(unit: Unit) -> void:
 	if vesicles.is_empty() or unit.kind == ProtoConfig.Kind.LIPID:
 		return
-	if unit.vel.length_squared() < 0.25:
-		return
+	# v0.19: no minimum-speed gate — even a slow or Brownian-driven unit near
+	# the membrane edge slips across when its velocity points toward the edge.
 	var by_id := _unit_map()
 	for v in vesicles:
 		var poly := _cell_polygon_local(v, by_id)
@@ -1518,7 +1610,12 @@ func _apply_membrane_permeability(unit: Unit) -> void:
 				best_cp = cp
 		if best_d == INF:
 			continue
-		if best_d > unit.radius + ProtoConfig.MEMBRANE_PERMEATION_MARGIN:
+		var reach := unit.radius + ProtoConfig.MEMBRANE_PERMEATION_MARGIN
+		if inside:
+			reach = unit.radius + 8.0
+		if best_d > reach:
+			continue
+		if inside and unit.vel.length() < ProtoConfig.MEMBRANE_EXIT_SPEED:
 			continue
 		var centroid := Vector2.ZERO
 		for p in poly:
@@ -1528,11 +1625,15 @@ func _apply_membrane_permeability(unit: Unit) -> void:
 		if outward.length_squared() < 0.0001:
 			outward = Vector2.RIGHT
 		outward = outward.normalized()
-		var cross_dir := outward if inside else -outward
 		var to_edge := best_cp - p_local
 		if to_edge.length_squared() < 0.0001 or unit.vel.dot(to_edge) <= 0.0:
 			continue
-		var target_local := best_cp + cross_dir * (unit.radius + 6.0)
+		var target_local := best_cp + outward * (unit.radius + 6.0)
+		if not inside:
+			# v0.19: an entering unit is placed inside the lumen (at the cell
+			# centroid) rather than just beyond the edge, so it does not bounce
+			# straight back out on the next Brownian step.
+			target_local = centroid
 		unit.pos = origin + target_local
 		if wrap:
 			unit.pos.x = fposmod(unit.pos.x, width)
@@ -2866,6 +2967,10 @@ func step() -> void:
 	var brownian_scale: float = 0.0
 	if brownian_on:
 		brownian_scale = ProtoConfig.BROWNIAN_THERMAL_SPEED * sqrt(2.0 * medium_drag * dt)
+	# v0.19: aggregate-scale collective Brownian drift and tumbling.
+	var agg_brownian: Array = _compute_aggregate_brownian_kicks(agg_parent, brownian_on, brownian_scale)
+	var agg_roots: PackedInt32Array = agg_brownian[0]
+	var agg_kicks: Dictionary = agg_brownian[1]
 	for i in n:
 		var unit: Unit = units[i]
 		var a_vec: Vector2 = accel[i]
@@ -2887,6 +2992,14 @@ func step() -> void:
 			var kick_sigma: float = brownian_scale * unit.thermal_scale * sqrt(rho_ratio)
 			unit.vel.x += brownian_rng.randfn(0.0, kick_sigma)
 			unit.vel.y += brownian_rng.randfn(0.0, kick_sigma)
+			# v0.19: shared aggregate drift + tumbling gives a cluster a
+			# visible center-of-mass random walk and rotation.
+			var agg_root: int = agg_roots[i]
+			if agg_root >= 0:
+				var grant: Array = agg_kicks[agg_root]
+				var rel_center: Vector2 = _delta(grant[2], unit.pos)
+				var shared: Vector2 = grant[0] + Vector2(-rel_center.y, rel_center.x) * float(grant[1])
+				unit.vel += shared * sqrt(rho_ratio)
 		var speed := unit.vel.length()
 		var speed_limit := ProtoConfig.MAX_SPEED * clampf(unit.genes[ProtoConfig.Gene.MOTILITY], ProtoConfig.GENE_MIN, ProtoConfig.GENE_MAX) * unit.speed_scale
 		if speed > speed_limit:
@@ -3158,6 +3271,8 @@ func lj_force_scalar(kind_a: int, kind_b: int, dist: float) -> float:
 	if dist > r_switch:
 		var t := clampf((dist - r_switch) / maxf(0.0001, rc - r_switch), 0.0, 1.0)
 		force *= 1.0 - t * t * (3.0 - 2.0 * t)
+	if (kind_a == ProtoConfig.Kind.LIPID) != (kind_b == ProtoConfig.Kind.LIPID):
+		force *= ProtoConfig.LIPID_NONLIPID_FORCE_SCALE
 	return force
 
 
@@ -3170,6 +3285,12 @@ func _agg_find(parent: Array, x: int) -> int:
 		parent[x] = root
 		x = nxt
 	return root
+
+
+func _kinds_form_aggregate(kind_a: int, kind_b: int) -> bool:
+	# v0.19: lipids and non-lipids pass through each other instead of linking
+	# into a single aggregate, so particles can cross lipid clusters and cell walls.
+	return (kind_a == ProtoConfig.Kind.LIPID) == (kind_b == ProtoConfig.Kind.LIPID)
 
 
 func _agg_union(parent: Array, a: int, b: int) -> void:
@@ -3478,7 +3599,7 @@ func _process_pair(i: int, j: int, accel: Array, ignite: Array, dt: float, conju
 		dist = 0.0001
 	var dir := offset / dist
 	var reach := a.radius + b.radius
-	if dist <= reach * ProtoConfig.AGGREGATE_LINK_FACTOR:
+	if dist <= reach * ProtoConfig.AGGREGATE_LINK_FACTOR and _kinds_form_aggregate(a.kind, b.kind):
 		_agg_union(agg_parent, i, j)
 	if dist < reach:
 		_apply_contact_spin(a, b, dir)
@@ -3568,7 +3689,8 @@ func _apply_pairs_native(n: int, accel: Array, ignite: Array, dt: float, conjuga
 	var result: Array = _native.call("compute_pair_forces", n, pos, radii, masses, kinds, ids,
 		range_sq, native_cols, native_rows, width, height, wrap, force_strength, effect_range,
 		ProtoConfig.LJ_SOFTENING, ProtoConfig.LJ_SWITCH_FRACTION, _pair_well_flat, _kind_radius_flat,
-		ProtoConfig.KIND_COUNT, ProtoConfig.AGGREGATE_LINK_FACTOR)
+		ProtoConfig.KIND_COUNT, ProtoConfig.AGGREGATE_LINK_FACTOR, ProtoConfig.Kind.LIPID,
+		ProtoConfig.LIPID_NONLIPID_FORCE_SCALE)
 	var native_accel: PackedVector2Array = result[0]
 	for i in n:
 		accel[i] = native_accel[i]
@@ -3631,6 +3753,8 @@ func _apply_pairs_parallel(n: int, pairs: PackedInt32Array, pair_total: int, acc
 		worker.kind_radius = _kind_radius_flat
 		worker.kind_count = ProtoConfig.KIND_COUNT
 		worker.agg_link_factor = ProtoConfig.AGGREGATE_LINK_FACTOR
+		worker.lipid_kind = ProtoConfig.Kind.LIPID
+		worker.lipid_other_scale = ProtoConfig.LIPID_NONLIPID_FORCE_SCALE
 		worker.accel = PackedVector2Array()
 		worker.accel.resize(n)
 		worker.contacts = PackedInt32Array()
@@ -3663,7 +3787,7 @@ func _process_pair_contact(i: int, j: int, ignite: Array, dt: float, conjugation
 		dist = 0.0001
 	var dir := offset / dist
 	var reach := a.radius + b.radius
-	if dist <= reach * ProtoConfig.AGGREGATE_LINK_FACTOR:
+	if dist <= reach * ProtoConfig.AGGREGATE_LINK_FACTOR and _kinds_form_aggregate(a.kind, b.kind):
 		_agg_union(agg_parent, i, j)
 	if dist < reach:
 		_apply_contact_spin(a, b, dir)
@@ -3715,6 +3839,56 @@ func _apply_contact_spin(a: Unit, b: Unit, dir: Vector2) -> void:
 	a.ang_vel -= impulse * a.radius / ia
 	b.ang_vel -= impulse * b.radius / ib
 
+## v0.19: one shared Brownian kick per connected aggregate (size >= 2), drawn
+## deterministically from brownian_rng before the per-unit integration loop.
+## Returns [roots_by_unit, kicks_by_root]; each kick is
+## [linear_drift, angular_drift, center]. Setting brownian_collective_boost=0
+## still consumes the same RNG draws but adds no collective motion.
+func _compute_aggregate_brownian_kicks(agg_parent: Array, brownian_on: bool, brownian_scale: float) -> Array:
+	var roots := PackedInt32Array()
+	roots.resize(units.size())
+	roots.fill(-1)
+	var kicks := {}
+	if not brownian_on or brownian_scale <= 0.0 or units.is_empty():
+		return [roots, kicks]
+	var comps := {}
+	var root_order: Array = []
+	for i in units.size():
+		var root: int = _agg_find(agg_parent, i)
+		if not comps.has(root):
+			comps[root] = []
+			root_order.append(root)
+		comps[root].append(i)
+	root_order.sort()
+	var boost: float = maxf(0.0, brownian_collective_boost)
+	for root in root_order:
+		var members: Array = comps[root]
+		if members.size() < 2:
+			continue
+		var first_pos: Vector2 = units[members[0]].pos
+		var center_off := Vector2.ZERO
+		var total_mass := 0.0
+		for idx in members:
+			center_off += _delta(first_pos, units[idx].pos)
+			total_mass += units[idx].mass
+		center_off /= float(members.size())
+		var center: Vector2 = first_pos + center_off
+		if wrap:
+			center.x = fposmod(center.x, width)
+			center.y = fposmod(center.y, height)
+		var size_f := float(members.size())
+		var inv_mass_root: float = 1.0 / sqrt(maxf(0.001, total_mass / size_f))
+		var sigma_lin: float = brownian_scale * boost * inv_mass_root / sqrt(size_f)
+		var sigma_spin: float = brownian_scale * ProtoConfig.BROWNIAN_AGGREGATE_SPIN * boost / sqrt(size_f)
+		var gx: float = brownian_rng.randfn(0.0, 1.0)
+		var gy: float = brownian_rng.randfn(0.0, 1.0)
+		var gw: float = brownian_rng.randfn(0.0, 1.0)
+		kicks[root] = [Vector2(gx, gy) * sigma_lin, gw * sigma_spin, center]
+		for idx in members:
+			roots[idx] = root
+	return [roots, kicks]
+
+
 func _apply_boundary(unit: Unit) -> void:
 	if wrap:
 		unit.pos.x = fposmod(unit.pos.x, width)
@@ -3740,6 +3914,12 @@ func _apply_boundary(unit: Unit) -> void:
 
 
 func _apply_membrane_collision(unit: Unit, old_pos: Vector2, dt: float) -> void:
+	# v0.19: live cell membranes are permeable to non-lipid units. Once any
+	# lipid cell exists they pass through its polygon instead of bouncing off
+	# the rasterized mask (painted static membranes with no live cells keep
+	# their legacy bounce behaviour for deterministic membrane tests).
+	if unit.kind != ProtoConfig.Kind.LIPID and vesicles_enabled and not vesicles.is_empty():
+		return
 	var old_inside := membrane_inside[cell_index_at(old_pos)] != 0
 	if (membrane_inside[cell_index_at(unit.pos)] != 0) == old_inside:
 		return
@@ -4181,6 +4361,8 @@ class PairForceWorker extends RefCounted:
 	var kind_radius: PackedFloat32Array
 	var kind_count: int = 6
 	var agg_link_factor: float = 1.25
+	var lipid_kind: int = 5
+	var lipid_other_scale: float = 0.05
 	var accel: PackedVector2Array
 	var contacts: PackedInt32Array
 
@@ -4223,6 +4405,8 @@ class PairForceWorker extends RefCounted:
 			if dist > r_switch:
 				var t := clampf((dist - r_switch) / maxf(0.0001, effect_range - r_switch), 0.0, 1.0)
 				force *= 1.0 - t * t * (3.0 - 2.0 * t)
+			if (kinds[i] == lipid_kind) != (kinds[j] == lipid_kind):
+				force *= lipid_other_scale
 			if force != 0.0:
 				accel[i] -= dir * (force / masses[i])
 				accel[j] += dir * (force / masses[j])

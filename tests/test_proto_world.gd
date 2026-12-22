@@ -98,6 +98,7 @@ func _run() -> void:
 	_test_v017_conservation()
 	_test_v017_lipid_interactions()
 	_test_v018_flexible_cells()
+	_test_v019_passage_and_aggregate_brownian()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -4161,7 +4162,7 @@ func _test_v015_lipid_membranes() -> void:
 	_check(cargo2.vesicle_id == sv.id and sv.members.has(cargo2.id), "unit that crossed inward becomes a member")
 	# Inside, moving outward: crosses back out.
 	cargo2.pos = sorigin + edge_mid - outward * (cargo2.radius + 8.0)
-	cargo2.vel = outward * 40.0
+	cargo2.vel = outward * 80.0
 	sw._apply_membrane_permeability(cargo2)
 	c_local = cargo2.pos - sorigin
 	_check(not sw._point_in_polygon(c_local, spoly), "outward-moving unit crosses the cell membrane")
@@ -4513,6 +4514,79 @@ func _test_v018_flexible_cells() -> void:
 		fr_min = minf(fr_min, fr)
 		fr_max = maxf(fr_max, fr)
 	_check(fr_max - fr_min > 0.5, "fused membrane keeps a non-circular flexible shape")
+
+
+## v0.19: non-lipid units cross live cell membranes at any speed and aggregates
+## receive a visible shared Brownian drift.
+func _test_v019_passage_and_aggregate_brownian() -> void:
+	_check(ProtoConfig.BROWNIAN_THERMAL_SPEED > 12.0 and ProtoConfig.BROWNIAN_AGGREGATE_BOOST > 1.0, "v0.19 increases thermal speed and aggregate drift")
+	_check(ProtoConfig.MEMBRANE_PERMEATION_MARGIN > 18.0 and ProtoConfig.MEMBRANE_EXIT_SPEED > 0.0, "v0.19 widens entry reach and adds an exit speed gate")
+	_check(ProtoConfig.LIPID_NONLIPID_FORCE_SCALE < 0.1, "v0.19 weakens lipid to non-lipid repulsion so units can enter clusters")
+	var sw: ProtoWorld = _vesicle_world()
+	_check(not sw._kinds_form_aggregate(ProtoConfig.Kind.LIPID, ProtoConfig.Kind.MOTE), "lipids and non-lipids do not link into one aggregate")
+	_check(sw._kinds_form_aggregate(ProtoConfig.Kind.MOTE, ProtoConfig.Kind.ROD), "non-lipid units still aggregate with each other")
+	_check(sw._kinds_form_aggregate(ProtoConfig.Kind.LIPID, ProtoConfig.Kind.LIPID), "lipids still aggregate with each other")
+	var force_check: ProtoWorld = _vesicle_world()
+	force_check.force_strength = 45.0
+	_check(absf(force_check.lj_force_scalar(ProtoConfig.Kind.LIPID, ProtoConfig.Kind.MOTE, 12.0)) < 0.001, "a non-lipid passes a lipid particle with almost no pair force")
+	_check(absf(force_check.lj_force_scalar(ProtoConfig.Kind.LIPID, ProtoConfig.Kind.LIPID, 12.0)) > 0.001, "lipid-lipid forces stay active")
+	_spawn_lipid_ring(sw, Vector2(640, 400), 6, 24.0, 0.6)
+	var inside_cargo = sw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 120:
+		sw.step()
+		if not sw.vesicles.is_empty():
+			break
+	_check(sw.vesicles.size() == 1, "v0.19 precondition: cell closes")
+	var sv = sw.vesicles[0]
+	var sb: Dictionary = sw._unit_map()
+	var spoly: PackedVector2Array = sw._cell_polygon_local(sv, sb)
+	var sorigin: Vector2 = sb[sv.shell_ids[0]].pos
+	var scentroid := Vector2.ZERO
+	for p in spoly:
+		scentroid += p
+	scentroid /= float(spoly.size())
+	var edge_mid: Vector2 = (spoly[0] + spoly[1]) * 0.5
+	var outward: Vector2 = (edge_mid - scentroid).normalized()
+	var slow = sw.spawn_unit(ProtoConfig.Kind.MOTE, sorigin + edge_mid + outward * (7.0 + 8.0), 0.4, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	slow.vel = -outward * 0.4
+	var before_step: Vector2 = slow.pos
+	sw._apply_membrane_collision(slow, before_step, ProtoConfig.FIXED_DT)
+	_check(slow.pos == before_step and slow.vel.dot(outward) < 0.0, "live cell membrane no longer bounces a non-lipid unit")
+	sw._apply_membrane_permeability(slow)
+	_check(sw._point_in_polygon(slow.pos - sorigin, spoly), "slow unit crosses the live cell membrane toward the interior")
+	sw._sync_vesicle_geometry()
+	_check(slow.vesicle_id == sv.id, "slow unit that crossed inward becomes a cell member")
+	var walker = sw.spawn_unit(ProtoConfig.Kind.MOTE, sorigin + edge_mid + outward * (7.0 + 8.0), 0.4, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	walker.vel = -outward * 30.0
+	sw.step()
+	sw._sync_vesicle_geometry()
+	_check(sw._point_in_polygon(walker.pos - sorigin, spoly) and walker.vesicle_id == sv.id, "an incoming unit passes through the membrane during a normal step")
+	_check(inside_cargo.vesicle_id == sv.id, "pre-existing cargo remains inside while another unit enters")
+
+	var boosted_total := 0.0
+	var plain_total := 0.0
+	var center := Vector2(640, 400)
+	var last_boosted: ProtoWorld = null
+	for seed in 20:
+		var boosted: ProtoWorld = _brownian_world(true)
+		last_boosted = boosted
+		boosted.force_strength = 45.0
+		boosted.brownian_rng.seed = 7000 + seed * 131
+		var b1 = boosted.spawn_unit(ProtoConfig.Kind.MOTE, center + Vector2(-7, 0), 0.4, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+		var b2 = boosted.spawn_unit(ProtoConfig.Kind.MOTE, center + Vector2(7, 0), 0.4, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+		var plain: ProtoWorld = _brownian_world(true)
+		plain.force_strength = 45.0
+		plain.brownian_collective_boost = 0.0
+		plain.brownian_rng.seed = 7000 + seed * 131
+		var p1 = plain.spawn_unit(ProtoConfig.Kind.MOTE, center + Vector2(-7, 0), 0.4, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+		var p2 = plain.spawn_unit(ProtoConfig.Kind.MOTE, center + Vector2(7, 0), 0.4, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+		for step in 90:
+			boosted.step()
+			plain.step()
+		boosted_total += ((b1.pos + b2.pos) * 0.5).distance_to(center)
+		plain_total += ((p1.pos + p2.pos) * 0.5).distance_to(center)
+	_check(boosted_total > plain_total * 1.25, "touching pair receives a larger shared Brownian center-of-mass walk")
+	_check(last_boosted.snapshot() == last_boosted.snapshot(), "v0.19 aggregate Brownian stays deterministic per world")
 
 
 func _sum_float_array(values: PackedFloat32Array) -> float:

@@ -58,7 +58,9 @@ public:
             const PackedFloat32Array &well_flat,
             const PackedFloat32Array &kind_radius,
             int kind_count,
-            float agg_link_factor) {
+            float agg_link_factor,
+            int lipid_kind,
+            float lipid_other_scale) {
         PackedVector2Array accel;
         accel.resize(n);
         PackedInt32Array contacts;
@@ -158,6 +160,9 @@ public:
                             double t = (dist - r_switch) / switch_denom;
                             t = t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
                             force *= 1.0 - t * t * (3.0 - 2.0 * t);
+                        }
+                        if ((ki == lipid_kind) != (kj == lipid_kind)) {
+                            force *= static_cast<double>(lipid_other_scale);
                         }
                         if (force != 0.0) {
                             const double dirx = dx / dist;
@@ -1019,7 +1024,8 @@ void ProtoNative::_bind_methods() {
     ClassDB::bind_method(D_METHOD("compute_pair_forces",
             "n", "pos", "radii", "masses", "kinds", "ids", "range_sq", "cols", "rows",
             "width", "height", "wrap", "force_strength", "effect_range", "lj_softening",
-            "lj_switch_fraction", "well_flat", "kind_radius", "kind_count", "agg_link_factor"),
+            "lj_switch_fraction", "well_flat", "kind_radius", "kind_count", "agg_link_factor",
+            "lipid_kind", "lipid_other_scale"),
             &ProtoNative::compute_pair_forces);
     ClassDB::bind_method(D_METHOD("apply_complex_metabolism",
             "n", "pos", "kinds", "masses", "agg_sizes", "energies", "capacities", "gut", "waste",
