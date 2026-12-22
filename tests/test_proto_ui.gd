@@ -90,6 +90,7 @@ func _run() -> void:
 	await _test_v10_layout(main)
 	await _test_v15_lipid_vesicles_ui(main)
 	await _test_v14_layout(main)
+	await _test_v017_conservation_ui(main)
 
 	main.queue_free()
 	await process_frame
@@ -115,6 +116,10 @@ func _test_initial_state(main) -> void:
 	_check(main._tool_buttons[0].button_pressed and not main._tool_buttons[1].button_pressed and not main._tool_buttons[2].button_pressed and not main._tool_buttons[3].button_pressed, "seed tool button is selected")
 	_check(main._tool_buttons[3].text == "投喂", "fourth tool button is FEED")
 	_check(main._tool_buttons[3].tooltip_text.contains("复杂分子"), "feed tool tooltip explains complex molecules")
+	_check(main._world.particle_conservation, "opening world conserves particle count by default")
+	var native_expected := "内核  原生C++" if (main._world.native_available and main._world.native_enabled) else "内核  GDScript"
+	_check(main._native_label.text == native_expected, "native kernel status label matches the active backend")
+	_check(main._evolution_history_label.text.begins_with("粒子数量守恒"), "evolution history reflects particle conservation by default")
 	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane stat label starts empty")
 	_check(_near(main._membrane_permeability_slider.value, 0.25) and main._membrane_permeability_value.text == "0.25", "membrane permeability slider default")
 	_check(_near(main._world.membrane_permeability, ProtoConfig.MEMBRANE_PERMEABILITY_DEFAULT), "world membrane permeability default")
@@ -902,6 +907,9 @@ func _select_goal_via_ui(main, mode: int) -> void:
 
 
 func _test_v03_evolution(main) -> void:
+	# The v0.3 evolution challenge assumes the legacy cell lifecycle (division,
+	# generations and senescence). The default game now conserves particle count.
+	main._world.particle_conservation = false
 	main._light_slider.value = 1.0
 	main._force_slider.value = 45.0
 	main._exchange_slider.value = 6.0
@@ -1057,6 +1065,7 @@ func _test_v03_evolution(main) -> void:
 
 	# Restore defaults.
 	_select_goal_via_ui(main, ProtoConfig.GoalMode.PETRI_DISH)
+	main._world.particle_conservation = true
 	main._clear()
 	main._params_button.button_pressed = false
 	main._evolution_button.button_pressed = false
@@ -1524,6 +1533,46 @@ func _spawn_ui_lipid_ring(world, center: Vector2 = Vector2(640, 400), count: int
 		var a: float = -PI * 0.5 + TAU * float(i) / float(count)
 		var p: Vector2 = center + Vector2(cos(a), sin(a)) * ring_radius
 		world.spawn_unit(ProtoConfig.Kind.LIPID, p, ratio, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+
+
+func _test_v017_conservation_ui(main) -> void:
+	main._world.particle_conservation = true
+	main._clear()
+	var expected_native := "内核  原生C++" if (main._world.native_available and main._world.native_enabled) else "内核  GDScript"
+	_check(main._native_label.text == expected_native, "native kernel label is refreshed with stats")
+	var was_native: bool = main._world.native_enabled
+	main._world.native_enabled = false
+	main._refresh_view()
+	_check(main._native_label.text == "内核  GDScript", "kernel label falls back to GDScript")
+	main._world.native_enabled = was_native
+	main._refresh_view()
+
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.EVOLUTION)
+	var need: int = ProtoConfig.GOAL_EVOLUTION_CONJUGATIONS
+	_check(main._goal_status_label.text == "等待播种 · 接合≥%d 0/%d" % [need, need], "conservation evolution waiting prompt")
+	_click_random(main)
+	_check(main._world.unit_count() == ProtoConfig.SEED_UNIT_COUNT, "random seed still sets the expected particle count")
+	_check(main._evolution_history_label.text == "粒子数量守恒 · 接合 0 · 现存谱系 %d" % main._world.living_lineages, "evolution history names particle conservation")
+	_check(main._goal_status_label.text.begins_with("接合≥%d 0/%d" % [need, need]), "conservation evolution progress shows conjugation count")
+	_check(main._goal_progress.tooltip_text.contains("次接合"), "conservation evolution tooltip explains conjugations")
+	_check(main._max_generation_label.text == "世代  0", "conservation mode keeps generation display at zero")
+	var count_before: int = main._world.unit_count()
+	for i in 30:
+		main._world.step()
+	main._refresh_view()
+	_check(main._world.unit_count() == count_before and main._world.births == 0 and main._world.deaths == 0, "UI step loop leaves particle count conserved")
+	main._world.conjugations = need - 1
+	main._refresh_view()
+	_check(main._goal_status_label.text.begins_with("接合≥%d %d/%d" % [need, need - 1, need]), "evolution progress counts conjugations")
+	main._world.conjugations = need
+	main._world.goal_timer = ProtoConfig.GOAL_HOLD_TIME - 0.1
+	main._refresh_view()
+	for i in 10:
+		main._world.step()
+	main._refresh_view()
+	_check(main._world.goal_state == ProtoConfig.Goal.SUCCEEDED and main._goal_status_label.text == "演化形成 ✓ · 可继续自由观察", "conservation evolution goal succeeds after conjugations")
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.PETRI_DISH)
+	main._clear()
 
 
 func _run_ui_lipid_ring(world, frames: int = 120) -> void:

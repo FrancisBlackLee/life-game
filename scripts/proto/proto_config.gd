@@ -293,6 +293,8 @@ const GOAL_DORMANT_TIME := 10.0
 const GOAL_OASIS_PER_QUADRANT := 5
 const GOAL_EVOLUTION_GENERATION := 3
 const GOAL_EVOLUTION_NEEDED := 5
+## v0.17 particle-conserving worlds replace the division goal with gene exchange.
+const GOAL_EVOLUTION_CONJUGATIONS := 5
 
 # --- Palette for UI --------------------------------------------------------
 const COLOR_BG := Color("0b141c")
@@ -396,6 +398,12 @@ const SIGNAL_DECAY_TOOL_TIP: String = "信息素随时间的自然衰减速率�
 const SIGNAL_SENSITIVITY_TOOL_TIP: String = "单元感知信息素梯度并主动趋近的强度（0 关闭，2 最强）；高浓度区还会增强群体感应的能量共享"
 const SIGNAL_OVERLAY_TOOL_TIP: String = "显示或隐藏棋盘上的信息素叠层（紫色越亮浓度越高）"
 
+# --- v0.17 Particle conservation --------------------------------------------
+## Default game rule: particles neither divide nor die of old age. Manual
+## seeding, erasing, clearing and random seeding are the only ways to change
+## the particle count. Legacy cell lifecycle rules remain available for tests.
+const PARTICLE_CONSERVATION_DEFAULT := true
+
 # --- v0.12 Multithreaded simulation ------------------------------------------
 ## WorkerThreadPool acceleration is enabled by default. The number of workers
 ## is resolved at runtime: 0 means auto (CPU cores - 1, clamped to MAX_WORKERS).
@@ -437,4 +445,17 @@ const MEMBRANE_CLOSE_ENERGY_RATIO := 0.15
 const MEMBRANE_CLOSE_COST_RATIO := 0.03
 const MEMBRANE_SHELL_BAND := 14.0
 const MEMBRANE_CAPTURE_PAD := 4.0
+## Free lipid particles feel a mild, long-range cohesion toward other free
+## lipid chains/components (but not toward their own linked component). This
+## lets separate chains and single lipids find each other and grow a ring;
+## closed cycles are excluded so the ring can relax outward.
+const MEMBRANE_COHESION_RANGE := 150.0
+const MEMBRANE_COHESION_ACCEL := 26.0
+## Free chain ends / lone lipids are pulled extra strongly toward other
+## free endpoints, helping short chains concatenate instead of merely
+## bumping side-by-side forever.
+const MEMBRANE_COHESION_ENDPOINT_FACTOR := 2.0
+## Closed vesicles gently pull their shell lipids toward evenly spaced slots
+## on a common rim, representing membrane tension and keeping the ring intact.
+const MEMBRANE_RIM_REGULARIZE_RATE := 3.0
 const COLOR_MEMBRANE_CHAIN := Color("b8f4ff")

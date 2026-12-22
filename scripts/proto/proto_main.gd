@@ -42,6 +42,7 @@ var _nutrient_label: Label
 var _membrane_label: Label
 var _signal_label: Label
 var _max_generation_label: Label
+var _native_label: Label
 var _lineage_label: Label
 var _legend_row: HFlowContainer
 
@@ -220,6 +221,10 @@ func _build_toolbar() -> PanelContainer:
 	_nutrient_label = _make_stat_label(84)
 	_nutrient_label.add_theme_color_override("font_color", ProtoConfig.COLOR_BRUSH_FERTILIZE)
 	stats_flow.add_child(_nutrient_label)
+
+	_native_label = _make_stat_label(120)
+	_native_label.tooltip_text = "当前模拟内核：ProtoNative C++ GDExtension 或 GDScript 回退"
+	stats_flow.add_child(_native_label)
 
 	_max_generation_label = _make_stat_label(80)
 	_max_generation_label.add_theme_color_override("font_color", ProtoConfig.COLOR_ACCENT)
@@ -776,6 +781,12 @@ func _update_stats() -> void:
 	_nutrient_label.text = "养分  %d%%" % int(roundf(_world.average_nutrient() * 100.0))
 	_max_generation_label.text = "世代  %d" % _world.max_generation
 	_lineage_label.text = "谱系  %d" % _world.living_lineages
+	if _world.native_available and _world.native_enabled:
+		_native_label.text = "内核  原生C++"
+		_native_label.add_theme_color_override("font_color", ProtoConfig.COLOR_ACCENT)
+	else:
+		_native_label.text = "内核  GDScript"
+		_native_label.add_theme_color_override("font_color", ProtoConfig.COLOR_WARN)
 	_membrane_label.text = "区室  %d · 膜内 %d · 膜囊 %d" % [_world.compartment_count, _world.enclosed_units, _world.vesicle_count]
 	_signal_label.text = "信号  %d%% · 感应 %d" % [int(roundf(_world.average_signal() * 100.0)), _world.quorum_units]
 	_update_evolution_display()
@@ -784,10 +795,15 @@ func _update_stats() -> void:
 
 func _update_evolution_display() -> void:
 	var mg: PackedFloat32Array = _world.mean_genes
-	_evolution_history_label.text = "出生 %d · 衰老 %d · 接合 %d · 最大世代 %d · 现存谱系 %d" % [
-		_world.births, _world.deaths, _world.conjugations,
-		_world.max_generation, _world.living_lineages,
-	]
+	if _world.particle_conservation:
+		_evolution_history_label.text = "粒子数量守恒 · 接合 %d · 现存谱系 %d" % [
+			_world.conjugations, _world.living_lineages,
+		]
+	else:
+		_evolution_history_label.text = "出生 %d · 衰老 %d · 接合 %d · 最大世代 %d · 现存谱系 %d" % [
+			_world.births, _world.deaths, _world.conjugations,
+			_world.max_generation, _world.living_lineages,
+		]
 	_evolution_genes_label.text = "平均基因：效率 %.2f · 运动 %.2f · 繁殖 %.2f · 寿命 %.2f" % [
 		mg[ProtoConfig.Gene.EFFICIENCY], mg[ProtoConfig.Gene.MOTILITY],
 		mg[ProtoConfig.Gene.FECUNDITY], mg[ProtoConfig.Gene.LONGEVITY],
@@ -816,12 +832,17 @@ func _update_goal_display() -> void:
 	var progress := 0.0
 	var is_oasis: bool = _world.goal_mode == ProtoConfig.GoalMode.OASIS
 	var is_evolution: bool = _world.goal_mode == ProtoConfig.GoalMode.EVOLUTION
-	var evo_need: int = ProtoConfig.GOAL_EVOLUTION_NEEDED
+	var conserved: bool = _world.particle_conservation
+	var evo_need: int = ProtoConfig.GOAL_EVOLUTION_CONJUGATIONS if conserved else ProtoConfig.GOAL_EVOLUTION_NEEDED
 	var evo_gen: int = ProtoConfig.GOAL_EVOLUTION_GENERATION
+	var evo_count: int = _world.conjugations if conserved else _world.evolved_count
 	if is_oasis:
 		_goal_progress.tooltip_text = "绿洲挑战进度（四个象限各需至少 %d 个活跃单元并保持 %.0f 秒）" % [per_quadrant, hold]
 	elif is_evolution:
-		_goal_progress.tooltip_text = "演化挑战进度（至少 %d 个单元达到第 %d 代并保持 %.0f 秒）" % [evo_need, evo_gen, hold]
+		if conserved:
+			_goal_progress.tooltip_text = "演化挑战进度（粒子数量守恒下，至少完成 %d 次接合并保持 %.0f 秒）" % [evo_need, hold]
+		else:
+			_goal_progress.tooltip_text = "演化挑战进度（至少 %d 个单元达到第 %d 代并保持 %.0f 秒）" % [evo_need, evo_gen, hold]
 	else:
 		_goal_progress.tooltip_text = "维持群落稳定的进度（需要 %d 个活跃单元并保持 %.0f 秒）" % [needed, hold]
 	match _world.goal_state:
@@ -829,7 +850,10 @@ func _update_goal_display() -> void:
 			progress = _world.goal_timer
 			if _world.unit_count() == 0:
 				if is_evolution:
-					text = "等待播种 · 世代≥%d %d/%d" % [evo_gen, 0, evo_need]
+					if conserved:
+						text = "等待播种 · 接合≥%d %d/%d" % [evo_need, 0, evo_need]
+					else:
+						text = "等待播种 · 世代≥%d %d/%d" % [evo_gen, 0, evo_need]
 				else:
 					text = "等待播种 · 活跃 0/%d" % needed
 				color = ProtoConfig.COLOR_DIM
@@ -837,7 +861,10 @@ func _update_goal_display() -> void:
 				if is_oasis:
 					text = "休眠倒计时 %.1f/%.1f s" % [_world.dormant_timer, dormant]
 				elif is_evolution:
-					text = "世代≥%d %d/%d · 休眠倒计时 %.1f/%.1f s" % [evo_gen, _world.evolved_count, evo_need, _world.dormant_timer, dormant]
+					if conserved:
+						text = "接合≥%d %d/%d · 休眠倒计时 %.1f/%.1f s" % [evo_need, evo_count, evo_need, _world.dormant_timer, dormant]
+					else:
+						text = "世代≥%d %d/%d · 休眠倒计时 %.1f/%.1f s" % [evo_gen, evo_count, evo_need, _world.dormant_timer, dormant]
 				else:
 					text = "活跃 0/%d · 休眠倒计时 %.1f/%.1f s" % [needed, _world.dormant_timer, dormant]
 				color = ProtoConfig.COLOR_WARN
@@ -848,7 +875,10 @@ func _update_goal_display() -> void:
 					_world.goal_timer, hold
 				]
 			elif is_evolution:
-				text = "世代≥%d %d/%d · 连续维持 %.1f/%.1f s" % [evo_gen, _world.evolved_count, evo_need, _world.goal_timer, hold]
+				if conserved:
+					text = "接合≥%d %d/%d · 连续维持 %.1f/%.1f s" % [evo_need, evo_count, evo_need, _world.goal_timer, hold]
+				else:
+					text = "世代≥%d %d/%d · 连续维持 %.1f/%.1f s" % [evo_gen, evo_count, evo_need, _world.goal_timer, hold]
 			else:
 				text = "活跃 %d/%d · 连续维持 %.1f/%.1f s" % [_world.active_count, needed, _world.goal_timer, hold]
 		ProtoConfig.Goal.SUCCEEDED:

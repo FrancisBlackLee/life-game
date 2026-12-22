@@ -4,3 +4,5 @@
 
 # Native extension build intermediates
 native/build/
+# Godot temporary native library copies
+native/bin/~*
