@@ -97,6 +97,7 @@ func _run() -> void:
 	_test_v016_native_parity()
 	_test_v017_conservation()
 	_test_v017_lipid_interactions()
+	_test_v018_flexible_cells()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -4130,7 +4131,7 @@ func _test_v015_lipid_membranes() -> void:
 	for u in mw.units:
 		_check(u.vesicle_id == mv.id and (u.pos - mv.center).length() <= mv.radius + 0.01, "moving shell stays inside the vesicle radius")
 
-	# Shell constraints: shells stay near the rim, cargo inside, outsiders outside.
+	# v0.18: non-lipid cargo enters and leaves freely; membership follows the polygon.
 	var sw: ProtoWorld = _vesicle_world()
 	_spawn_lipid_ring(sw, Vector2(640, 400), 6, 24.0, 0.6)
 	var cargo2 = sw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
@@ -4138,22 +4139,41 @@ func _test_v015_lipid_membranes() -> void:
 		sw.step()
 		if not sw.vesicles.is_empty():
 			break
+	_check(sw.vesicles.size() == 1, "precondition: cell closes for permeability test")
 	var sv = sw.vesicles[0]
-	var half_cell_diag: float = Vector2(sw.width / float(ProtoConfig.ENV_COLS), sw.height / float(ProtoConfig.ENV_ROWS)).length() * 0.5
-	var shell_unit = sw.units[0]
-	shell_unit.pos = sv.center + Vector2(5, 0)
-	sw._apply_vesicle_constraints(shell_unit)
-	var shell_inner_limit: float = sv.radius - shell_unit.radius - half_cell_diag - ProtoConfig.MEMBRANE_SHELL_BAND
-	_check((shell_unit.pos - sv.center).length() >= shell_inner_limit - 0.01, "shell constraint keeps a lipid near the membrane rim")
-	var cargo_limit: float = sv.radius - cargo2.radius - half_cell_diag
-	cargo2.pos = sv.center + Vector2(sv.radius + 40.0, 0)
-	cargo2.vel = Vector2(30, 0)
-	sw._apply_vesicle_constraints(cargo2)
-	_check((cargo2.pos - sv.center).length() <= cargo_limit + 0.01 and cargo2.vel.x <= 0.0, "member constraint keeps cargo inside and bounces outward velocity")
-	var outsider2 = sw.spawn_unit(ProtoConfig.Kind.MOTE, sv.center + Vector2(sv.radius - 2.0, 0), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
-	outsider2.vel = Vector2(-20, 0)
-	sw._apply_vesicle_constraints(outsider2)
-	_check((outsider2.pos - sv.center).length() >= sv.radius + outsider2.radius - 0.01 and outsider2.vel.x >= 0.0, "outsider is pushed out of a closed vesicle and reflected")
+	var sb = sw._unit_map()
+	var spoly: PackedVector2Array = sw._cell_polygon_local(sv, sb)
+	var sorigin: Vector2 = sb[sv.shell_ids[0]].pos
+	var scentroid := Vector2.ZERO
+	for p in spoly:
+		scentroid += p
+	scentroid /= float(spoly.size())
+	var edge_mid: Vector2 = (spoly[0] + spoly[1]) * 0.5
+	var outward: Vector2 = (edge_mid - scentroid).normalized()
+	_check(cargo2.vesicle_id == sv.id and sv.members.has(cargo2.id), "cargo inside the polygon joins the cell")
+	# Outside, moving inward: crosses the membrane instead of bouncing.
+	cargo2.pos = sorigin + edge_mid + outward * (cargo2.radius + 8.0)
+	cargo2.vel = -outward * 40.0
+	sw._apply_membrane_permeability(cargo2)
+	var c_local: Vector2 = cargo2.pos - sorigin
+	_check(sw._point_in_polygon(c_local, spoly), "inward-moving unit crosses the cell membrane")
+	sw._sync_vesicle_geometry()
+	_check(cargo2.vesicle_id == sv.id and sv.members.has(cargo2.id), "unit that crossed inward becomes a member")
+	# Inside, moving outward: crosses back out.
+	cargo2.pos = sorigin + edge_mid - outward * (cargo2.radius + 8.0)
+	cargo2.vel = outward * 40.0
+	sw._apply_membrane_permeability(cargo2)
+	c_local = cargo2.pos - sorigin
+	_check(not sw._point_in_polygon(c_local, spoly), "outward-moving unit crosses the cell membrane")
+	sw._sync_vesicle_geometry()
+	_check(cargo2.vesicle_id == 0 and not sv.members.has(cargo2.id), "unit that crossed outward leaves the cell")
+	# Manual teleport + sync also updates membership dynamically.
+	cargo2.pos = sv.center
+	sw._sync_vesicle_geometry()
+	_check(cargo2.vesicle_id == sv.id and sv.members.has(cargo2.id), "cargo inside is reacquired after returning")
+	cargo2.pos = sv.center + Vector2(240.0, 120.0)
+	sw._sync_vesicle_geometry()
+	_check(cargo2.vesicle_id == 0 and not sv.members.has(cargo2.id), "cargo teleported outside leaves membership")
 
 	# Shell lipids cannot divide; cargo can still divide and inherit the vesicle id.
 	var dw: ProtoWorld = _vesicle_world()
@@ -4182,8 +4202,12 @@ func _test_v015_lipid_membranes() -> void:
 	dw._recount()
 	_check(dw.units.size() == before_units + 1, "vesicle cargo can divide")
 	var child = dw.units[dw.units.size() - 1]
-	_check(child.vesicle_id == cargo3.vesicle_id and child.vesicle_id != 0, "cargo daughter inherits the vesicle id")
-	_check(dw.vesicles[0].members.has(child.id), "daughter is added to the vesicle members")
+	var db = dw._unit_map()
+	var dpoly: PackedVector2Array = dw._cell_polygon_local(dw.vesicles[0], db)
+	var dorigin: Vector2 = db[dw.vesicles[0].shell_ids[0]].pos
+	var child_inside: bool = dw._point_in_polygon(child.pos - dorigin, dpoly)
+	_check((child.vesicle_id == dw.vesicles[0].id) == child_inside, "cargo daughter membership follows the cell polygon")
+	_check(dw.vesicles[0].members.has(child.id) == child_inside, "daughter membership is tracked by the polygon")
 
 	# Painted membrane coexist; erasing over the vesicle dissolves the mobile one.
 	var bw: ProtoWorld = _vesicle_world()
@@ -4310,8 +4334,8 @@ func _test_v017_conservation() -> void:
 
 
 
-## v0.17: free lipid components attract each other (never their own chain),
-## and closed vesicles gently regularize shell spacing around the rim.
+## v0.17/v0.18: free lipid components attract each other and cell shells,
+## open-chain endpoints attract, and existing cell rings are not regularized.
 func _test_v017_lipid_interactions() -> void:
 	var cw: ProtoWorld = ProtoWorld.new(false, true, true, true, true)
 	var l0 = cw.spawn_unit(ProtoConfig.Kind.LIPID, Vector2(400.0, 400.0), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
@@ -4324,7 +4348,7 @@ func _test_v017_lipid_interactions() -> void:
 	cw.membrane_links.append(Vector2i(l0.id, l1.id))
 	accel.fill(Vector2.ZERO)
 	cw._apply_lipid_cohesion(accel)
-	_check(accel[0].length() < 0.0001 and accel[1].length() < 0.0001, "linked lipids do not pull on their own component")
+	_check(accel[0].x > 0.0 and accel[1].x < 0.0, "open-chain endpoints attract each other")
 
 	var rw: ProtoWorld = _vesicle_world()
 	_spawn_lipid_ring(rw, Vector2(640, 400), 6, 24.0, 0.6)
@@ -4332,24 +4356,33 @@ func _test_v017_lipid_interactions() -> void:
 		rw.step()
 		if not rw.vesicles.is_empty():
 			break
-	_check(rw.vesicles.size() == 1, "precondition: vesicle exists for rim regularization")
+	_check(rw.vesicles.size() == 1, "precondition: cell exists for flexible-shape check")
 	var rv = rw.vesicles[0]
-	var s0 = null
-	var s1 = null
-	for u in rw.units:
-		if u.id == rv.shell_ids[0]:
-			s0 = u
-		elif u.id == rv.shell_ids[1]:
-			s1 = u
-	# Put one shell beside its neighbour; the rim force should spread them out.
-	s0.pos = rv.center + (s1.pos - rv.center).rotated(0.12)
-	var before_gap: float = _max_shell_gap(rw, rv)
+	var rb = rw._unit_map()
+	var s0 = rb[rv.shell_ids[0]]
+	# Move one shell inward without syncing: no rim force may pull it back.
+	s0.pos += Vector2(6.0, 0.0)
+	var moved: Vector2 = s0.pos
 	for i in 120:
 		rw._sync_vesicle_geometry()
-	var after_gap: float = _max_shell_gap(rw, rv)
-	_check(after_gap < before_gap - 0.2, "rim regularization evens shell angular spacing")
-	_check(absf(after_gap - TAU / 6.0) < 0.25, "regularized shells settle near even spacing")
-	_check(rw.vesicles.size() == 1, "rim regularization keeps the vesicle intact")
+	_check(s0.pos.is_equal_approx(moved), "existing cell shells are not regularized onto a rim")
+	_check(rw.vesicles.size() == 1, "perturbed cell keeps its membrane")
+	var poly: PackedVector2Array = rw._cell_polygon_local(rv, rb)
+	var radii: Array = []
+	var center_local := Vector2.ZERO
+	for p in poly:
+		center_local += p
+	center_local /= float(poly.size())
+	for p in poly:
+		radii.append((p - center_local).length())
+	var radial_spread: float = radii.max() - radii.min()
+	_check(radial_spread > 0.2, "cell membrane is a flexible polygon, not a hard circle")
+	# A free lipid near an existing cell shell is attracted toward it.
+	var near = rw.spawn_unit(ProtoConfig.Kind.LIPID, rv.center + Vector2(rv.radius + 90.0, 0.0), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	accel.resize(rw.units.size())
+	accel.fill(Vector2.ZERO)
+	rw._apply_lipid_cohesion(accel)
+	_check(accel[rw.units.size() - 1].x < 0.0, "free lipid is drawn toward a nearby cell shell")
 
 
 func _max_shell_gap(world: ProtoWorld, ves) -> float:
@@ -4367,6 +4400,120 @@ func _max_shell_gap(world: ProtoWorld, ves) -> float:
 		var gap: float = wrapf(b - a, 0.0, TAU)
 		largest = maxf(largest, gap)
 	return largest
+
+## v0.18: flexible lipid membranes form cells, accept new lipid shells,
+## let other particles pass through, track cargo dynamically and fuse.
+func _cell_polygon_test(world: ProtoWorld, cell) -> PackedVector2Array:
+	return world._cell_polygon_local(cell, world._unit_map())
+
+
+func _cell_contains_test(world: ProtoWorld, cell, pos: Vector2) -> bool:
+	var by: Dictionary = world._unit_map()
+	var origin: Vector2 = by[cell.shell_ids[0]].pos
+	return world._point_in_polygon(world._delta(origin, pos), _cell_polygon_test(world, cell))
+
+
+func _test_v018_flexible_cells() -> void:
+	# Growth: a free lipid joins an edge of an existing cell and adds a vertex.
+	var gw: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(gw, Vector2(640, 400), 6, 24.0, 0.6)
+	for i in 150:
+		gw.step()
+		if not gw.vesicles.is_empty():
+			break
+	_check(gw.vesicles.size() == 1, "precondition: cell forms before growth test")
+	var gv = gw.vesicles[0]
+	var area_before: float = gw._polygon_area(_cell_polygon_test(gw, gv))
+	var gb: Dictionary = gw._unit_map()
+	var ga = gb[gv.shell_ids[0]]
+	var gb2 = gb[gv.shell_ids[1]]
+	var gmid: Vector2 = (ga.pos + gb2.pos) * 0.5
+	var gout: Vector2 = (gmid - gv.center).normalized()
+	var added = gw.spawn_unit(ProtoConfig.Kind.LIPID, gmid + gout * 18.0, 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 120:
+		gw.step()
+	_check(gw.vesicles.size() == 1 and gv.shell_ids.size() == 7, "new lipid joins the cell membrane and grows it")
+	_check(gv.shell_ids.has(added.id) and added.vesicle_id == gv.id, "absorbed lipid becomes a membrane shell")
+	_check(gw.membrane_links.size() == 7 and gw.open_chain_count == 0, "grown cell keeps a closed seven-link ring")
+	var area_after: float = gw._polygon_area(_cell_polygon_test(gw, gv))
+	_check(area_after > area_before, "growing the membrane increases enclosed polygon area")
+	_check(gw.inside_membrane_at(gv.center), "grown cell rasterizes its interior")
+
+	# Dynamic cargo membership: inside, outside, inside again.
+	var cw: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(cw, Vector2(640, 400), 6, 24.0, 0.6)
+	var cargo = cw.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(640, 400), 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 120:
+		cw.step()
+		if not cw.vesicles.is_empty():
+			break
+	var cv = cw.vesicles[0]
+	_check(cargo.vesicle_id == cv.id and cv.members.has(cargo.id), "cargo inside polygon is a cell member")
+	cargo.pos = cv.center + Vector2(260.0, 140.0)
+	cw._sync_vesicle_geometry()
+	_check(cargo.vesicle_id == 0 and not cv.members.has(cargo.id), "cargo outside polygon leaves membership")
+	cargo.pos = cv.center
+	cw._sync_vesicle_geometry()
+	_check(cargo.vesicle_id == cv.id and cv.members.has(cargo.id), "cargo returning inside rejoins membership")
+
+	# Membrane rasterization follows the flexible polygon, not a circle mask.
+	var fw: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(fw, Vector2(640, 400), 6, 24.0, 0.6)
+	for i in 120:
+		fw.step()
+		if not fw.vesicles.is_empty():
+			break
+	var fv = fw.vesicles[0]
+	_check(fw.inside_membrane_at(fv.center), "cell interior is rasterized as membrane")
+	var snap: Array = fw.snapshot()
+	var fmeta: Array = snap[snap.size() - 1]
+	_check(fmeta[44] == 0 and fmeta[45] is Array and fmeta[45].size() == 6, "closed cell snapshot exposes six ring links")
+	_check(fmeta[43].size() == 1 and fmeta[43][0][7].size() == 6, "closed cell snapshot keeps ordered shell ids")
+	# Fusing two cells: translate the second ring into contact.
+	var uw: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(uw, Vector2(560, 400), 6, 24.0, 0.6)
+	_spawn_lipid_ring(uw, Vector2(680, 400), 6, 24.0, 0.6)
+	for i in 150:
+		uw.step()
+	_check(uw.vesicles.size() == 2, "precondition: two separate cells exist for fusion test")
+	var ub: Dictionary = uw._unit_map()
+	var vb = uw.vesicles[1]
+	var area_a: float = uw._polygon_area(_cell_polygon_test(uw, uw.vesicles[0]))
+	var area_b: float = uw._polygon_area(_cell_polygon_test(uw, vb))
+	for id in vb.shell_ids:
+		ub[id].pos += Vector2(-70.0, 0.0)
+	for i in 60:
+		uw.step()
+	_check(uw.vesicles.size() == 1 and uw.vesicles[0].shell_ids.size() == 12, "two touching cells fuse into one closed membrane")
+	_check(uw.membrane_links.size() == 12 and uw.open_chain_count == 0, "fused cell has one twelve-link closed ring")
+	var fused = uw.vesicles[0]
+	var fused_area: float = uw._polygon_area(_cell_polygon_test(uw, fused))
+	_check(fused_area > maxf(area_a, area_b), "fused cell encloses a larger polygon than either parent")
+	var fb: Dictionary = uw._unit_map()
+	var all_ids := {}
+	for id in fused.shell_ids:
+		_check(fb[id].vesicle_id == fused.id, "every shell belongs to the fused cell")
+		all_ids[id] = true
+	_check(all_ids.size() == 12, "fused cell keeps all twelve shells without duplicates")
+	# Fused shape is simple (no self-crossing) and not a perfect circle.
+	var fs: Array = Array(fused.shell_ids)
+	var fpos := {}
+	var forigin: Vector2 = fb[fs[0]].pos
+	for id in fs:
+		fpos[id] = uw._delta(forigin, fb[id].pos)
+	_check(uw._polygon_is_simple(fs, fpos), "fused cell polygon is simple")
+	var fcenter := Vector2.ZERO
+	for id in fs:
+		fcenter += fpos[id]
+	fcenter /= float(fs.size())
+	var fr_min := INF
+	var fr_max := 0.0
+	for id in fs:
+		var fr: float = (fpos[id] - fcenter).length()
+		fr_min = minf(fr_min, fr)
+		fr_max = maxf(fr_max, fr)
+	_check(fr_max - fr_min > 0.5, "fused membrane keeps a non-circular flexible shape")
+
 
 func _sum_float_array(values: PackedFloat32Array) -> float:
 	var total := 0.0

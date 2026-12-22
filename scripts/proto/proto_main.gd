@@ -238,7 +238,7 @@ func _build_toolbar() -> PanelContainer:
 
 	_membrane_label = _make_stat_label(176)
 	_membrane_label.add_theme_color_override("font_color", ProtoConfig.COLOR_MEMBRANE)
-	_membrane_label.tooltip_text = "被细胞膜完全围住的封闭区室数量、处于区室内的存活单元数量，以及由膜粒环闭合形成的可移动膜囊数量"
+	_membrane_label.tooltip_text = "被细胞膜完全围住的封闭区室数量、处于区室内的存活单元数量，以及由膜粒环闭合形成的可移动细胞数量"
 	stats_flow.add_child(_membrane_label)
 
 	_signal_label = _make_stat_label(112)
@@ -261,7 +261,7 @@ func _build_toolbar() -> PanelContainer:
 		"片体（储能箱）：移动慢、代谢低、耐贫养、死亡归还 +30%%；与同形态强吸引，与晶粒/杆体等中等或弱吸引，与孢子弱吸引；受介质阻力与压力影响。快捷键 %d",
 		"孢子（速生者）：移动快、吸光强、代谢高、寿命短、繁殖冷却短；与杆体/球粒强吸引，与同形态较强吸引，与片体弱吸引，与晶粒仅短程排斥；受介质阻力与压力影响。快捷键 %d",
 		"晶粒（回收者）：移动最慢、代谢低、寿命长、死亡归还 +50%%；与同形态、片体吸引，与球粒、杆体、孢子仅短程排斥；受介质阻力与压力影响。快捷键 %d",
-		"膜粒（成膜者）：受介质阻力与压力影响，与其他膜粒吸引并连接成开放膜链；稳定围成环后会闭合成可移动膜囊并包裹内部单元。快捷键 %d",
+		"膜粒（成膜者）：受介质阻力与压力影响，与其他膜粒吸引并连接成开放膜链；稳定围成环后会闭合成可移动细胞，膜可吸收新膜粒长大，其他单元可穿过膜进出，两个相邻细胞会融合成更大的细胞。快捷键 %d",
 	]
 	for i in ProtoConfig.KIND_COUNT:
 		var kind_button := _make_button(ProtoConfig.KIND_NAMES[i])
@@ -787,7 +787,7 @@ func _update_stats() -> void:
 	else:
 		_native_label.text = "内核  GDScript"
 		_native_label.add_theme_color_override("font_color", ProtoConfig.COLOR_WARN)
-	_membrane_label.text = "区室  %d · 膜内 %d · 膜囊 %d" % [_world.compartment_count, _world.enclosed_units, _world.vesicle_count]
+	_membrane_label.text = "区室  %d · 膜内 %d · 细胞 %d" % [_world.compartment_count, _world.enclosed_units, _world.vesicle_count]
 	_signal_label.text = "信号  %d%% · 感应 %d" % [int(roundf(_world.average_signal() * 100.0)), _world.quorum_units]
 	_update_evolution_display()
 	_update_goal_display()

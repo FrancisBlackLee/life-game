@@ -433,7 +433,8 @@ const COLOR_VESICLE_FILL := Color(0.35, 0.88, 1.0, 0.08)
 # --- v0.15 Lipid-assembled membranes ----------------------------------------
 ## Free LIPID units link into degree<=2 chains when their surfaces are within
 ## this gap. A closed cycle of >= RING_MIN_NODES lipids that persists for
-## CLOSE_DELAY seconds and encloses enough area becomes a mobile vesicle.
+## CLOSE_DELAY seconds and encloses enough area becomes a flexible cell.
+## Cell membranes are polygons of linked lipid particles, not circles.
 const MEMBRANE_LINK_GAP := 12.0
 ## Open chains of at least MEMBRANE_RING_MIN_NODES gently bend toward a
 ## closed ring at this fractional rate per second, so closure emerges gradually.
@@ -446,16 +447,20 @@ const MEMBRANE_CLOSE_COST_RATIO := 0.03
 const MEMBRANE_SHELL_BAND := 14.0
 const MEMBRANE_CAPTURE_PAD := 4.0
 ## Free lipid particles feel a mild, long-range cohesion toward other free
-## lipid chains/components (but not toward their own linked component). This
-## lets separate chains and single lipids find each other and grow a ring;
-## closed cycles are excluded so the ring can relax outward.
+## lipid components and toward existing cell membranes. This lets chains and
+## single lipids find each other, attach to a membrane and close a ring.
 const MEMBRANE_COHESION_RANGE := 150.0
 const MEMBRANE_COHESION_ACCEL := 26.0
 ## Free chain ends / lone lipids are pulled extra strongly toward other
 ## free endpoints, helping short chains concatenate instead of merely
 ## bumping side-by-side forever.
 const MEMBRANE_COHESION_ENDPOINT_FACTOR := 2.0
-## Closed vesicles gently pull their shell lipids toward evenly spaced slots
-## on a common rim, representing membrane tension and keeping the ring intact.
-const MEMBRANE_RIM_REGULARIZE_RATE := 3.0
+## v0.18: open lipid chains are flexible. Their two free endpoints attract
+## each other while within this range, so the chain curves closed under the
+## same cohesion that joins lipid components. Closed cells are not forced onto
+## a common circle: their membrane stays a flexible polygon of lipid particles.
+const MEMBRANE_CHAIN_CLOSE_RANGE := 120.0
+## Distance from a non-lipid unit's centre to a cell membrane edge at which
+## it may pass through the membrane (the membrane is permeable to other kinds).
+const MEMBRANE_PERMEATION_MARGIN := 18.0
 const COLOR_MEMBRANE_CHAIN := Color("b8f4ff")

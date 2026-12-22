@@ -141,7 +141,7 @@ func _draw() -> void:
 	if show_signal:
 		_draw_signal_field(rect)
 
-	# Mobile membranes assembled by lipid chains and closed vesicles.
+	# Mobile cell membranes assembled by lipid chains and closed lipid rings.
 	_draw_vesicles(rect)
 
 	# Faint reference grid every 160 logical pixels, so motion is readable.
@@ -287,9 +287,9 @@ func _draw_signal_field(rect: Rect2) -> void:
 
 
 func _draw_vesicles(rect: Rect2) -> void:
-	# Open lipid chains: draw membrane bonds between linked LIPID units.
+	# Open chains and cell membrane bonds: draw every lipid link.
+	var by_id := {}
 	if not world.membrane_links.is_empty():
-		var by_id := {}
 		for unit in world.units:
 			by_id[unit.id] = unit
 		var chain_col: Color = ProtoConfig.COLOR_MEMBRANE_CHAIN
@@ -302,13 +302,31 @@ func _draw_vesicles(rect: Rect2) -> void:
 			draw_line(world_to_screen(a.pos), world_to_screen(b.pos), chain_col, maxf(1.5, 3.0 * _scale), true)
 	if world.vesicles.is_empty():
 		return
+	if by_id.is_empty():
+		for unit in world.units:
+			by_id[unit.id] = unit
 	var fill: Color = ProtoConfig.COLOR_VESICLE_FILL
 	var wall: Color = ProtoConfig.COLOR_VESICLE
 	for v in world.vesicles:
-		var center := world_to_screen(v.center)
-		var r: float = v.radius * _scale
-		draw_circle(center, r, fill)
-		draw_arc(center, r, 0.0, TAU, 64, wall, 2.0, true)
+		# v0.18: fill the actual flexible membrane polygon formed by its lipid
+		# shell particles, never a fixed circle around the cell.
+		var pts := PackedVector2Array()
+		var center_screen: Vector2 = world_to_screen(v.center)
+		for id in v.shell_ids:
+			var u = by_id.get(id)
+			if u == null:
+				continue
+			pts.append(center_screen + world._delta(v.center, u.pos) * _scale)
+		if pts.size() >= 3:
+			var tris: PackedInt32Array = Geometry2D.triangulate_polygon(pts)
+			if tris.size() >= 3:
+				for i in range(0, tris.size(), 3):
+					draw_colored_polygon(PackedVector2Array([pts[tris[i]], pts[tris[i + 1]], pts[tris[i + 2]]]), fill)
+			else:
+				draw_colored_polygon(pts, fill)
+			var outline := PackedVector2Array(pts)
+			outline.append(pts[0])
+			draw_polyline(outline, wall, 2.0, true)
 
 
 func _draw_brush_preview(hp: Vector2) -> void:

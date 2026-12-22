@@ -120,7 +120,7 @@ func _test_initial_state(main) -> void:
 	var native_expected := "内核  原生C++" if (main._world.native_available and main._world.native_enabled) else "内核  GDScript"
 	_check(main._native_label.text == native_expected, "native kernel status label matches the active backend")
 	_check(main._evolution_history_label.text.begins_with("粒子数量守恒"), "evolution history reflects particle conservation by default")
-	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane stat label starts empty")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 细胞 0", "membrane stat label starts empty")
 	_check(_near(main._membrane_permeability_slider.value, 0.25) and main._membrane_permeability_value.text == "0.25", "membrane permeability slider default")
 	_check(_near(main._world.membrane_permeability, ProtoConfig.MEMBRANE_PERMEABILITY_DEFAULT), "world membrane permeability default")
 	_check(_near(main._taxis_strength_slider.value, ProtoConfig.TAXIS_STRENGTH_DEFAULT) and main._taxis_strength_value.text == "%.2f" % ProtoConfig.TAXIS_STRENGTH_DEFAULT, "taxis strength slider default")
@@ -1286,7 +1286,7 @@ func _test_v07_membranes_ui(main) -> void:
 
 	# Clear and random both reset membrane statistics left by internal masks.
 	_check(world.membrane_cell_count == 0 and world.compartment_count == 0 and world.enclosed_units == 0, "clear removes membrane cells and stats")
-	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane label resets after clear")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 细胞 0", "membrane label resets after clear")
 	main._clear()
 	main._select_kind(ProtoConfig.Kind.MOTE)
 	main._select_tool(ProtoConfig.Tool.SEED)
@@ -1608,10 +1608,10 @@ func _test_v15_lipid_vesicles_ui(main) -> void:
 	_run_ui_lipid_ring(world)
 	main._refresh_view()
 	_check(world.vesicles.size() == 1 and world.vesicle_count == 1, "a stable lipid ring closes through the world step used by the UI")
-	_check(world.membrane_links.is_empty(), "closed ring is no longer an open chain")
+	_check(world.membrane_links.size() == 6 and world.open_chain_count == 0, "closed ring becomes a six-link cell membrane")
 	_check(world.membrane_cell_count > 0, "closed vesicle adds movable membrane cells")
 	_check(world.painted_membrane_inside.find(1) == -1, "vesicle cells do not come from manual painting")
-	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 膜囊 1" % [world.compartment_count, world.enclosed_units], "membrane stat label reflects the lipid vesicle")
+	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 细胞 1" % [world.compartment_count, world.enclosed_units], "membrane stat label reflects the lipid vesicle")
 	_check(world.vesicled_units == 6 and world.enclosed_units >= 6, "lipid shell units are tracked as enclosed and vesicled units")
 
 	# Right click erases units; removing two shell lipids makes the vesicle
@@ -1624,7 +1624,7 @@ func _test_v15_lipid_vesicles_ui(main) -> void:
 	_check(world.vesicles.is_empty() and world.vesicle_count == 0 and world.vesicled_units == 0, "a broken lipid ring dissolves on the next step")
 	for u in world.units:
 		_check(u.vesicle_id == 0, "dissolving a vesicle releases its units")
-	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 膜囊 0" % [world.compartment_count, world.enclosed_units], "vesicle count clears in the membrane stat label")
+	_check(main._membrane_label.text == "区室  %d · 膜内 %d · 细胞 0" % [world.compartment_count, world.enclosed_units], "vesicle count clears in the membrane stat label")
 
 	# Open chain appears in world state, reports no vesicle, and resets with clear/random.
 	main._clear()
@@ -1636,7 +1636,7 @@ func _test_v15_lipid_vesicles_ui(main) -> void:
 	world.step()
 	main._refresh_view()
 	_check(world.vesicles.is_empty() and world.membrane_links.size() == 3 and world.open_chain_count == 1, "open lipid chain is tracked without forming a vesicle")
-	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "open chain keeps vesicle count at zero")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 细胞 0", "open chain keeps vesicle count at zero")
 	main._clear()
 	main._refresh_view()
 	_check(world.membrane_links.is_empty() and world.open_chain_count == 0 and world.membrane_cell_count == 0, "clear removes open lipid chains and timers")
@@ -1649,7 +1649,7 @@ func _test_v15_lipid_vesicles_ui(main) -> void:
 	main._refresh_view()
 	_check(world.vesicles.is_empty() and world.membrane_links.is_empty() and world.vesicle_count == 0 and world.vesicled_units == 0, "random seeding removes lipid vesicles and open chains")
 	_check(world.membrane_cell_count == 0 and world.painted_membrane_inside.find(1) == -1, "random seeding starts with no static or vesicle membrane")
-	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 膜囊 0", "membrane label resets after random")
+	_check(main._membrane_label.text == "区室  0 · 膜内 0 · 细胞 0", "membrane label resets after random")
 	main._select_kind(ProtoConfig.Kind.MOTE)
 	main._select_tool(ProtoConfig.Tool.SEED)
 	main._clear()
