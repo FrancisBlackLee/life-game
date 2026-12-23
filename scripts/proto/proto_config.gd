@@ -535,7 +535,7 @@ const KIND_MEMBRANE_TRANSPORT_COST := [0.0, 1.5, 4.0, 0.0, 7.0, 0.0]
 const CELL_DIVISION_MIN_SHELLS := 10
 const CELL_DIVISION_MIN_CARGO := 2
 const CELL_DIVISION_MIN_AGE := 6.0
-const CELL_DIVISION_ENERGY_RATIO := 0.30
+const CELL_DIVISION_ENERGY_RATIO := 0.15
 const CELL_DIVISION_COOLDOWN := 12.0
 const CELL_DIVISION_COST_RATIO := 0.10
 ## Gap (px) between the two daughter rings immediately after splitting.
