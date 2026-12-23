@@ -5,6 +5,7 @@ extends Control
 const ProtoConfig := preload("res://scripts/proto/proto_config.gd")
 const ProtoWorld := preload("res://scripts/proto/proto_world.gd")
 const ProtoView := preload("res://scripts/proto/proto_view.gd")
+const ProtoI18n := preload("res://scripts/proto/proto_i18n.gd")
 
 var _world: ProtoWorld
 var _view: ProtoView
@@ -16,6 +17,9 @@ var _step_accumulator: float = 0.0
 var _brush_kind: int = ProtoConfig.Kind.MOTE
 var _tool: int = ProtoConfig.Tool.SEED
 var _notice_timer: float = 0.0
+var _notice_key: String = ""
+var _notice_args: Array = []
+var _language: String = ProtoI18n.DEFAULT_LANGUAGE
 
 # Toolbar.
 var _toolbar_panel: PanelContainer
@@ -23,6 +27,7 @@ var _play_button: Button
 var _step_button: Button
 var _random_button: Button
 var _clear_button: Button
+var _lang_button: Button
 var _total_label: Label
 var _state_labels: Array = []
 var _time_label: Label
@@ -96,6 +101,7 @@ var _inspector_title: Label
 var _inspector_body: Label
 
 # Goal bar.
+var _goal_bar_panel: PanelContainer
 var _goal_mode_option: OptionButton
 var _goal_status_label: Label
 var _goal_progress: ProgressBar
@@ -108,6 +114,8 @@ func _ready() -> void:
 	_world = ProtoWorld.new()
 	theme = _build_theme()
 	_build_ui()
+	_register_translations()
+	_apply_language()
 	_view.set_world(_world)
 	_view.set_show_nutrient(_show_nutrient_button.button_pressed)
 	_view.set_show_medium(_show_medium_button.button_pressed)
@@ -166,7 +174,8 @@ func _build_ui() -> void:
 	_params_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	stage.add_child(_params_panel)
 
-	column.add_child(_build_goal_bar())
+	_goal_bar_panel = _build_goal_bar()
+	column.add_child(_goal_bar_panel)
 	column.add_child(_build_legend_row())
 
 	var hint := Label.new()
@@ -285,6 +294,7 @@ func _build_toolbar() -> PanelContainer:
 		kind_button.toggle_mode = true
 		kind_button.button_group = _kind_group
 		kind_button.custom_minimum_size = Vector2(58, 0)
+		kind_button.set_meta("tr_skip_tip", true)
 		kind_button.tooltip_text = kind_tips[i] % (i + 1)
 		kind_button.pressed.connect(_select_kind.bind(i))
 		row2.add_child(kind_button)
@@ -305,6 +315,7 @@ func _build_toolbar() -> PanelContainer:
 		tool_button.toggle_mode = true
 		tool_button.button_group = _tool_group
 		tool_button.custom_minimum_size = Vector2(58, 0)
+		tool_button.set_meta("tr_skip_tip", true)
 		tool_button.tooltip_text = tool_tips[i]
 		tool_button.pressed.connect(_select_tool.bind(i))
 		row2.add_child(tool_button)
@@ -325,6 +336,7 @@ func _build_toolbar() -> PanelContainer:
 	row2.add_child(_speed_slider)
 
 	_speed_value = _make_caption("%d 步/秒" % ProtoConfig.DEFAULT_SPEED)
+	_speed_value.set_meta("tr_skip_text", true)
 	_speed_value.custom_minimum_size = Vector2(78, 0)
 	row2.add_child(_speed_value)
 
@@ -579,12 +591,14 @@ func _build_goal_bar() -> PanelContainer:
 	panel.add_child(row)
 
 	_goal_mode_option = OptionButton.new()
-	for mode_name in ProtoConfig.GOAL_MODE_NAMES:
-		_goal_mode_option.add_item(mode_name)
+	_goal_mode_option.set_meta("tr_skip_text", true)
+	_goal_mode_option.set_meta("tr_skip_tip", true)
+	for i in ProtoConfig.GOAL_MODE_NAMES.size():
+		_goal_mode_option.add_item(_t("goal.mode.%d" % i))
 	_goal_mode_option.selected = ProtoConfig.GoalMode.PETRI_DISH
 	_goal_mode_option.focus_mode = Control.FOCUS_NONE
 	_goal_mode_option.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	_goal_mode_option.tooltip_text = "切换挑战目标（切换会重置目标计时，但保留单元与养分）"
+	_goal_mode_option.tooltip_text = _t("tip.goal_mode")
 	_goal_mode_option.item_selected.connect(_on_goal_mode_selected)
 	row.add_child(_goal_mode_option)
 
@@ -602,7 +616,8 @@ func _build_goal_bar() -> PanelContainer:
 	_goal_progress.custom_minimum_size = Vector2(170, 10)
 	_goal_progress.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_goal_progress.focus_mode = Control.FOCUS_NONE
-	_goal_progress.tooltip_text = "维持群落稳定的进度（需要 20 个活跃单元并保持 5 秒）"
+	_goal_progress.set_meta("tr_skip_tip", true)
+	_goal_progress.tooltip_text = _tf("tip.goal_progress.default", [ProtoConfig.GOAL_ACTIVE_NEEDED, ProtoConfig.GOAL_HOLD_TIME])
 	row.add_child(_goal_progress)
 
 	_notice_label = Label.new()
@@ -611,6 +626,13 @@ func _build_goal_bar() -> PanelContainer:
 	_notice_label.add_theme_font_size_override("font_size", 13)
 	_notice_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(_notice_label)
+
+	_lang_button = _make_button("English")
+	_lang_button.custom_minimum_size = Vector2(72, 0)
+	_lang_button.set_meta("tr_skip_text", true)
+	_lang_button.set_meta("tr_skip_tip", true)
+	_lang_button.pressed.connect(_on_language_pressed)
+	row.add_child(_lang_button)
 
 	return panel
 
@@ -760,12 +782,103 @@ func _build_theme() -> Theme:
 	return t
 
 
+# --- Localization ----------------------------------------------------------
+
+func _t(key: String) -> String:
+	return ProtoI18n.text(key, _language)
+
+
+func _tf(key: String, args: Array) -> String:
+	var template := _t(key)
+	if args.is_empty():
+		return template
+	return template % args
+
+
+func _tool_tip(index: int) -> String:
+	var args: Array = []
+	if index == ProtoConfig.Tool.FERTILIZE or index == ProtoConfig.Tool.DEPLETE:
+		args = [ProtoConfig.NUTRIENT_BRUSH_RADIUS, ProtoConfig.NUTRIENT_BRUSH_AMOUNT]
+	elif index == ProtoConfig.Tool.FEED:
+		args = [ProtoConfig.COMPLEX_BRUSH_RADIUS, ProtoConfig.COMPLEX_BRUSH_AMOUNT]
+	return _tf("tip.tool.%d" % index, args)
+
+
+func _register_translations() -> void:
+	for node in find_children("*", "Control", true, false):
+		var control := node as Control
+		if control == null:
+			continue
+		if control is Label or control is Button:
+			if not control.has_meta("tr_skip_text"):
+				var source_text := ""
+				if control is Label:
+					source_text = (control as Label).text
+				else:
+					source_text = (control as Button).text
+				if not source_text.is_empty():
+					control.set_meta("tr_source_text", source_text)
+		if not control.has_meta("tr_skip_tip") and not control.tooltip_text.is_empty():
+			control.set_meta("tr_source_tip", control.tooltip_text)
+
+
+func _apply_language() -> void:
+	for node in find_children("*", "Control", true, false):
+		var control := node as Control
+		if control == null:
+			continue
+		if control.has_meta("tr_source_text"):
+			var source_text: String = str(control.get_meta("tr_source_text"))
+			if control is Label:
+				(control as Label).text = ProtoI18n.literal(source_text, _language)
+			elif control is Button:
+				(control as Button).text = ProtoI18n.literal(source_text, _language)
+		if control.has_meta("tr_source_tip"):
+			var source_tip: String = str(control.get_meta("tr_source_tip"))
+			control.tooltip_text = ProtoI18n.literal(source_tip, _language)
+	for i in _kind_buttons.size():
+		var kind_button: Button = _kind_buttons[i]
+		kind_button.tooltip_text = _tf("tip.kind.%d" % i, [i + 1])
+	for i in _tool_buttons.size():
+		var tool_button: Button = _tool_buttons[i]
+		tool_button.tooltip_text = _tool_tip(i)
+	_rebuild_goal_mode_items()
+	_goal_mode_option.tooltip_text = _t("tip.goal_mode")
+	_lang_button.text = ProtoI18n.language_button_label(_language)
+	_lang_button.tooltip_text = _t("tip.lang")
+	_play_button.text = _t("action.pause") if _running else _t("action.start")
+	_speed_value.text = _tf("speed.value", [_speed])
+	if _notice_timer > 0.0 and _notice_key != "":
+		_notice_label.text = _tf(_notice_key, _notice_args)
+	get_window().title = _t("window.title")
+	_update_stats()
+
+
+func _rebuild_goal_mode_items() -> void:
+	var mode_index: int = ProtoConfig.GoalMode.PETRI_DISH
+	if _world != null:
+		mode_index = clampi(_world.goal_mode, 0, ProtoConfig.GOAL_MODE_NAMES.size() - 1)
+	_goal_mode_option.clear()
+	for i in ProtoConfig.GOAL_MODE_NAMES.size():
+		_goal_mode_option.add_item(_t("goal.mode.%d" % i))
+	_goal_mode_option.select(mode_index)
+
+
+func _on_language_pressed() -> void:
+	_set_language("en" if _language == "zh" else "zh")
+
+
+func _set_language(language: String) -> void:
+	_language = ProtoI18n.normalize(language)
+	_apply_language()
+
+
 # --- Actions ---------------------------------------------------------------
 
 func _set_running(running: bool) -> void:
 	_running = running
 	_step_accumulator = 0.0
-	_play_button.text = "暂停" if running else "开始"
+	_play_button.text = _t("action.pause") if running else _t("action.start")
 
 
 func _toggle_running() -> void:
@@ -822,23 +935,23 @@ func _refresh_view() -> void:
 
 
 func _update_stats() -> void:
-	_total_label.text = "单元  %d" % _world.unit_count()
+	_total_label.text = _tf("total", [_world.unit_count()])
 	for i in ProtoConfig.STATE_COUNT:
 		var label: Label = _state_labels[i]
-		label.text = "%s  %d" % [ProtoConfig.STATE_NAMES[i], _world.state_counts[i]]
-	_time_label.text = "时间  %.1f s" % _world.time
-	_nutrient_label.text = "养分  %d%%" % int(roundf(_world.average_nutrient() * 100.0))
-	_max_generation_label.text = "世代  %d" % _world.max_generation
-	_lineage_label.text = "谱系  %d" % _world.living_lineages
+		label.text = _tf("state", [_t("state.%d" % i), _world.state_counts[i]])
+	_time_label.text = _tf("time", [_world.time])
+	_nutrient_label.text = _tf("nutrient", [int(roundf(_world.average_nutrient() * 100.0))])
+	_max_generation_label.text = _tf("generation", [_world.max_generation])
+	_lineage_label.text = _tf("lineage", [_world.living_lineages])
 	if _world.native_available and _world.native_enabled:
-		_native_label.text = "内核  原生C++"
+		_native_label.text = _t("native_cpp")
 		_native_label.add_theme_color_override("font_color", ProtoConfig.COLOR_ACCENT)
 	else:
-		_native_label.text = "内核  GDScript"
+		_native_label.text = _t("native_gdscript")
 		_native_label.add_theme_color_override("font_color", ProtoConfig.COLOR_WARN)
-	_membrane_label.text = "区室  %d · 膜内 %d · 细胞 %d" % [_world.compartment_count, _world.enclosed_units, _world.vesicle_count]
-	_cell_label.text = "内腔  %d · 池能 %.0f · 达标 %d" % [_world.cell_cargo_units, _world.cell_energy_total, _world.cell_qualified_count]
-	_signal_label.text = "信号  %d%% · 感应 %d" % [int(roundf(_world.average_signal() * 100.0)), _world.quorum_units]
+	_membrane_label.text = _tf("membrane", [_world.compartment_count, _world.enclosed_units, _world.vesicle_count])
+	_cell_label.text = _tf("cell", [_world.cell_cargo_units, _world.cell_energy_total, _world.cell_qualified_count])
+	_signal_label.text = _tf("signal", [int(roundf(_world.average_signal() * 100.0)), _world.quorum_units])
 	_update_evolution_display()
 	_update_goal_display()
 	_refresh_inspector()
@@ -847,30 +960,30 @@ func _update_stats() -> void:
 func _update_evolution_display() -> void:
 	var mg: PackedFloat32Array = _world.mean_genes
 	if _world.particle_conservation:
-		_evolution_history_label.text = "粒子数量守恒 · 接合 %d · 现存谱系 %d" % [
+		_evolution_history_label.text = _tf("evolution.conserved", [
 			_world.conjugations, _world.living_lineages,
-		]
+		])
 	else:
-		_evolution_history_label.text = "出生 %d · 衰老 %d · 接合 %d · 最大世代 %d · 现存谱系 %d" % [
+		_evolution_history_label.text = _tf("evolution.legacy", [
 			_world.births, _world.deaths, _world.conjugations,
 			_world.max_generation, _world.living_lineages,
-		]
-	_evolution_genes_label.text = "平均基因：效率 %.2f · 运动 %.2f · 繁殖 %.2f · 寿命 %.2f" % [
+		])
+	_evolution_genes_label.text = _tf("evolution.genes", [
 		mg[ProtoConfig.Gene.EFFICIENCY], mg[ProtoConfig.Gene.MOTILITY],
 		mg[ProtoConfig.Gene.FECUNDITY], mg[ProtoConfig.Gene.LONGEVITY],
-	]
+	])
 	if _world.dominant_lineage_count <= 0:
-		_evolution_dominant_label.text = "优势谱系：—"
+		_evolution_dominant_label.text = _t("evolution.no_dominant")
 	else:
-		_evolution_dominant_label.text = "优势谱系 #%d：%d 个单元 · 平均世代 %.1f" % [
+		_evolution_dominant_label.text = _tf("evolution.dominant", [
 			_world.dominant_lineage_id, _world.dominant_lineage_count,
 			_world.dominant_lineage_mean_generation,
-		]
-	_evolution_molecules_label.text = "复杂养分 %d%% · 集合体 %d（%d 单元） · 吸收 %.1f · 分解 %.1f · 排泄 %.1f" % [
+		])
+	_evolution_molecules_label.text = _tf("evolution.molecules", [
 		int(roundf(_world.average_complex() * 100.0)),
 		_world.aggregate_count, _world.aggregated_units,
 		_world.uptake_total, _world.digest_total, _world.excrete_total,
-	]
+	])
 
 
 func _update_goal_display() -> void:
@@ -892,91 +1005,95 @@ func _update_goal_display() -> void:
 	var evo_gen: int = ProtoConfig.GOAL_EVOLUTION_GENERATION
 	var evo_count: int = _world.conjugations if conserved else _world.evolved_count
 	if is_oasis:
-		_goal_progress.tooltip_text = "绿洲挑战进度（四个象限各需至少 %d 个活跃单元并保持 %.0f 秒）" % [per_quadrant, hold]
+		_goal_progress.tooltip_text = _tf("goal.tip.oasis", [per_quadrant, hold])
 	elif is_evolution:
 		if conserved:
-			_goal_progress.tooltip_text = "演化挑战进度（粒子数量守恒下，至少完成 %d 次接合并保持 %.0f 秒）" % [evo_need, hold]
+			_goal_progress.tooltip_text = _tf("goal.tip.evolution_conserved", [evo_need, hold])
 		else:
-			_goal_progress.tooltip_text = "演化挑战进度（至少 %d 个单元达到第 %d 代并保持 %.0f 秒）" % [evo_need, evo_gen, hold]
+			_goal_progress.tooltip_text = _tf("goal.tip.evolution_legacy", [evo_need, evo_gen, hold])
 	elif is_cell:
-		_goal_progress.tooltip_text = "细胞挑战进度（至少 %d 个具有 ≥%d 膜粒且内腔 ≥%d 个非膜粒单元的细胞并保持 %.0f 秒）" % [cell_need, cell_shells, cell_cargo, hold]
+		_goal_progress.tooltip_text = _tf("goal.tip.cell", [cell_need, cell_shells, cell_cargo, hold])
 	else:
-		_goal_progress.tooltip_text = "维持群落稳定的进度（需要 %d 个活跃单元并保持 %.0f 秒）" % [needed, hold]
+		_goal_progress.tooltip_text = _tf("goal.tip.petri", [needed, hold])
 	match _world.goal_state:
 		ProtoConfig.Goal.IN_PROGRESS:
 			progress = _world.goal_timer
 			if _world.unit_count() == 0:
 				if is_evolution:
 					if conserved:
-						text = "等待播种 · 接合≥%d %d/%d" % [evo_need, 0, evo_need]
+						text = _tf("goal.wait.evolution_conserved", [evo_need, 0, evo_need])
 					else:
-						text = "等待播种 · 世代≥%d %d/%d" % [evo_gen, 0, evo_need]
+						text = _tf("goal.wait.evolution_legacy", [evo_gen, 0, evo_need])
 				elif is_cell:
-					text = "等待播种 · 达标细胞 0/%d" % cell_need
+					text = _tf("goal.wait.cell", [cell_need])
 				else:
-					text = "等待播种 · 活跃 0/%d" % needed
+					text = _tf("goal.wait.other", [needed])
 				color = ProtoConfig.COLOR_DIM
 			elif _world.active_count == 0 and _world.dormant_timer > 0.0:
 				if is_oasis:
-					text = "休眠倒计时 %.1f/%.1f s" % [_world.dormant_timer, dormant]
+					text = _tf("goal.dormant.oasis", [_world.dormant_timer, dormant])
 				elif is_evolution:
 					if conserved:
-						text = "接合≥%d %d/%d · 休眠倒计时 %.1f/%.1f s" % [evo_need, evo_count, evo_need, _world.dormant_timer, dormant]
+						text = _tf("goal.dormant.evolution_conserved", [evo_need, evo_count, evo_need, _world.dormant_timer, dormant])
 					else:
-						text = "世代≥%d %d/%d · 休眠倒计时 %.1f/%.1f s" % [evo_gen, evo_count, evo_need, _world.dormant_timer, dormant]
+						text = _tf("goal.dormant.evolution_legacy", [evo_gen, evo_count, evo_need, _world.dormant_timer, dormant])
 				elif is_cell:
-					text = "达标细胞 %d/%d · 休眠倒计时 %.1f/%.1f s" % [_world.cell_qualified_count, cell_need, _world.dormant_timer, dormant]
+					text = _tf("goal.dormant.cell", [_world.cell_qualified_count, cell_need, _world.dormant_timer, dormant])
 				else:
-					text = "活跃 0/%d · 休眠倒计时 %.1f/%.1f s" % [needed, _world.dormant_timer, dormant]
+					text = _tf("goal.dormant.other", [needed, _world.dormant_timer, dormant])
 				color = ProtoConfig.COLOR_WARN
 			elif is_oasis:
 				var q: Array = _world.quadrant_active
-				text = "象限 %d/%d · %d/%d · %d/%d · %d/%d · 连续维持 %.1f/%.1f s" % [
+				text = _tf("goal.active.oasis", [
 					q[0], per_quadrant, q[1], per_quadrant, q[2], per_quadrant, q[3], per_quadrant,
-					_world.goal_timer, hold
-				]
+					_world.goal_timer, hold,
+				])
 			elif is_evolution:
 				if conserved:
-					text = "接合≥%d %d/%d · 连续维持 %.1f/%.1f s" % [evo_need, evo_count, evo_need, _world.goal_timer, hold]
+					text = _tf("goal.active.evolution_conserved", [evo_need, evo_count, evo_need, _world.goal_timer, hold])
 				else:
-					text = "世代≥%d %d/%d · 连续维持 %.1f/%.1f s" % [evo_gen, evo_count, evo_need, _world.goal_timer, hold]
+					text = _tf("goal.active.evolution_legacy", [evo_gen, evo_count, evo_need, _world.goal_timer, hold])
 			elif is_cell:
-				text = "达标细胞 %d/%d · 最大膜粒 %d/%d · 最大内腔 %d/%d · 连续维持 %.1f/%.1f s" % [
+				text = _tf("goal.active.cell", [
 					_world.cell_qualified_count, cell_need, _world.largest_cell_shells, cell_shells,
 					_world.largest_cell_cargo, cell_cargo, _world.goal_timer, hold,
-				]
+				])
 			else:
-				text = "活跃 %d/%d · 连续维持 %.1f/%.1f s" % [_world.active_count, needed, _world.goal_timer, hold]
+				text = _tf("goal.active.other", [_world.active_count, needed, _world.goal_timer, hold])
 		ProtoConfig.Goal.SUCCEEDED:
 			if is_oasis:
-				text = "绿洲达成 ✓ · 可继续自由观察"
+				text = _t("goal.success.oasis")
 			elif is_evolution:
-				text = "演化形成 ✓ · 可继续自由观察"
+				text = _t("goal.success.evolution")
 			elif is_cell:
-				text = "细胞形成 ✓ · 可继续自由观察"
+				text = _t("goal.success.cell")
 			else:
-				text = "群落稳定 ✓ · 可继续自由观察"
+				text = _t("goal.success.other")
 			color = ProtoConfig.COLOR_GOOD
 			progress = hold
 		ProtoConfig.Goal.EXTINCT:
-			text = "失败：单元灭绝 · 按「随机播种」重来"
+			text = _t("goal.extinct")
 			color = ProtoConfig.COLOR_BAD
 		ProtoConfig.Goal.DORMANT:
-			text = "失败：系统休眠（连续 %.0f 秒无活跃单元）· 按「随机播种」重来" % dormant
+			text = _tf("goal.dormant_fail", [dormant])
 			color = ProtoConfig.COLOR_BAD
 	_goal_status_label.text = text
 	_goal_status_label.add_theme_color_override("font_color", color)
 	_goal_progress.value = progress
 
 
-func _show_notice(text: String) -> void:
-	_notice_label.text = text
+func _show_notice_key(key: String, args: Array = []) -> void:
+	_notice_key = key
+	_notice_args = args
+	_notice_label.text = _tf(key, args)
 	_notice_timer = 2.5
 
 
 func _clear_notice() -> void:
 	_notice_label.text = ""
 	_notice_timer = 0.0
+	_notice_key = ""
+	_notice_args = []
 
 
 # --- Signal handlers -------------------------------------------------------
@@ -1014,22 +1131,23 @@ func _refresh_inspector() -> void:
 		return
 	var counts: Array = info["cargo_counts"]
 	var center: Vector2 = info["center"]
-	_inspector_title.text = "细胞 #%d · %d 膜粒%s" % [info["id"], info["shells"], " · 达标" if info["qualified"] else ""]
-	_inspector_body.text = "内腔 %d 个单元（球粒 %d · 杆体 %d · 片体 %d · 孢子 %d · 晶粒 %d）\n胞质能 %.1f / %.1f · 年龄 %.1f s · 谱系 #%d\n中心 (%.0f, %.0f) · 包围半径 %.0f" % [
+	var qualified: String = _t("inspector.qualified") if info["qualified"] else ""
+	_inspector_title.text = _tf("inspector.title", [info["id"], info["shells"], qualified])
+	_inspector_body.text = _tf("inspector.body", [
 		info["cargo"], counts[ProtoConfig.Kind.MOTE], counts[ProtoConfig.Kind.ROD], counts[ProtoConfig.Kind.PLATE], counts[ProtoConfig.Kind.SPORE], counts[ProtoConfig.Kind.CRYSTAL],
 		info["energy_pool"], info["energy_capacity"], info["age"], info["colony_id"],
 		center.x, center.y, info["radius"],
-	]
+	])
 	_inspector_panel.visible = true
 
 
 func _on_limit_reached() -> void:
-	_show_notice("已达单元上限 %d，无法继续播种" % ProtoConfig.MAX_UNITS)
+	_show_notice_key("notice.limit", [ProtoConfig.MAX_UNITS])
 
 
 func _on_speed_changed(value: float) -> void:
 	_speed = clampi(int(round(value)), ProtoConfig.SPEED_MIN, ProtoConfig.SPEED_MAX)
-	_speed_value.text = "%d 步/秒" % _speed
+	_speed_value.text = _tf("speed.value", [_speed])
 
 
 func _on_wrap_toggled(enabled: bool) -> void:

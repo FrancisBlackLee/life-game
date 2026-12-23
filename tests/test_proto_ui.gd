@@ -92,6 +92,7 @@ func _run() -> void:
 	await _test_v14_layout(main)
 	await _test_v017_conservation_ui(main)
 	await _test_v022_cell_ui(main)
+	await _test_v023_language_ui(main)
 
 	main.queue_free()
 	await process_frame
@@ -1634,6 +1635,114 @@ func _test_v022_cell_ui(main) -> void:
 	_check(world.goal_state == ProtoConfig.Goal.SUCCEEDED and main._goal_status_label.text == "细胞形成 ✓ · 可继续自由观察", "v0.22 cell challenge reports success in the UI")
 	main._inspect_button.button_pressed = false
 	_check(not main._inspect_mode and not view.inspect_mode and main._selected_cell_id == 0 and not main._inspector_panel.visible, "v0.22 toggling the inspector off clears selection")
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.PETRI_DISH)
+	main._clear()
+
+
+func _has_cjk(text: String) -> bool:
+	for i in text.length():
+		var c := text.unicode_at(i)
+		if (c >= 0x4E00 and c <= 0x9FFF) or (c >= 0x3000 and c <= 0x303F) or (c >= 0xFF00 and c <= 0xFFEF):
+			return true
+	return false
+
+
+func _test_v023_language_ui(main) -> void:
+	var view = main._view
+	var world = main._world
+	_check(main._language == "zh", "v0.23 default UI language is Chinese")
+	_check(main._lang_button != null and main._lang_button.text == "English" and main._goal_bar_panel.is_ancestor_of(main._lang_button), "v0.23 goal bar has an English toggle button")
+	_check(main._lang_button.tooltip_text == "切换到英文界面", "v0.23 Chinese language tooltip")
+	main._clear()
+	_quiet_eco(main)
+	world.vesicles_enabled = true
+	world.reset_vesicles()
+	world.reset_membranes()
+	world.brownian_enabled = false
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.CELL)
+	var center := Vector2(world.width * 0.5, world.height * 0.5)
+	for i in 8:
+		var angle: float = -PI * 0.5 + TAU * float(i) / 8.0
+		world.spawn_unit(ProtoConfig.Kind.LIPID, center + Vector2(cos(angle), sin(angle)) * 32.0, 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 3:
+		world.spawn_unit(ProtoConfig.Kind.MOTE, center + Vector2(-6.0 + 6.0 * i, 0.0), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 240:
+		world.step()
+		if not world.vesicles.is_empty():
+			break
+	main._refresh_view()
+	_check(world.vesicles.size() == 1, "v0.23 precondition: cell exists for English inspector")
+	main._inspect_button.button_pressed = true
+	main._on_cell_picked(world.vesicles[0].id)
+	var units_before: int = world.unit_count()
+	var time_before: float = world.time
+	var goal_before: int = world.goal_mode
+	var tool_before: int = main._tool
+	var kind_before: int = main._brush_kind
+	var zh_history: String = main._evolution_history_label.text
+	var zh_goal: String = main._goal_status_label.text
+	var zh_title: String = main._inspector_title.text
+	var zh_body: String = main._inspector_body.text
+	var zh_membrane: String = main._membrane_label.text
+	main._lang_button.pressed.emit()
+	_check(main._language == "en" and main._lang_button.text == "中文", "v0.23 toggle switches to English and button label becomes 中文")
+	_check(main._play_button.text == "Start" and main._tool_buttons[0].text == "Seed" and main._tool_buttons[3].text == "Feed", "v0.23 buttons translate to English")
+	_check(main._kind_buttons[0].text == "Mote" and main._kind_buttons[5].text == "Lipid" and main._membrane_label.text.begins_with("Compartments") and main._cell_label.text.begins_with("Lumen"), "v0.23 kinds and stats translate to English")
+	_check(main._goal_mode_option.item_count == 4 and main._goal_mode_option.get_item_text(3) == "Cell Challenge" and main._goal_mode_option.selected == ProtoConfig.GoalMode.CELL, "v0.23 goal selector items translate and keep selection")
+	_check(main._goal_status_label.text.contains("Qualified cells 1/1") and main._goal_status_label.text.contains("Max shells 8/8") and main._goal_status_label.text.contains("Max cargo 3/3"), "v0.23 goal progress translates to English with same numbers")
+	_check(main._goal_progress.tooltip_text.contains("Cell Challenge progress"), "v0.23 goal tooltip translates to English")
+	_check(main._evolution_history_label.text.begins_with("Particle conservation") and main._evolution_genes_label.text.begins_with("Mean genes:"), "v0.23 evolution rows translate to English")
+	_check(main._inspector_title.text.begins_with("Cell #%d" % world.vesicles[0].id) and main._inspector_title.text.contains("Qualified"), "v0.23 inspector title translates to English")
+	_check(main._inspector_body.text.contains("Lumen 3 units") and main._inspector_body.text.contains("Cytoplasmic energy"), "v0.23 inspector body translates to English")
+	_check(main._kind_buttons[0].tooltip_text.contains("Hotkey 1") and main._kind_buttons[5].tooltip_text.contains("Lipid (membrane former)"), "v0.23 kind tooltips translate to English")
+	_check(main._tool_buttons[1].tooltip_text.contains("radius") and main._inspect_button.tooltip_text.begins_with("When enabled"), "v0.23 tool and inspector tooltips translate to English")
+	main._show_notice_key("notice.limit", [ProtoConfig.MAX_UNITS])
+	_check(main._notice_label.text.contains("Unit cap") and not _has_cjk(main._notice_label.text), "v0.23 dynamic notice translates to English")
+	main._clear_notice()
+	main._speed = 42
+	main._on_speed_changed(42.0)
+	_check(main._speed_value.text == "42 steps/s", "v0.23 speed readout translates to English")
+	main._speed = ProtoConfig.DEFAULT_SPEED
+	main._on_speed_changed(float(ProtoConfig.DEFAULT_SPEED))
+	_check(world.unit_count() == units_before and _near(world.time, time_before) and world.goal_mode == goal_before and main._tool == tool_before and main._brush_kind == kind_before, "v0.23 language switch preserves world and tool state")
+	_check(not _has_cjk(root.title), "v0.23 window title is English in English mode")
+	for node in main.find_children("*", "Control", true, false):
+		var c := node as Control
+		if c == null or c == main._lang_button:
+			continue
+		_check(not _has_cjk(c.tooltip_text), "v0.23 English tooltip has no Chinese: %s" % c.tooltip_text)
+		if c is Label:
+			_check(not _has_cjk((c as Label).text), "v0.23 English label has no Chinese: %s" % (c as Label).text)
+		elif c is Button and not (c is OptionButton):
+			_check(not _has_cjk((c as Button).text), "v0.23 English button has no Chinese: %s" % (c as Button).text)
+	for i in main._goal_mode_option.item_count:
+		_check(not _has_cjk(main._goal_mode_option.get_item_text(i)), "v0.23 English goal option has no Chinese")
+	main._params_button.button_pressed = true
+	main._evolution_button.button_pressed = true
+	for win_size in [Vector2i(1080, 700), Vector2i(1280, 800)]:
+		root.size = win_size
+		for i in 4:
+			await process_frame
+		var toolbar_rect: Rect2 = main._toolbar_panel.get_global_rect()
+		_check(_all_controls_fit(main._toolbar_panel, toolbar_rect, "toolbar-v23@%dx%d" % [win_size.x, win_size.y]) == 0, "v0.23 English toolbar fits at %dx%d" % [win_size.x, win_size.y])
+		var goal_rect: Rect2 = main._goal_bar_panel.get_global_rect()
+		_check(_all_controls_fit(main._goal_bar_panel, goal_rect, "goalbar-v23@%dx%d" % [win_size.x, win_size.y]) == 0, "v0.23 English goal bar fits at %dx%d" % [win_size.x, win_size.y])
+		var panel_rect: Rect2 = main._params_panel.get_global_rect()
+		_check(panel_rect.end.x <= main.size.x + 0.5 and panel_rect.end.y <= main.size.y + 0.5, "v0.23 English params panel stays inside the window at %dx%d" % [win_size.x, win_size.y])
+		_check(panel_rect.position.x >= view.get_global_rect().end.x - 0.5, "v0.23 English params panel still docks right of the view at %dx%d" % [win_size.x, win_size.y])
+		_check(view.size.x >= 480.0 - 0.5 and view.size.y >= 260.0 - 0.5, "v0.23 English board keeps usable size at %dx%d" % [win_size.x, win_size.y])
+	root.size = Vector2i(1280, 800)
+	for i in 4:
+		await process_frame
+	main._lang_button.pressed.emit()
+	_check(main._language == "zh" and main._lang_button.text == "English", "v0.23 toggle returns to Chinese")
+	_check(main._play_button.text == "开始" and main._tool_buttons[3].text == "投喂" and main._kind_buttons[0].text == "球粒", "v0.23 Chinese static labels restored")
+	_check(main._goal_mode_option.get_item_text(3) == "细胞挑战" and main._goal_status_label.text == zh_goal, "v0.23 Chinese goal text restored with same progress")
+	_check(main._inspector_title.text == zh_title and main._inspector_body.text == zh_body and main._membrane_label.text == zh_membrane and main._evolution_history_label.text == zh_history, "v0.23 Chinese inspector, stats and evolution text restored")
+	_check(main._goal_mode_option.selected == ProtoConfig.GoalMode.CELL, "v0.23 goal selection survives round-trip language switch")
+	main._inspect_button.button_pressed = false
+	main._params_button.button_pressed = false
+	main._evolution_button.button_pressed = false
 	_select_goal_via_ui(main, ProtoConfig.GoalMode.PETRI_DISH)
 	main._clear()
 
