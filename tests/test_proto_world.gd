@@ -99,6 +99,7 @@ func _run() -> void:
 	_test_v017_lipid_interactions()
 	_test_v018_flexible_cells()
 	_test_v019_passage_and_aggregate_brownian()
+	_test_v020_membrane_retention_and_openmp()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -4160,9 +4161,17 @@ func _test_v015_lipid_membranes() -> void:
 	_check(sw._point_in_polygon(c_local, spoly), "inward-moving unit crosses the cell membrane")
 	sw._sync_vesicle_geometry()
 	_check(cargo2.vesicle_id == sv.id and sv.members.has(cargo2.id), "unit that crossed inward becomes a member")
-	# Inside, moving outward: crosses back out.
+	# Inside, moving outward: newly enclosed cargo gets a short grace period,
+	# then crosses back out once the grace has elapsed.
 	cargo2.pos = sorigin + edge_mid - outward * (cargo2.radius + 8.0)
 	cargo2.vel = outward * 80.0
+	cargo2.membrane_entry_grace = ProtoConfig.MEMBRANE_ENTRY_COOLDOWN
+	sw._apply_membrane_permeability(cargo2)
+	c_local = cargo2.pos - sorigin
+	_check(sw._point_in_polygon(c_local, spoly), "entry grace keeps freshly captured cargo inside the membrane")
+	cargo2.pos = sorigin + edge_mid - outward * (cargo2.radius + 8.0)
+	cargo2.vel = outward * 80.0
+	cargo2.membrane_entry_grace = 0.0
 	sw._apply_membrane_permeability(cargo2)
 	c_local = cargo2.pos - sorigin
 	_check(not sw._point_in_polygon(c_local, spoly), "outward-moving unit crosses the cell membrane")
@@ -4587,6 +4596,73 @@ func _test_v019_passage_and_aggregate_brownian() -> void:
 		plain_total += ((p1.pos + p2.pos) * 0.5).distance_to(center)
 	_check(boosted_total > plain_total * 1.25, "touching pair receives a larger shared Brownian center-of-mass walk")
 	_check(last_boosted.snapshot() == last_boosted.snapshot(), "v0.19 aggregate Brownian stays deterministic per world")
+
+
+func _test_v020_membrane_retention_and_openmp() -> void:
+	_check(ProtoConfig.MEMBRANE_ENTRY_COOLDOWN > 0.0 and ProtoConfig.MEMBRANE_EXIT_COOLDOWN > 0.0, "v0.20 adds membrane entry and exit grace timers")
+	_check(ProtoConfig.MEMBRANE_PERMEATION_MARGIN >= 36.0 and ProtoConfig.MEMBRANE_ENTRY_INSET > 0.0 and ProtoConfig.MEMBRANE_ENTRY_SPEED > 0.0, "v0.20 widens capture reach and defines entry placement and speed")
+	var sw: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(sw, Vector2(640, 400), 6, 24.0, 0.6)
+	for i in 120:
+		sw.step()
+		if not sw.vesicles.is_empty():
+			break
+	_check(sw.vesicles.size() == 1, "v0.20 precondition: cell closes")
+	var sv = sw.vesicles[0]
+	var by_id: Dictionary = sw._unit_map()
+	var poly: PackedVector2Array = sw._cell_polygon_local(sv, by_id)
+	var origin: Vector2 = by_id[sv.shell_ids[0]].pos
+	var centroid := Vector2.ZERO
+	for p in poly:
+		centroid += p
+	centroid /= float(poly.size())
+	var edge_mid: Vector2 = (poly[0] + poly[1]) * 0.5
+	var outward: Vector2 = (edge_mid - centroid).normalized()
+	var cargo = sw.spawn_unit(ProtoConfig.Kind.MOTE, origin + edge_mid + outward * 20.0, 0.4, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	sw.step()
+	_check(sw._point_in_polygon(cargo.pos - origin, poly) and cargo.vesicle_id == sv.id, "a unit that reaches the cell membrane is captured into the interior")
+	_check(cargo.membrane_entry_grace > 0.0, "freshly captured cargo receives an entry grace period")
+	# Strong outward push during grace does not let cargo leave.
+	cargo.pos = origin + edge_mid - outward * (cargo.radius + 6.0)
+	cargo.vel = outward * 90.0
+	cargo.membrane_entry_grace = ProtoConfig.MEMBRANE_ENTRY_COOLDOWN
+	sw._apply_membrane_permeability(cargo)
+	_check(sw._point_in_polygon(cargo.pos - origin, poly) and cargo.vel.dot(outward) <= 0.001, "entry grace softly contains cargo even against a fast outward push")
+	# Slow outward drift never leaks out once grace has elapsed.
+	cargo.pos = origin + edge_mid - outward * (cargo.radius + 6.0)
+	cargo.vel = outward * 20.0
+	cargo.membrane_entry_grace = 0.0
+	sw._apply_membrane_permeability(cargo)
+	_check(sw._point_in_polygon(cargo.pos - origin, poly) and cargo.vel.dot(outward) <= 0.001, "slow outward drift is contained by the membrane")
+	# Fast outward movement after grace exits and sets an exit cooldown.
+	cargo.pos = origin + edge_mid - outward * (cargo.radius + 6.0)
+	cargo.vel = outward * 90.0
+	sw._apply_membrane_permeability(cargo)
+	_check(not sw._point_in_polygon(cargo.pos - origin, poly) and cargo.vesicle_id == 0 and cargo.membrane_exit_grace > 0.0, "fast outward movement after grace exits the cell and starts exit cooldown")
+	# During exit cooldown the unit cannot immediately re-enter.
+	cargo.pos = origin + edge_mid + outward * 20.0
+	cargo.vel = -outward * 30.0
+	sw._apply_membrane_permeability(cargo)
+	_check(not sw._point_in_polygon(cargo.pos - origin, poly), "exit cooldown prevents instant recapture")
+	cargo.membrane_exit_grace = 0.0
+	sw._apply_membrane_permeability(cargo)
+	_check(sw._point_in_polygon(cargo.pos - origin, poly) and cargo.vesicle_id == sv.id, "unit is recaptured after exit cooldown expires")
+	# Membrane motion that briefly leaves a member outside pulls it back in;
+	# a far teleport releases membership instead.
+	cargo.pos = origin + edge_mid + outward * 15.0
+	cargo.vel = Vector2.ZERO
+	cargo.membrane_exit_grace = 0.0
+	sw._sync_vesicle_geometry()
+	_check(sw._point_in_polygon(cargo.pos - origin, poly) and cargo.vesicle_id == sv.id, "membrane motion briefly leaving a member outside pulls it back inside")
+	cargo.pos = origin + edge_mid + outward * 200.0
+	cargo.vesicle_id = sv.id
+	sw._sync_vesicle_geometry()
+	_check(cargo.vesicle_id == 0, "a far teleport out of the cell releases cargo membership")
+	var native_world: ProtoWorld = _vesicle_world()
+	if native_world.native_available and native_world._native != null:
+		_check(native_world._native.has_method("get_openmp_thread_count"), "native extension exposes OpenMP thread information")
+		_check(int(native_world._native.call("get_openmp_thread_count")) >= 0, "native OpenMP thread query returns a non-negative count")
+	_check(native_world.snapshot() == native_world.snapshot(), "v0.20 membrane timers keep snapshots deterministic")
 
 
 func _sum_float_array(values: PackedFloat32Array) -> float:

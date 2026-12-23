@@ -46,3 +46,13 @@ set_target_properties(proto_native PROPERTIES
     PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     POSITION_INDEPENDENT_CODE ON
 )
+
+# v0.20: OpenMP multithreading for the native kernels (optional fallback).
+find_package(OpenMP)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(proto_native PRIVATE OpenMP::OpenMP_CXX)
+    target_compile_definitions(proto_native PRIVATE PROTO_NATIVE_OPENMP=1)
+    message(STATUS "ProtoNative: OpenMP enabled (${OpenMP_CXX_FLAGS})")
+else()
+    message(WARNING "ProtoNative: OpenMP not found; building serial kernels")
+endif()

@@ -483,7 +483,18 @@ const MEMBRANE_CHAIN_CLOSE_RANGE := 120.0
 ## particles can slip through lipid clusters and cell membranes instead of
 ## being repelled away by a wall of lipid shells.
 const LIPID_NONLIPID_FORCE_SCALE := 0.0
-const MEMBRANE_PERMEATION_MARGIN := 28.0
+const MEMBRANE_PERMEATION_MARGIN := 36.0
+## v0.20: a non-lipid unit that enters or becomes enclosed by a cell gets a
+## short grace period before it may actively exit again. Inside a cell the
+## membrane softly contains it: slow outward Brownian drift cannot leak out
+## through the polygon; exiting requires sustained outward speed and reaching
+## the edge after the grace period. Outside, a cooldown prevents instant
+## recapture after an exit.
+const MEMBRANE_ENTRY_COOLDOWN := 0.8
+const MEMBRANE_EXIT_COOLDOWN := 0.6
+const MEMBRANE_ENTRY_INSET := 10.0
+const MEMBRANE_ENTRY_SPEED := 18.0
+const MEMBRANE_EXIT_CLEARANCE := 8.0
 ## A unit already inside a cell needs at least this speed toward the edge to
 ## be pushed out through the membrane, so gentle Brownian motion does not eject
 ## newly entered units on the next step.

@@ -61,6 +61,9 @@ class Unit:
 	var colony_age: float = 0.0
 	# v0.14 mobile vesicle membership (0 = free).
 	var vesicle_id: int = 0
+	# v0.20 membrane capture/retention timers for non-lipid units.
+	var membrane_entry_grace: float = 0.0
+	var membrane_exit_grace: float = 0.0
 
 
 ## v0.14 mobile membrane sac. Its cell mask is rasterized into membrane_inside
@@ -213,9 +216,6 @@ var particle_conservation: bool = ProtoConfig.PARTICLE_CONSERVATION_DEFAULT
 
 
 func _init(enabled_brownian: bool = true, enabled_signal: bool = true, enabled_complex_regrowth: bool = true, enabled_vesicles: bool = true, enabled_conservation: bool = true) -> void:
-	native_available = ClassDB.class_exists("ProtoNative")
-	if native_available:
-		_native = ClassDB.instantiate("ProtoNative")
 	brownian_enabled = enabled_brownian
 	signal_enabled = enabled_signal
 	complex_regrowth_enabled = enabled_complex_regrowth
@@ -227,6 +227,9 @@ func _init(enabled_brownian: bool = true, enabled_signal: bool = true, enabled_c
 	reset_vesicles()
 	reset_membranes()
 	reset_signal()
+	native_available = ClassDB.class_exists("ProtoNative")
+	if native_available:
+		_native = ClassDB.instantiate("ProtoNative")
 
 
 func set_threading(enabled: bool, count: int = 0) -> void:
@@ -465,6 +468,8 @@ func reset_vesicles() -> void:
 	_ring_timers.clear()
 	for unit in units:
 		unit.vesicle_id = 0
+		unit.membrane_entry_grace = 0.0
+		unit.membrane_exit_grace = 0.0
 
 
 ## Returns true when [param pos] lies inside a membrane-enclosed region.
@@ -1509,10 +1514,14 @@ func _sync_vesicle_geometry() -> void:
 		return
 	var by_id := _unit_map()
 	# Cargo membership is dynamic: a non-lipid unit inside any cell polygon is
-	# part of that cell, and it may leave again by crossing the permeable
-	# membrane. Shell lipids keep their cell id.
+	# part of that cell. v0.20 remembers previous members so cargo is retained
+	# when membrane motion briefly leaves it outside, and gives newly enclosed
+	# units a short grace period before they may actively exit.
+	var prev_vesicle := {}
 	for unit in units:
 		if unit.kind != ProtoConfig.Kind.LIPID:
+			if unit.vesicle_id != 0:
+				prev_vesicle[unit.id] = unit.vesicle_id
 			unit.vesicle_id = 0
 	var alive: Array = []
 	for v in vesicles:
@@ -1551,11 +1560,67 @@ func _sync_vesicle_geometry() -> void:
 			var local_p: Vector2 = _delta(origin, unit.pos) if wrap else (unit.pos - origin)
 			if _point_in_polygon(local_p, poly):
 				unit.vesicle_id = v.id
+				if not prev_vesicle.has(unit.id) and unit.membrane_exit_grace <= 0.0:
+					unit.membrane_entry_grace = maxf(unit.membrane_entry_grace, ProtoConfig.MEMBRANE_ENTRY_COOLDOWN * 0.5)
 				members.append(unit.id)
 		v.members = members
 		v.colony_id = by_id[v.shell_ids[0]].colony_id
 		alive.append(v)
 	vesicles = alive
+	# v0.20: a previous member that membrane motion left just outside is pulled
+	# back inside its cell (intentional exits cleared vesicle_id before sync).
+	var alive_by_id := {}
+	for v in vesicles:
+		alive_by_id[v.id] = v
+	for unit in units:
+		if unit.kind == ProtoConfig.Kind.LIPID or unit.vesicle_id != 0:
+			continue
+		if not prev_vesicle.has(unit.id):
+			continue
+		var pv = alive_by_id.get(int(prev_vesicle[unit.id]))
+		if pv == null:
+			continue
+		var ppoly := _cell_polygon_local(pv, by_id)
+		if ppoly.size() < 3:
+			continue
+		var pfirst = by_id.get(pv.shell_ids[0])
+		if pfirst == null:
+			continue
+		var porigin: Vector2 = pfirst.pos
+		var plocal: Vector2 = _delta(porigin, unit.pos) if wrap else (unit.pos - porigin)
+		var pcenter := Vector2.ZERO
+		for p in ppoly:
+			pcenter += p
+		pcenter /= float(ppoly.size())
+		var near_edge := INF
+		for i in ppoly.size():
+			var ea: Vector2 = ppoly[i]
+			var eb: Vector2 = ppoly[(i + 1) % ppoly.size()]
+			var eab := eb - ea
+			var elen := eab.length_squared()
+			if elen < 0.0001:
+				continue
+			var et := clampf((plocal - ea).dot(eab) / elen, 0.0, 1.0)
+			near_edge = minf(near_edge, plocal.distance_to(ea + eab * et))
+		if near_edge > unit.radius + ProtoConfig.MEMBRANE_PERMEATION_MARGIN + ProtoConfig.MEMBRANE_EXIT_CLEARANCE:
+			continue
+		var fixed_local := pcenter
+		for frac in [0.5, 0.25, 0.0]:
+			var cand := plocal.lerp(pcenter, frac)
+			if _point_in_polygon(cand, ppoly):
+				fixed_local = cand
+				break
+		var out_dir := plocal - pcenter
+		if out_dir.length_squared() > 0.0001:
+			out_dir = out_dir.normalized()
+			var ovn: float = unit.vel.dot(out_dir)
+			if ovn > 0.0:
+				unit.vel -= out_dir * ovn
+		unit.pos = porigin + fixed_local
+		_place_unit_in_bounds(unit, Vector2.ZERO)
+		unit.vesicle_id = pv.id
+		pv.members.append(unit.id)
+		unit.membrane_entry_grace = maxf(unit.membrane_entry_grace, ProtoConfig.MEMBRANE_ENTRY_COOLDOWN * 0.5)
 
 
 func _update_vesicles(dt: float) -> void:
@@ -1579,9 +1644,8 @@ func _update_vesicles(dt: float) -> void:
 func _apply_membrane_permeability(unit: Unit) -> void:
 	if vesicles.is_empty() or unit.kind == ProtoConfig.Kind.LIPID:
 		return
-	# v0.19: no minimum-speed gate — even a slow or Brownian-driven unit near
-	# the membrane edge slips across when its velocity points toward the edge.
 	var by_id := _unit_map()
+	var margin: float = ProtoConfig.MEMBRANE_PERMEATION_MARGIN
 	for v in vesicles:
 		var poly := _cell_polygon_local(v, by_id)
 		if poly.size() < 3:
@@ -1592,8 +1656,14 @@ func _apply_membrane_permeability(unit: Unit) -> void:
 		var origin: Vector2 = first.pos
 		var p_local: Vector2 = _delta(origin, unit.pos) if wrap else (unit.pos - origin)
 		var inside := _point_in_polygon(p_local, poly)
+		var was_member: bool = unit.vesicle_id == v.id
+		var centroid := Vector2.ZERO
+		for p in poly:
+			centroid += p
+		centroid /= float(poly.size())
 		var best_d := INF
 		var best_cp := Vector2.ZERO
+		var best_out := Vector2.ZERO
 		var n := poly.size()
 		for i in n:
 			var a: Vector2 = poly[i]
@@ -1608,39 +1678,79 @@ func _apply_membrane_permeability(unit: Unit) -> void:
 			if d < best_d:
 				best_d = d
 				best_cp = cp
+				var normal := Vector2(ab.y, -ab.x) / sqrt(len_sq)
+				if normal.dot(cp - centroid) < 0.0:
+					normal = -normal
+				best_out = normal
 		if best_d == INF:
 			continue
-		var reach := unit.radius + ProtoConfig.MEMBRANE_PERMEATION_MARGIN
+		var exit_reach: float = unit.radius + ProtoConfig.MEMBRANE_EXIT_CLEARANCE
+		if not inside and was_member:
+			# Far-away manual teleports release the cargo; small displacements
+			# caused by membrane motion are pulled back inside.
+			if best_d > unit.radius + margin + ProtoConfig.MEMBRANE_EXIT_CLEARANCE:
+				unit.vesicle_id = 0
+				continue
+			var inside_target := best_cp - best_out * (unit.radius + ProtoConfig.MEMBRANE_ENTRY_INSET)
+			if not _point_in_polygon(inside_target, poly):
+				inside_target = centroid
+			unit.pos = origin + inside_target
+			_place_unit_in_bounds(unit, Vector2.ZERO)
+			var back_vn: float = unit.vel.dot(best_out)
+			if back_vn > 0.0:
+				unit.vel -= best_out * back_vn
+			unit.vesicle_id = v.id
+			continue
 		if inside:
-			reach = unit.radius + 8.0
-		if best_d > reach:
+			if best_d > exit_reach:
+				continue
+			var outward_v: float = unit.vel.dot(best_out)
+			if outward_v <= 0.0:
+				if best_d < unit.radius + 4.0:
+					unit.pos -= best_out * (unit.radius + 4.0 - best_d)
+					_place_unit_in_bounds(unit, Vector2.ZERO)
+				continue
+			var speed := unit.vel.length()
+			var can_exit: bool = unit.membrane_entry_grace <= 0.0 and speed >= ProtoConfig.MEMBRANE_EXIT_SPEED
+			if can_exit:
+				var outside_target := best_cp + best_out * (unit.radius + margin + ProtoConfig.MEMBRANE_EXIT_CLEARANCE)
+				unit.pos = origin + outside_target
+				_place_unit_in_bounds(unit, Vector2.ZERO)
+				unit.vesicle_id = 0
+				unit.membrane_entry_grace = 0.0
+				unit.membrane_exit_grace = ProtoConfig.MEMBRANE_EXIT_COOLDOWN
+				break
+			# Not fast enough (or still in the entry grace period): soft containment.
+			# Cancel outward velocity and keep the unit inside the polygon rather
+			# than letting Brownian drift slowly leak through the membrane.
+			unit.vel -= best_out * outward_v
+			var push_in := (unit.radius + 4.0) - best_d
+			if push_in > 0.0:
+				unit.pos -= best_out * push_in
+				_place_unit_in_bounds(unit, Vector2.ZERO)
+			unit.vesicle_id = v.id
 			continue
-		if inside and unit.vel.length() < ProtoConfig.MEMBRANE_EXIT_SPEED:
+		# Outside a cell: absorb any non-lipid that reaches the membrane, unless
+		# it has just exited this cell.
+		if unit.membrane_exit_grace > 0.0:
 			continue
-		var centroid := Vector2.ZERO
-		for p in poly:
-			centroid += p
-		centroid /= float(n)
-		var outward := best_cp - centroid
-		if outward.length_squared() < 0.0001:
-			outward = Vector2.RIGHT
-		outward = outward.normalized()
-		var to_edge := best_cp - p_local
-		if to_edge.length_squared() < 0.0001 or unit.vel.dot(to_edge) <= 0.0:
+		var entry_reach: float = unit.radius + margin
+		if best_d > entry_reach:
 			continue
-		var target_local := best_cp + outward * (unit.radius + 6.0)
-		if not inside:
-			# v0.19: an entering unit is placed inside the lumen (at the cell
-			# centroid) rather than just beyond the edge, so it does not bounce
-			# straight back out on the next Brownian step.
+		var target_local := best_cp - best_out * (unit.radius + ProtoConfig.MEMBRANE_ENTRY_INSET)
+		if not _point_in_polygon(target_local, poly):
 			target_local = centroid
 		unit.pos = origin + target_local
-		if wrap:
-			unit.pos.x = fposmod(unit.pos.x, width)
-			unit.pos.y = fposmod(unit.pos.y, height)
-		else:
-			unit.pos.x = clampf(unit.pos.x, unit.radius, width - unit.radius)
-			unit.pos.y = clampf(unit.pos.y, unit.radius, height - unit.radius)
+		_place_unit_in_bounds(unit, Vector2.ZERO)
+		var inward := centroid - target_local
+		if inward.length_squared() > 0.0001:
+			inward = inward.normalized()
+			var vn: float = unit.vel.dot(best_out)
+			if vn > 0.0:
+				unit.vel -= best_out * vn
+			unit.vel = unit.vel * 0.6 + inward * maxf(ProtoConfig.MEMBRANE_ENTRY_SPEED, unit.vel.length() * 0.4)
+		unit.vesicle_id = v.id
+		unit.membrane_entry_grace = ProtoConfig.MEMBRANE_ENTRY_COOLDOWN
 		break
 
 
@@ -3006,6 +3116,10 @@ func step() -> void:
 			unit.vel = unit.vel / speed * speed_limit
 		var old_pos := unit.pos
 		unit.pos += unit.vel * dt
+		if unit.membrane_entry_grace > 0.0:
+			unit.membrane_entry_grace = maxf(0.0, unit.membrane_entry_grace - dt)
+		if unit.membrane_exit_grace > 0.0:
+			unit.membrane_exit_grace = maxf(0.0, unit.membrane_exit_grace - dt)
 		_apply_boundary(unit)
 		if membrane_cell_count > 0:
 			_apply_membrane_collision(unit, old_pos, dt)

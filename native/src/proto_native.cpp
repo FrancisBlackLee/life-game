@@ -12,6 +12,14 @@
 #include <cmath>
 #include <vector>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 using namespace godot;
 
 namespace {
@@ -70,13 +78,23 @@ public:
             out.push_back(contacts);
             return out;
         }
-        const double rsq = static_cast<double>(range_sq);
+        const Vector2 *pos_r = pos.ptr();
+        const float *radii_r = radii.ptr();
+        const float *masses_r = masses.ptr();
+        const int32_t *kinds_r = kinds.ptr();
+        const int32_t *ids_r = ids.ptr();
+        const float *well_r = well_flat.ptr();
+        const float *kind_radius_r = kind_radius.ptr();
+        Vector2 *accel_w = accel.ptrw();
+        // The world passes the spatial-hash cell width (effect_range) here;
+        // keep matching _cell_of(), which divides by the same value.
+        const double cell_size = static_cast<double>(range_sq);
         const int cells = cols * rows;
         std::vector<std::vector<int>> buckets(static_cast<size_t>(cells));
         for (int i = 0; i < n; ++i) {
-            const Vector2 p = pos[i];
-            const int cx = static_cast<int>(std::floor(static_cast<double>(p.x) / rsq));
-            const int cy = static_cast<int>(std::floor(static_cast<double>(p.y) / rsq));
+            const Vector2 p = pos_r[i];
+            const int cx = static_cast<int>(std::floor(static_cast<double>(p.x) / cell_size));
+            const int cy = static_cast<int>(std::floor(static_cast<double>(p.y) / cell_size));
             const int key = cy * cols + cx;
             if (key >= 0 && key < cells) {
                 buckets[static_cast<size_t>(key)].push_back(i);
@@ -91,10 +109,29 @@ public:
         const double r_switch = er * switch_frac;
         const double switch_denom = std::fmax(0.0001, er - r_switch);
         const double inv_root = 1.0 / std::pow(2.0, 1.0 / 6.0);
+        int n_threads = 1;
+#ifdef _OPENMP
+        n_threads = omp_get_max_threads();
+        if (n_threads > n) {
+            n_threads = n;
+        }
+        if (n_threads < 1) {
+            n_threads = 1;
+        }
+#endif
+        std::vector<std::vector<Vector2>> local_accel(static_cast<size_t>(n_threads), std::vector<Vector2>(static_cast<size_t>(n), Vector2(0.0f, 0.0f)));
+        std::vector<std::vector<int32_t>> contacts_by_i(static_cast<size_t>(n));
+#pragma omp parallel for schedule(static) num_threads(n_threads) if(n_threads > 1 && n >= 32)
         for (int i = 0; i < n; ++i) {
-            const Vector2 pi = pos[i];
-            const int cell_x = static_cast<int>(std::floor(static_cast<double>(pi.x) / rsq));
-            const int cell_y = static_cast<int>(std::floor(static_cast<double>(pi.y) / rsq));
+#ifdef _OPENMP
+            const int tid = omp_get_thread_num();
+#else
+            const int tid = 0;
+#endif
+            std::vector<Vector2> &local_acc = local_accel[static_cast<size_t>(tid)];
+            const Vector2 pi = pos_r[i];
+            const int cell_x = static_cast<int>(std::floor(static_cast<double>(pi.x) / cell_size));
+            const int cell_y = static_cast<int>(std::floor(static_cast<double>(pi.y) / cell_size));
             for (int oy = -1; oy <= 1; ++oy) {
                 for (int ox = -1; ox <= 1; ++ox) {
                     int cx = cell_x + ox;
@@ -114,30 +151,30 @@ public:
                         if (j <= i) {
                             continue;
                         }
-                        double dx = static_cast<double>(pos[j].x) - static_cast<double>(pi.x);
-                        double dy = static_cast<double>(pos[j].y) - static_cast<double>(pi.y);
+                        double dx = static_cast<double>(pos_r[j].x) - static_cast<double>(pi.x);
+                        double dy = static_cast<double>(pos_r[j].y) - static_cast<double>(pi.y);
                         if (wrap) {
                             dx = wrap_delta(dx, width_d);
                             dy = wrap_delta(dy, height_d);
                         }
                         double dist = std::sqrt(dx * dx + dy * dy);
                         if (dist < 0.0001) {
-                            const double ang = static_cast<double>((static_cast<int64_t>(ids[i]) * 7 + static_cast<int64_t>(ids[j]) * 13) % 628) * 0.01;
+                            const double ang = static_cast<double>((static_cast<int64_t>(ids_r[i]) * 7 + static_cast<int64_t>(ids_r[j]) * 13) % 628) * 0.01;
                             dx = std::cos(ang);
                             dy = std::sin(ang);
                             dist = 0.0001;
                         }
-                        const double reach = static_cast<double>(radii[i]) + static_cast<double>(radii[j]);
+                        const double reach = static_cast<double>(radii_r[i]) + static_cast<double>(radii_r[j]);
                         if (dist <= reach * static_cast<double>(agg_link_factor)) {
-                            contacts.push_back(i);
-                            contacts.push_back(j);
+                            contacts_by_i[static_cast<size_t>(i)].push_back(i);
+                            contacts_by_i[static_cast<size_t>(i)].push_back(j);
                         }
                         if (fs == 0.0 || dist >= er) {
                             continue;
                         }
-                        const int ki = kinds[i];
-                        const int kj = kinds[j];
-                        const double r_eq = static_cast<double>(kind_radius[ki]) + static_cast<double>(kind_radius[kj]);
+                        const int ki = kinds_r[i];
+                        const int kj = kinds_r[j];
+                        const double r_eq = static_cast<double>(kind_radius_r[ki]) + static_cast<double>(kind_radius_r[kj]);
                         const double soft = soften * r_eq;
                         const double sigma = std::sqrt(r_eq * r_eq + soft * soft) * inv_root;
                         double r_eff = std::sqrt(dist * dist + soft * soft);
@@ -148,7 +185,7 @@ public:
                         const double s2 = sr * sr;
                         const double s6 = s2 * s2 * s2;
                         const double s12 = s6 * s6;
-                        const double well = static_cast<double>(well_flat[ki * kind_count + kj]);
+                        const double well = static_cast<double>(well_r[ki * kind_count + kj]);
                         double force;
                         if (well <= 0.0) {
                             force = (24.0 * fs * sigma / r_eff) * (2.0 * s12);
@@ -167,16 +204,31 @@ public:
                         if (force != 0.0) {
                             const double dirx = dx / dist;
                             const double diry = dy / dist;
-                            const Vector2 a = accel[i];
-                            const Vector2 b = accel[j];
-                            const double fi = force / static_cast<double>(masses[i]);
-                            const double fj = force / static_cast<double>(masses[j]);
-                            accel[i] = Vector2(static_cast<float>(a.x - dirx * fi), static_cast<float>(a.y - diry * fi));
-                            accel[j] = Vector2(static_cast<float>(b.x + dirx * fj), static_cast<float>(b.y + diry * fj));
+                            const Vector2 a = local_acc[i];
+                            const Vector2 b = local_acc[j];
+                            const double fi = force / static_cast<double>(masses_r[i]);
+                            const double fj = force / static_cast<double>(masses_r[j]);
+                            local_acc[i] = Vector2(static_cast<float>(a.x - dirx * fi), static_cast<float>(a.y - diry * fi));
+                            local_acc[j] = Vector2(static_cast<float>(b.x + dirx * fj), static_cast<float>(b.y + diry * fj));
                         }
                     }
                 }
             }
+        }
+        for (int tid = 0; tid < n_threads; ++tid) {
+            const std::vector<Vector2> &part = local_accel[static_cast<size_t>(tid)];
+            for (int i = 0; i < n; ++i) {
+                accel_w[i] = accel_w[i] + part[static_cast<size_t>(i)];
+            }
+        }
+        std::vector<int32_t> flat_contacts;
+        for (int i = 0; i < n; ++i) {
+            const std::vector<int32_t> &by_i = contacts_by_i[static_cast<size_t>(i)];
+            flat_contacts.insert(flat_contacts.end(), by_i.begin(), by_i.end());
+        }
+        contacts.resize(static_cast<int64_t>(flat_contacts.size()));
+        for (size_t i = 0; i < flat_contacts.size(); ++i) {
+            contacts[static_cast<int64_t>(i)] = flat_contacts[i];
         }
         Array out;
         out.push_back(accel);
@@ -186,6 +238,9 @@ public:
 
     // v0.16: integrated complex-molecule uptake, digestion, waste excretion
     // and gut capacity cap. Mirrors _apply_complex_metabolism step by step.
+    // v0.20: units are grouped by environment cell and cells are processed in
+    // parallel; cells own disjoint environment entries so the result is
+    // race-free and deterministic.
     Array apply_complex_metabolism(
             int n,
             const PackedVector2Array &pos,
@@ -224,47 +279,68 @@ public:
         PackedFloat32Array gut = gut_in;
         PackedFloat32Array waste = waste_in;
         PackedFloat64Array energies = energies_in;
-        double uptake_total = 0.0;
-        double excrete_total = 0.0;
-        double digest_total = 0.0;
+        float *complex_parts_w = complex_parts.ptrw();
+        float *complex_nutrient_w = complex_nutrient.ptrw();
+        float *free_parts_w = free_parts.ptrw();
+        float *nutrient_w = nutrient.ptrw();
+        float *gut_w = gut.ptrw();
+        float *waste_w = waste.ptrw();
+        double *energies_w = energies.ptrw();
+        const Vector2 *pos_r = pos.ptr();
+        const int32_t *kinds_r = kinds.ptr();
+        const float *masses_r = masses.ptr();
+        const int32_t *agg_sizes_r = agg_sizes.ptr();
+        const float *capacities_r = capacities.ptr();
+        const float *solid_r = solid_in.ptr();
+        const float *scales_r = scales.ptr();
         const double cell_w = static_cast<double>(world_width) / static_cast<double>(env_cols);
         const double cell_h = static_cast<double>(world_height) / static_cast<double>(env_rows);
         const int kind_count = static_cast<int>(scales.size() / 3);
+        const int total_cells = std::max(0, env_cols * env_rows);
+        std::vector<std::vector<int>> cell_units(static_cast<size_t>(total_cells));
         for (int i = 0; i < n; ++i) {
-            const int kind = kinds[i];
-            const int col = std::min(std::max(static_cast<int>(std::floor(static_cast<double>(pos[i].x) / cell_w)), 0), env_cols - 1);
-            const int row = std::min(std::max(static_cast<int>(std::floor(static_cast<double>(pos[i].y) / cell_h)), 0), env_rows - 1);
+            const int col = std::min(std::max(static_cast<int>(std::floor(static_cast<double>(pos_r[i].x) / cell_w)), 0), env_cols - 1);
+            const int row = std::min(std::max(static_cast<int>(std::floor(static_cast<double>(pos_r[i].y) / cell_h)), 0), env_rows - 1);
             const int cell = row * env_cols + col;
+            if (cell >= 0 && cell < total_cells) {
+                cell_units[static_cast<size_t>(cell)].push_back(i);
+            }
+        }
+        std::vector<double> cell_uptake(static_cast<size_t>(total_cells), 0.0);
+        std::vector<double> cell_excrete(static_cast<size_t>(total_cells), 0.0);
+        std::vector<double> cell_digest(static_cast<size_t>(total_cells), 0.0);
+        auto process_unit = [&](int i, int cell, double &uptake_total, double &excrete_total, double &digest_total) {
+            const int kind = kinds_r[i];
             const int base = cell * mc;
             const int ub = i * mc;
-            const double agg_factor = agg_sizes[i] >= aggregate_min ? 1.0 : static_cast<double>(solitary_factor);
-            const double mass_eff = std::fmax(0.2, static_cast<double>(masses[i]));
+            const double agg_factor = agg_sizes_r[i] >= aggregate_min ? 1.0 : static_cast<double>(solitary_factor);
+            const double mass_eff = std::fmax(0.2, static_cast<double>(masses_r[i]));
             const double gut_cap = static_cast<double>(gut_cap_per_mass) * mass_eff * agg_factor;
             const int ki = kind >= 0 && kind < kind_count ? kind : 0;
-            const double uptake_scale = scales[ki];
-            const double excrete_scale = scales[kind_count + ki];
-            const double digest_scale = scales[kind_count * 2 + ki];
+            const double uptake_scale = scales_r[ki];
+            const double excrete_scale = scales_r[kind_count + ki];
+            const double digest_scale = scales_r[kind_count * 2 + ki];
             double gut_sum = 0.0;
             for (int k = 0; k < mc; ++k) {
-                gut_sum += gut[ub + k];
+                gut_sum += gut_w[ub + k];
             }
-            const double q_complex = complex_nutrient[cell];
+            const double q_complex = complex_nutrient_w[cell];
             if (q_complex > 0.000001) {
                 const double room = std::fmax(0.0, gut_cap - gut_sum);
                 if (room > 0.000001) {
-                    const double solid = cell < solid_in.size() ? static_cast<double>(solid_in[cell]) : 0.0;
+                    const double solid = cell < solid_in.size() ? static_cast<double>(solid_r[cell]) : 0.0;
                     const double want = static_cast<double>(uptake_rate) * agg_factor * uptake_scale * mass_eff * dt * (1.0 - solid);
                     const double take = std::fmin(std::fmin(room, q_complex), want);
                     if (take > 0.0000001) {
                         const double frac = take / q_complex;
                         double remaining = 0.0;
                         for (int k = 0; k < mc; ++k) {
-                            const double part_take = static_cast<double>(complex_parts[base + k]) * frac;
-                            complex_parts[base + k] = static_cast<float>(std::fmax(0.0, static_cast<double>(complex_parts[base + k]) - part_take));
-                            gut[ub + k] = static_cast<float>(static_cast<double>(gut[ub + k]) + part_take);
-                            remaining += static_cast<double>(complex_parts[base + k]);
+                            const double part_take = static_cast<double>(complex_parts_w[base + k]) * frac;
+                            complex_parts_w[base + k] = static_cast<float>(std::fmax(0.0, static_cast<double>(complex_parts_w[base + k]) - part_take));
+                            gut_w[ub + k] = static_cast<float>(static_cast<double>(gut_w[ub + k]) + part_take);
+                            remaining += static_cast<double>(complex_parts_w[base + k]);
                         }
-                        complex_nutrient[cell] = static_cast<float>(std::fmin(std::fmax(remaining, 0.0), static_cast<double>(complex_max)));
+                        complex_nutrient_w[cell] = static_cast<float>(std::fmin(std::fmax(remaining, 0.0), static_cast<double>(complex_max)));
                         gut_sum += take;
                         uptake_total += take;
                     }
@@ -273,9 +349,9 @@ public:
             double ere = static_cast<double>(excrete_rate) * agg_factor * excrete_scale * dt;
             ere = std::fmin(1.0, ere);
             if (ere > 0.0) {
-                double q_free = nutrient[cell];
+                double q_free = nutrient_w[cell];
                 for (int k = 0; k < mc; ++k) {
-                    const double amount = static_cast<double>(waste[ub + k]) * ere;
+                    const double amount = static_cast<double>(waste_w[ub + k]) * ere;
                     if (amount <= 0.0) {
                         continue;
                     }
@@ -284,46 +360,67 @@ public:
                     if (take_free <= 0.0) {
                         continue;
                     }
-                    waste[ub + k] = static_cast<float>(std::fmax(0.0, static_cast<double>(waste[ub + k]) - take_free));
-                    free_parts[base + k] = static_cast<float>(std::fmin(std::fmax(static_cast<double>(free_parts[base + k]) + take_free, 0.0), 1.0));
+                    waste_w[ub + k] = static_cast<float>(std::fmax(0.0, static_cast<double>(waste_w[ub + k]) - take_free));
+                    free_parts_w[base + k] = static_cast<float>(std::fmin(std::fmax(static_cast<double>(free_parts_w[base + k]) + take_free, 0.0), 1.0));
                     q_free = std::fmin(std::fmax(q_free + take_free, 0.0), 1.0);
                     excrete_total += take_free;
                 }
-                nutrient[cell] = static_cast<float>(q_free);
+                nutrient_w[cell] = static_cast<float>(q_free);
             }
             double dr = static_cast<double>(digest_rate) * agg_factor * digest_scale * dt;
             dr = std::fmin(1.0, dr);
             double gain = 0.0;
             if (dr > 0.0) {
                 for (int k = 0; k < mc; ++k) {
-                    const double amount = static_cast<double>(gut[ub + k]) * dr;
+                    const double amount = static_cast<double>(gut_w[ub + k]) * dr;
                     if (amount <= 0.0) {
                         continue;
                     }
-                    gut[ub + k] = static_cast<float>(std::fmax(0.0, static_cast<double>(gut[ub + k]) - amount));
+                    gut_w[ub + k] = static_cast<float>(std::fmax(0.0, static_cast<double>(gut_w[ub + k]) - amount));
                     digest_total += amount;
                     if (k == kind) {
                         gain += amount * static_cast<double>(energy_per_cell) * static_cast<double>(digest_yield);
                     } else {
-                        waste[ub + k] = static_cast<float>(static_cast<double>(waste[ub + k]) + amount);
+                        waste_w[ub + k] = static_cast<float>(static_cast<double>(waste_w[ub + k]) + amount);
                     }
                 }
             }
             if (gain > 0.0) {
-                energies[i] = std::fmin(std::fmax(energies[i] + gain, 0.0), static_cast<double>(capacities[i]));
+                energies_w[i] = std::fmin(std::fmax(energies_w[i] + gain, 0.0), static_cast<double>(capacities_r[i]));
             }
             double gut_after = 0.0;
             for (int k = 0; k < mc; ++k) {
-                gut_after += gut[ub + k];
+                gut_after += gut_w[ub + k];
             }
             if (gut_after > gut_cap + 0.000001 && gut_after > 0.0) {
                 const double keep_scale = gut_cap / gut_after;
                 for (int k = 0; k < mc; ++k) {
-                    const double kept = static_cast<double>(gut[ub + k]) * keep_scale;
-                    waste[ub + k] = static_cast<float>(static_cast<double>(waste[ub + k]) + (static_cast<double>(gut[ub + k]) - kept));
-                    gut[ub + k] = static_cast<float>(kept);
+                    const double kept = static_cast<double>(gut_w[ub + k]) * keep_scale;
+                    waste_w[ub + k] = static_cast<float>(static_cast<double>(waste_w[ub + k]) + (static_cast<double>(gut_w[ub + k]) - kept));
+                    gut_w[ub + k] = static_cast<float>(kept);
                 }
             }
+        };
+#pragma omp parallel for schedule(static) if(n > 64)
+        for (int cell = 0; cell < total_cells; ++cell) {
+            double up = 0.0;
+            double ex = 0.0;
+            double dg = 0.0;
+            const std::vector<int> &list = cell_units[static_cast<size_t>(cell)];
+            for (int i : list) {
+                process_unit(i, cell, up, ex, dg);
+            }
+            cell_uptake[static_cast<size_t>(cell)] = up;
+            cell_excrete[static_cast<size_t>(cell)] = ex;
+            cell_digest[static_cast<size_t>(cell)] = dg;
+        }
+        double uptake_total = 0.0;
+        double excrete_total = 0.0;
+        double digest_total = 0.0;
+        for (int cell = 0; cell < total_cells; ++cell) {
+            uptake_total += cell_uptake[static_cast<size_t>(cell)];
+            excrete_total += cell_excrete[static_cast<size_t>(cell)];
+            digest_total += cell_digest[static_cast<size_t>(cell)];
         }
         Array out;
         out.push_back(complex_parts);
@@ -367,32 +464,44 @@ public:
         density.resize(total);
         pressure.resize(total);
         pressure_accel.resize(total);
+        const Vector2 *pos_r = pos.ptr();
+        const float *radii_r = radii.ptr();
+        const float *mass_r = medium_mass.ptr();
+        const unsigned char *mask_r = membrane_inside.ptr();
+        float *solid_w = solid.ptrw();
+        float *free_volume_w = free_volume.ptrw();
+        float *density_w = density.ptrw();
+        float *pressure_w = pressure.ptrw();
+        Vector2 *pressure_accel_w = pressure_accel.ptrw();
+        #pragma omp parallel for schedule(static) if(total > 256)
         for (int i = 0; i < total; ++i) {
-            solid[i] = 0.0f;
+            solid_w[i] = 0.0f;
         }
         const double cell_w = static_cast<double>(width) / static_cast<double>(cols);
         const double cell_h = static_cast<double>(height) / static_cast<double>(rows);
         const double cell_area = cell_w * cell_h;
         for (int i = 0; i < n; ++i) {
-            const double px = static_cast<double>(pos[i].x);
-            const double py = static_cast<double>(pos[i].y);
+            const double px = static_cast<double>(pos_r[i].x);
+            const double py = static_cast<double>(pos_r[i].y);
             const int col = std::min(std::max(static_cast<int>(std::floor(px / cell_w)), 0), cols - 1);
             const int row = std::min(std::max(static_cast<int>(std::floor(py / cell_h)), 0), rows - 1);
             const int idx = row * cols + col;
-            const double r = static_cast<double>(radii[i]);
-            solid[idx] = static_cast<float>(static_cast<double>(solid[idx]) + 3.14159265358979323846 * r * r / cell_area);
+            const double r = static_cast<double>(radii_r[i]);
+            solid_w[idx] = static_cast<float>(static_cast<double>(solid_w[idx]) + 3.14159265358979323846 * r * r / cell_area);
         }
+        #pragma omp parallel for schedule(static) if(total > 256)
         for (int i = 0; i < total; ++i) {
-            solid[i] = static_cast<float>(std::fmin(std::fmax(static_cast<double>(solid[i]), 0.0), static_cast<double>(max_solid_fraction)));
-            const double fv = cell_area * (1.0 - static_cast<double>(solid[i]));
-            free_volume[i] = static_cast<float>(fv);
-            const double rho = static_cast<double>(medium_mass[i]) / std::fmax(fv, cell_area * 0.0001);
-            density[i] = static_cast<float>(rho);
-            pressure[i] = static_cast<float>(static_cast<double>(medium_stiffness) * (rho / static_cast<double>(rest_density) - 1.0));
+            solid_w[i] = static_cast<float>(std::fmin(std::fmax(static_cast<double>(solid_w[i]), 0.0), static_cast<double>(max_solid_fraction)));
+            const double fv = cell_area * (1.0 - static_cast<double>(solid_w[i]));
+            free_volume_w[i] = static_cast<float>(fv);
+            const double rho = static_cast<double>(mass_r[i]) / std::fmax(fv, cell_area * 0.0001);
+            density_w[i] = static_cast<float>(rho);
+            pressure_w[i] = static_cast<float>(static_cast<double>(medium_stiffness) * (rho / static_cast<double>(rest_density) - 1.0));
         }
         if (medium_stiffness <= 0.0) {
+            #pragma omp parallel for schedule(static) if(total > 256)
             for (int i = 0; i < total; ++i) {
-                pressure_accel[i] = Vector2(0.0, 0.0);
+                pressure_accel_w[i] = Vector2(0.0, 0.0);
             }
             Array out;
             out.push_back(solid);
@@ -407,31 +516,33 @@ public:
         const bool has_mask = membrane_inside.size() == total;
         if (membrane_cell_count <= 0) {
             if (!wrap) {
+                #pragma omp parallel for schedule(static) if(total > 256)
                 for (int row = 0; row < rows; ++row) {
                     const int row_base = row * cols;
                     for (int col = 0; col < cols; ++col) {
                         const int idx = row_base + col;
                         double gx = 0.0;
                         if (col == 0) {
-                            gx = (static_cast<double>(pressure[idx + 1]) - static_cast<double>(pressure[idx])) / cell_w;
+                            gx = (static_cast<double>(pressure_w[idx + 1]) - static_cast<double>(pressure_w[idx])) / cell_w;
                         } else if (col == cols - 1) {
-                            gx = (static_cast<double>(pressure[idx]) - static_cast<double>(pressure[idx - 1])) / cell_w;
+                            gx = (static_cast<double>(pressure_w[idx]) - static_cast<double>(pressure_w[idx - 1])) / cell_w;
                         } else {
-                            gx = (static_cast<double>(pressure[idx + 1]) - static_cast<double>(pressure[idx - 1])) / two_w;
+                            gx = (static_cast<double>(pressure_w[idx + 1]) - static_cast<double>(pressure_w[idx - 1])) / two_w;
                         }
                         double gy = 0.0;
                         if (row == 0) {
-                            gy = (static_cast<double>(pressure[idx + cols]) - static_cast<double>(pressure[idx])) / cell_h;
+                            gy = (static_cast<double>(pressure_w[idx + cols]) - static_cast<double>(pressure_w[idx])) / cell_h;
                         } else if (row == rows - 1) {
-                            gy = (static_cast<double>(pressure[idx]) - static_cast<double>(pressure[idx - cols])) / cell_h;
+                            gy = (static_cast<double>(pressure_w[idx]) - static_cast<double>(pressure_w[idx - cols])) / cell_h;
                         } else {
-                            gy = (static_cast<double>(pressure[idx + cols]) - static_cast<double>(pressure[idx - cols])) / two_h;
+                            gy = (static_cast<double>(pressure_w[idx + cols]) - static_cast<double>(pressure_w[idx - cols])) / two_h;
                         }
-                        const double rho = std::fmax(static_cast<double>(density[idx]), 0.1);
-                        pressure_accel[idx] = Vector2(static_cast<float>(-gx / rho), static_cast<float>(-gy / rho));
+                        const double rho = std::fmax(static_cast<double>(density_w[idx]), 0.1);
+                        pressure_accel_w[idx] = Vector2(static_cast<float>(-gx / rho), static_cast<float>(-gy / rho));
                     }
                 }
             } else {
+                #pragma omp parallel for schedule(static) if(total > 256)
                 for (int row = 0; row < rows; ++row) {
                     for (int col = 0; col < cols; ++col) {
                         const int idx = row * cols + col;
@@ -439,18 +550,19 @@ public:
                         const int rc = ((col + 1) % cols + cols) % cols;
                         const int tr = ((row - 1) % rows + rows) % rows;
                         const int br = ((row + 1) % rows + rows) % rows;
-                        const double gx = (static_cast<double>(pressure[row * cols + rc]) - static_cast<double>(pressure[row * cols + lc])) / two_w;
-                        const double gy = (static_cast<double>(pressure[br * cols + col]) - static_cast<double>(pressure[tr * cols + col])) / two_h;
-                        const double rho = std::fmax(static_cast<double>(density[idx]), 0.1);
-                        pressure_accel[idx] = Vector2(static_cast<float>(-gx / rho), static_cast<float>(-gy / rho));
+                        const double gx = (static_cast<double>(pressure_w[row * cols + rc]) - static_cast<double>(pressure_w[row * cols + lc])) / two_w;
+                        const double gy = (static_cast<double>(pressure_w[br * cols + col]) - static_cast<double>(pressure_w[tr * cols + col])) / two_h;
+                        const double rho = std::fmax(static_cast<double>(density_w[idx]), 0.1);
+                        pressure_accel_w[idx] = Vector2(static_cast<float>(-gx / rho), static_cast<float>(-gy / rho));
                     }
                 }
             }
         } else {
+            #pragma omp parallel for schedule(static) if(total > 256)
             for (int row = 0; row < rows; ++row) {
                 for (int col = 0; col < cols; ++col) {
                     const int idx = row * cols + col;
-                    const unsigned char side = has_mask ? membrane_inside[idx] : 0;
+                    const unsigned char side = has_mask ? mask_r[idx] : 0;
                     bool left_ok = wrap || col > 0;
                     bool right_ok = wrap || col < cols - 1;
                     bool up_ok = wrap || row > 0;
@@ -460,29 +572,29 @@ public:
                     const int ti = (((row - 1) % rows + rows) % rows) * cols + col;
                     const int bi = (((row + 1) % rows + rows) % rows) * cols + col;
                     if (has_mask) {
-                        if (left_ok && membrane_inside[li] != side) left_ok = false;
-                        if (right_ok && membrane_inside[ri] != side) right_ok = false;
-                        if (up_ok && membrane_inside[ti] != side) up_ok = false;
-                        if (down_ok && membrane_inside[bi] != side) down_ok = false;
+                        if (left_ok && mask_r[li] != side) left_ok = false;
+                        if (right_ok && mask_r[ri] != side) right_ok = false;
+                        if (up_ok && mask_r[ti] != side) up_ok = false;
+                        if (down_ok && mask_r[bi] != side) down_ok = false;
                     }
                     double gx = 0.0;
                     if (left_ok && right_ok) {
-                        gx = (static_cast<double>(pressure[ri]) - static_cast<double>(pressure[li])) / two_w;
+                        gx = (static_cast<double>(pressure_w[ri]) - static_cast<double>(pressure_w[li])) / two_w;
                     } else if (right_ok) {
-                        gx = (static_cast<double>(pressure[ri]) - static_cast<double>(pressure[idx])) / cell_w;
+                        gx = (static_cast<double>(pressure_w[ri]) - static_cast<double>(pressure_w[idx])) / cell_w;
                     } else if (left_ok) {
-                        gx = (static_cast<double>(pressure[idx]) - static_cast<double>(pressure[li])) / cell_w;
+                        gx = (static_cast<double>(pressure_w[idx]) - static_cast<double>(pressure_w[li])) / cell_w;
                     }
                     double gy = 0.0;
                     if (up_ok && down_ok) {
-                        gy = (static_cast<double>(pressure[bi]) - static_cast<double>(pressure[ti])) / two_h;
+                        gy = (static_cast<double>(pressure_w[bi]) - static_cast<double>(pressure_w[ti])) / two_h;
                     } else if (down_ok) {
-                        gy = (static_cast<double>(pressure[bi]) - static_cast<double>(pressure[idx])) / cell_h;
+                        gy = (static_cast<double>(pressure_w[bi]) - static_cast<double>(pressure_w[idx])) / cell_h;
                     } else if (up_ok) {
-                        gy = (static_cast<double>(pressure[idx]) - static_cast<double>(pressure[ti])) / cell_h;
+                        gy = (static_cast<double>(pressure_w[idx]) - static_cast<double>(pressure_w[ti])) / cell_h;
                     }
-                    const double rho = std::fmax(static_cast<double>(density[idx]), 0.1);
-                    pressure_accel[idx] = Vector2(static_cast<float>(-gx / rho), static_cast<float>(-gy / rho));
+                    const double rho = std::fmax(static_cast<double>(density_w[idx]), 0.1);
+                    pressure_accel_w[idx] = Vector2(static_cast<float>(-gx / rho), static_cast<float>(-gy / rho));
                 }
             }
         }
@@ -519,8 +631,12 @@ public:
         const double max_speed_d = max_speed;
         const bool has_mask = membrane_inside.size() == total;
         const bool mem = membrane_cell_count > 0 && has_mask;
+        const Vector2 *vel_r = medium_velocity.ptr();
+        const Vector2 *pacc_r = pressure_accel.ptr();
+        const unsigned char *mask_r = membrane_inside.ptr();
         PackedVector2Array new_vel;
         new_vel.resize(total);
+        Vector2 *new_vel_w = new_vel.ptrw();
         auto idx_clamped = [&](int col, int row) {
             if (wrap) {
                 col = ((col % cols) + cols) % cols;
@@ -531,54 +647,55 @@ public:
             }
             return row * cols + col;
         };
+        #pragma omp parallel for schedule(static) if(total > 256)
         for (int row = 0; row < rows; ++row) {
             for (int col = 0; col < cols; ++col) {
                 const int idx = row * cols + col;
-                double vx = static_cast<double>(medium_velocity[idx].x) + static_cast<double>(pressure_accel[idx].x) * dt;
-                double vy = static_cast<double>(medium_velocity[idx].y) + static_cast<double>(pressure_accel[idx].y) * dt;
+                double vx = static_cast<double>(vel_r[idx].x) + static_cast<double>(pacc_r[idx].x) * dt;
+                double vy = static_cast<double>(vel_r[idx].y) + static_cast<double>(pacc_r[idx].y) * dt;
                 if (membrane_cell_count <= 0) {
                     const int li = idx_clamped(col - 1, row);
                     const int ri = idx_clamped(col + 1, row);
                     const int ti = idx_clamped(col, row - 1);
                     const int bi = idx_clamped(col, row + 1);
-                    const double avx = (static_cast<double>(medium_velocity[li].x) + static_cast<double>(medium_velocity[ri].x) + static_cast<double>(medium_velocity[ti].x) + static_cast<double>(medium_velocity[bi].x)) * 0.25;
-                    const double avy = (static_cast<double>(medium_velocity[li].y) + static_cast<double>(medium_velocity[ri].y) + static_cast<double>(medium_velocity[ti].y) + static_cast<double>(medium_velocity[bi].y)) * 0.25;
+                    const double avx = (static_cast<double>(vel_r[li].x) + static_cast<double>(vel_r[ri].x) + static_cast<double>(vel_r[ti].x) + static_cast<double>(vel_r[bi].x)) * 0.25;
+                    const double avy = (static_cast<double>(vel_r[li].y) + static_cast<double>(vel_r[ri].y) + static_cast<double>(vel_r[ti].y) + static_cast<double>(vel_r[bi].y)) * 0.25;
                     vx += (avx - vx) * visc_coeff;
                     vy += (avy - vy) * visc_coeff;
                 } else if (mem) {
-                    const unsigned char side = membrane_inside[idx];
+                    const unsigned char side = mask_r[idx];
                     double sumx = 0.0;
                     double sumy = 0.0;
                     int cnt = 0;
                     if (wrap || col > 0) {
                         const int li = row * cols + (((col - 1) % cols + cols) % cols);
-                        if (membrane_inside[li] == side) {
-                            sumx += static_cast<double>(medium_velocity[li].x);
-                            sumy += static_cast<double>(medium_velocity[li].y);
+                        if (mask_r[li] == side) {
+                            sumx += static_cast<double>(vel_r[li].x);
+                            sumy += static_cast<double>(vel_r[li].y);
                             cnt += 1;
                         }
                     }
                     if (wrap || col < cols - 1) {
                         const int ri = row * cols + (((col + 1) % cols + cols) % cols);
-                        if (membrane_inside[ri] == side) {
-                            sumx += static_cast<double>(medium_velocity[ri].x);
-                            sumy += static_cast<double>(medium_velocity[ri].y);
+                        if (mask_r[ri] == side) {
+                            sumx += static_cast<double>(vel_r[ri].x);
+                            sumy += static_cast<double>(vel_r[ri].y);
                             cnt += 1;
                         }
                     }
                     if (wrap || row > 0) {
                         const int ti = (((row - 1) % rows + rows) % rows) * cols + col;
-                        if (membrane_inside[ti] == side) {
-                            sumx += static_cast<double>(medium_velocity[ti].x);
-                            sumy += static_cast<double>(medium_velocity[ti].y);
+                        if (mask_r[ti] == side) {
+                            sumx += static_cast<double>(vel_r[ti].x);
+                            sumy += static_cast<double>(vel_r[ti].y);
                             cnt += 1;
                         }
                     }
                     if (wrap || row < rows - 1) {
                         const int bi = (((row + 1) % rows + rows) % rows) * cols + col;
-                        if (membrane_inside[bi] == side) {
-                            sumx += static_cast<double>(medium_velocity[bi].x);
-                            sumy += static_cast<double>(medium_velocity[bi].y);
+                        if (mask_r[bi] == side) {
+                            sumx += static_cast<double>(vel_r[bi].x);
+                            sumy += static_cast<double>(vel_r[bi].y);
                             cnt += 1;
                         }
                     }
@@ -597,30 +714,33 @@ public:
                     vx *= inv;
                     vy *= inv;
                 }
-                new_vel[idx] = Vector2(static_cast<float>(vx), static_cast<float>(vy));
+                new_vel_w[idx] = Vector2(static_cast<float>(vx), static_cast<float>(vy));
             }
         }
         const PackedFloat32Array old_mass = medium_mass;
+        const float *old_mass_r = old_mass.ptr();
         double total_before = 0.0;
         for (int i = 0; i < total; ++i) {
-            total_before += static_cast<double>(old_mass[i]);
+            total_before += static_cast<double>(old_mass_r[i]);
         }
         PackedFloat32Array new_mass;
         new_mass.resize(total);
+        float *new_mass_w = new_mass.ptrw();
+        #pragma omp parallel for schedule(static) if(total > 256)
         for (int row = 0; row < rows; ++row) {
             for (int col = 0; col < cols; ++col) {
                 const int idx = row * cols + col;
-                const double m = static_cast<double>(old_mass[idx]);
-                const double vx = static_cast<double>(new_vel[idx].x);
-                const double vy = static_cast<double>(new_vel[idx].y);
+                const double m = static_cast<double>(old_mass_r[idx]);
+                const double vx = static_cast<double>(new_vel_w[idx].x);
+                const double vy = static_cast<double>(new_vel_w[idx].y);
                 double delta = 0.0;
-                const unsigned char side = has_mask ? membrane_inside[idx] : 0;
+                const unsigned char side = has_mask ? mask_r[idx] : 0;
                 if (wrap || col > 0) {
                     const int li = row * cols + (((col - 1) % cols + cols) % cols);
-                    if (!mem || membrane_inside[li] == side) {
-                        const double ul = 0.5 * (vx + static_cast<double>(new_vel[li].x));
+                    if (!mem || mask_r[li] == side) {
+                        const double ul = 0.5 * (vx + static_cast<double>(new_vel_w[li].x));
                         if (ul > 0.0) {
-                            delta += ul * static_cast<double>(old_mass[li]) * dt / cell_w;
+                            delta += ul * static_cast<double>(old_mass_r[li]) * dt / cell_w;
                         } else {
                             delta += ul * m * dt / cell_w;
                         }
@@ -628,21 +748,21 @@ public:
                 }
                 if (wrap || col < cols - 1) {
                     const int ri = row * cols + (((col + 1) % cols + cols) % cols);
-                    if (!mem || membrane_inside[ri] == side) {
-                        const double ur = 0.5 * (vx + static_cast<double>(new_vel[ri].x));
+                    if (!mem || mask_r[ri] == side) {
+                        const double ur = 0.5 * (vx + static_cast<double>(new_vel_w[ri].x));
                         if (ur > 0.0) {
                             delta -= ur * m * dt / cell_w;
                         } else {
-                            delta -= ur * static_cast<double>(old_mass[ri]) * dt / cell_w;
+                            delta -= ur * static_cast<double>(old_mass_r[ri]) * dt / cell_w;
                         }
                     }
                 }
                 if (wrap || row > 0) {
                     const int ti = (((row - 1) % rows + rows) % rows) * cols + col;
-                    if (!mem || membrane_inside[ti] == side) {
-                        const double ut = 0.5 * (vy + static_cast<double>(new_vel[ti].y));
+                    if (!mem || mask_r[ti] == side) {
+                        const double ut = 0.5 * (vy + static_cast<double>(new_vel_w[ti].y));
                         if (ut > 0.0) {
-                            delta += ut * static_cast<double>(old_mass[ti]) * dt / cell_h;
+                            delta += ut * static_cast<double>(old_mass_r[ti]) * dt / cell_h;
                         } else {
                             delta += ut * m * dt / cell_h;
                         }
@@ -650,28 +770,28 @@ public:
                 }
                 if (wrap || row < rows - 1) {
                     const int bi = (((row + 1) % rows + rows) % rows) * cols + col;
-                    if (!mem || membrane_inside[bi] == side) {
-                        const double ub = 0.5 * (vy + static_cast<double>(new_vel[bi].y));
+                    if (!mem || mask_r[bi] == side) {
+                        const double ub = 0.5 * (vy + static_cast<double>(new_vel_w[bi].y));
                         if (ub > 0.0) {
                             delta -= ub * m * dt / cell_h;
                         } else {
-                            delta -= ub * static_cast<double>(old_mass[bi]) * dt / cell_h;
+                            delta -= ub * static_cast<double>(old_mass_r[bi]) * dt / cell_h;
                         }
                     }
                 }
-                new_mass[idx] = static_cast<float>(std::fmax(0.0, m + delta));
+                new_mass_w[idx] = static_cast<float>(std::fmax(0.0, m + delta));
             }
         }
         double total_after = 0.0;
         int heaviest = 0;
         for (int i = 0; i < total; ++i) {
-            total_after += static_cast<double>(new_mass[i]);
-            if (new_mass[i] > new_mass[heaviest]) {
+            total_after += static_cast<double>(new_mass_w[i]);
+            if (new_mass_w[i] > new_mass_w[heaviest]) {
                 heaviest = i;
             }
         }
         if (total_after > 0.000001 && total_before > 0.0) {
-            new_mass[heaviest] = static_cast<float>(std::fmax(0.0, static_cast<double>(new_mass[heaviest]) + total_before - total_after));
+            new_mass_w[heaviest] = static_cast<float>(std::fmax(0.0, static_cast<double>(new_mass_w[heaviest]) + total_before - total_after));
         }
         Array out;
         out.push_back(new_vel);
@@ -706,6 +826,10 @@ public:
         out_free.resize(total_cells * mc);
         out_complex.resize(has_complex ? total_cells * mc : 0);
         const bool mem = membrane_cell_count > 0 && membrane_inside.size() == total_cells;
+        const float *free_r = free_in.ptr();
+        const float *complex_r = has_complex ? complex_in.ptr() : nullptr;
+        const Vector2 *vel_r = medium_velocity.ptr();
+        const unsigned char *mask_r = membrane_inside.ptr();
         auto wrap_or_clamp = [&](int col, int row) {
             if (wrap) {
                 col = ((col % cols) + cols) % cols;
@@ -717,12 +841,15 @@ public:
             return row * cols + col;
         };
         if (has_flow) {
+            float *out_free_w = out_free.ptrw();
+            float *out_complex_w = has_complex ? out_complex.ptrw() : nullptr;
+            #pragma omp parallel for schedule(static) if(total_cells > 256)
             for (int row = 0; row < rows; ++row) {
                 for (int col = 0; col < cols; ++col) {
                     const int idx = row * cols + col;
                     const int base = idx * mc;
-                    const double vx = static_cast<double>(medium_velocity[idx].x);
-                    const double vy = static_cast<double>(medium_velocity[idx].y);
+                    const double vx = static_cast<double>(vel_r[idx].x);
+                    const double vy = static_cast<double>(vel_r[idx].y);
                     const int li = row * cols + (((col - 1) % cols + cols) % cols);
                     const int ri = row * cols + (((col + 1) % cols + cols) % cols);
                     const int ti = (((row - 1) % rows + rows) % rows) * cols + col;
@@ -731,27 +858,27 @@ public:
                     const int rb = ri * mc;
                     const int tb = ti * mc;
                     const int bb = bi * mc;
-                    const double ul = 0.5 * (vx + static_cast<double>(medium_velocity[li].x));
-                    const double ur = 0.5 * (vx + static_cast<double>(medium_velocity[ri].x));
-                    const double ut = 0.5 * (vy + static_cast<double>(medium_velocity[ti].y));
-                    const double ub = 0.5 * (vy + static_cast<double>(medium_velocity[bi].y));
-                    const unsigned char side = mem ? membrane_inside[idx] : 0;
-                    const double cl_s = (wrap || col > 0) && (!mem || membrane_inside[li] == side) ? ul * fw : 0.0;
-                    const double cr_s = (wrap || col < cols - 1) && (!mem || membrane_inside[ri] == side) ? -ur * fw : 0.0;
-                    const double ct_s = (wrap || row > 0) && (!mem || membrane_inside[ti] == side) ? ut * fh : 0.0;
-                    const double cb_s = (wrap || row < rows - 1) && (!mem || membrane_inside[bi] == side) ? -ub * fh : 0.0;
+                    const double ul = 0.5 * (vx + static_cast<double>(vel_r[li].x));
+                    const double ur = 0.5 * (vx + static_cast<double>(vel_r[ri].x));
+                    const double ut = 0.5 * (vy + static_cast<double>(vel_r[ti].y));
+                    const double ub = 0.5 * (vy + static_cast<double>(vel_r[bi].y));
+                    const unsigned char side = mem ? mask_r[idx] : 0;
+                    const double cl_s = (wrap || col > 0) && (!mem || mask_r[li] == side) ? ul * fw : 0.0;
+                    const double cr_s = (wrap || col < cols - 1) && (!mem || mask_r[ri] == side) ? -ur * fw : 0.0;
+                    const double ct_s = (wrap || row > 0) && (!mem || mask_r[ti] == side) ? ut * fh : 0.0;
+                    const double cb_s = (wrap || row < rows - 1) && (!mem || mask_r[bi] == side) ? -ub * fh : 0.0;
                     const int l_src = ul > 0.0 ? lb : base;
                     const int r_src = ur > 0.0 ? base : rb;
                     const int t_src = ut > 0.0 ? tb : base;
                     const int b_src = ub > 0.0 ? base : bb;
                     for (int k = 0; k < mc; ++k) {
-                        const double v = static_cast<double>(free_in[base + k]) + cl_s * static_cast<double>(free_in[l_src + k]) + cr_s * static_cast<double>(free_in[r_src + k]) + ct_s * static_cast<double>(free_in[t_src + k]) + cb_s * static_cast<double>(free_in[b_src + k]);
-                        out_free[base + k] = static_cast<float>(std::fmin(std::fmax(v, 0.0), 1.0));
+                        const double v = static_cast<double>(free_r[base + k]) + cl_s * static_cast<double>(free_r[l_src + k]) + cr_s * static_cast<double>(free_r[r_src + k]) + ct_s * static_cast<double>(free_r[t_src + k]) + cb_s * static_cast<double>(free_r[b_src + k]);
+                        out_free_w[base + k] = static_cast<float>(std::fmin(std::fmax(v, 0.0), 1.0));
                     }
                     if (has_complex) {
                         for (int k = 0; k < mc; ++k) {
-                            const double v = static_cast<double>(complex_in[base + k]) + cl_s * static_cast<double>(complex_in[l_src + k]) + cr_s * static_cast<double>(complex_in[r_src + k]) + ct_s * static_cast<double>(complex_in[t_src + k]) + cb_s * static_cast<double>(complex_in[b_src + k]);
-                            out_complex[base + k] = static_cast<float>(std::fmin(std::fmax(v, 0.0), static_cast<double>(complex_max)));
+                            const double v = static_cast<double>(complex_r[base + k]) + cl_s * static_cast<double>(complex_r[l_src + k]) + cr_s * static_cast<double>(complex_r[r_src + k]) + ct_s * static_cast<double>(complex_r[t_src + k]) + cb_s * static_cast<double>(complex_r[b_src + k]);
+                            out_complex_w[base + k] = static_cast<float>(std::fmin(std::fmax(v, 0.0), static_cast<double>(complex_max)));
                         }
                     }
                 }
@@ -767,8 +894,13 @@ public:
             const double spread = coeff * 0.25;
             const PackedFloat32Array adv_free = out_free;
             const PackedFloat32Array adv_complex = has_complex ? out_complex : PackedFloat32Array();
+            const float *adv_free_r = adv_free.ptr();
+            const float *adv_complex_r = has_complex ? adv_complex.ptr() : nullptr;
+            float *out_free_w = out_free.ptrw();
+            float *out_complex_w = has_complex ? out_complex.ptrw() : nullptr;
             if (!mem) {
                 const double keep = 1.0 - coeff;
+                #pragma omp parallel for schedule(static) if(total_cells > 256)
                 for (int row = 0; row < rows; ++row) {
                     for (int col = 0; col < cols; ++col) {
                         const int idx = row * cols + col;
@@ -778,19 +910,20 @@ public:
                         const int tb = wrap_or_clamp(col, row - 1) * mc;
                         const int bb = wrap_or_clamp(col, row + 1) * mc;
                         for (int k = 0; k < mc; ++k) {
-                            const double v = keep * static_cast<double>(adv_free[base + k]) + spread * (static_cast<double>(adv_free[lb + k]) + static_cast<double>(adv_free[rb + k]) + static_cast<double>(adv_free[tb + k]) + static_cast<double>(adv_free[bb + k]));
-                            out_free[base + k] = static_cast<float>(std::fmin(std::fmax(v, 0.0), 1.0));
+                            const double v = keep * static_cast<double>(adv_free_r[base + k]) + spread * (static_cast<double>(adv_free_r[lb + k]) + static_cast<double>(adv_free_r[rb + k]) + static_cast<double>(adv_free_r[tb + k]) + static_cast<double>(adv_free_r[bb + k]));
+                            out_free_w[base + k] = static_cast<float>(std::fmin(std::fmax(v, 0.0), 1.0));
                         }
                         if (has_complex) {
                             for (int k = 0; k < mc; ++k) {
-                                const double v = keep * static_cast<double>(adv_complex[base + k]) + spread * (static_cast<double>(adv_complex[lb + k]) + static_cast<double>(adv_complex[rb + k]) + static_cast<double>(adv_complex[tb + k]) + static_cast<double>(adv_complex[bb + k]));
-                                out_complex[base + k] = static_cast<float>(std::fmin(std::fmax(v, 0.0), static_cast<double>(complex_max)));
+                                const double v = keep * static_cast<double>(adv_complex_r[base + k]) + spread * (static_cast<double>(adv_complex_r[lb + k]) + static_cast<double>(adv_complex_r[rb + k]) + static_cast<double>(adv_complex_r[tb + k]) + static_cast<double>(adv_complex_r[bb + k]));
+                                out_complex_w[base + k] = static_cast<float>(std::fmin(std::fmax(v, 0.0), static_cast<double>(complex_max)));
                             }
                         }
                     }
                 }
             } else {
                 const double perm = membrane_permeability;
+                #pragma omp parallel for schedule(static) if(total_cells > 256)
                 for (int row = 0; row < rows; ++row) {
                     for (int col = 0; col < cols; ++col) {
                         const int idx = row * cols + col;
@@ -799,25 +932,25 @@ public:
                         const int ri = wrap_or_clamp(col + 1, row);
                         const int ti = wrap_or_clamp(col, row - 1);
                         const int bi = wrap_or_clamp(col, row + 1);
-                        const unsigned char side = membrane_inside[idx];
-                        const double pl = membrane_inside[li] == side ? 1.0 : perm;
-                        const double pr = membrane_inside[ri] == side ? 1.0 : perm;
-                        const double pt = membrane_inside[ti] == side ? 1.0 : perm;
-                        const double pb = membrane_inside[bi] == side ? 1.0 : perm;
+                        const unsigned char side = mask_r[idx];
+                        const double pl = mask_r[li] == side ? 1.0 : perm;
+                        const double pr = mask_r[ri] == side ? 1.0 : perm;
+                        const double pt = mask_r[ti] == side ? 1.0 : perm;
+                        const double pb = mask_r[bi] == side ? 1.0 : perm;
                         const int lb = li * mc;
                         const int rb = ri * mc;
                         const int tb = ti * mc;
                         const int bb = bi * mc;
                         for (int k = 0; k < mc; ++k) {
-                            const double f = static_cast<double>(adv_free[base + k]);
-                            const double v = f + spread * (pl * (static_cast<double>(adv_free[lb + k]) - f) + pr * (static_cast<double>(adv_free[rb + k]) - f) + pt * (static_cast<double>(adv_free[tb + k]) - f) + pb * (static_cast<double>(adv_free[bb + k]) - f));
-                            out_free[base + k] = static_cast<float>(std::fmin(std::fmax(v, 0.0), 1.0));
+                            const double f = static_cast<double>(adv_free_r[base + k]);
+                            const double v = f + spread * (pl * (static_cast<double>(adv_free_r[lb + k]) - f) + pr * (static_cast<double>(adv_free_r[rb + k]) - f) + pt * (static_cast<double>(adv_free_r[tb + k]) - f) + pb * (static_cast<double>(adv_free_r[bb + k]) - f));
+                            out_free_w[base + k] = static_cast<float>(std::fmin(std::fmax(v, 0.0), 1.0));
                         }
                         if (has_complex) {
                             for (int k = 0; k < mc; ++k) {
-                                const double fc = static_cast<double>(adv_complex[base + k]);
-                                const double v = fc + spread * (pl * (static_cast<double>(adv_complex[lb + k]) - fc) + pr * (static_cast<double>(adv_complex[rb + k]) - fc) + pt * (static_cast<double>(adv_complex[tb + k]) - fc) + pb * (static_cast<double>(adv_complex[bb + k]) - fc));
-                                out_complex[base + k] = static_cast<float>(std::fmin(std::fmax(v, 0.0), static_cast<double>(complex_max)));
+                                const double fc = static_cast<double>(adv_complex_r[base + k]);
+                                const double v = fc + spread * (pl * (static_cast<double>(adv_complex_r[lb + k]) - fc) + pr * (static_cast<double>(adv_complex_r[rb + k]) - fc) + pt * (static_cast<double>(adv_complex_r[tb + k]) - fc) + pb * (static_cast<double>(adv_complex_r[bb + k]) - fc));
+                                out_complex_w[base + k] = static_cast<float>(std::fmin(std::fmax(v, 0.0), static_cast<double>(complex_max)));
                             }
                         }
                     }
@@ -853,6 +986,9 @@ public:
         }
         PackedFloat32Array out;
         const bool mem = membrane_cell_count > 0 && membrane_inside.size() == total;
+        const Vector2 *vel_r = medium_velocity.ptr();
+        const unsigned char *mask_r = membrane_inside.ptr();
+        const float *sig_r = signal_in.ptr();
         auto idx_or_self = [&](int col, int row) {
             if (wrap) {
                 col = ((col % cols) + cols) % cols;
@@ -874,6 +1010,7 @@ public:
         bool coupled_done = false;
         if (has_flow) {
             out.resize(total);
+            float *out_w = out.ptrw();
             const double fw = static_cast<double>(dt) * static_cast<double>(cols) / static_cast<double>(width);
             const double fh = static_cast<double>(dt) * static_cast<double>(rows) / static_cast<double>(height);
             const bool coupled = signal_diffusion > 0.0;
@@ -882,63 +1019,65 @@ public:
             const double coupled_decay = signal_decay > 0.0 ? std::exp(-static_cast<double>(signal_decay) * dt) : 1.0;
             const double perm = membrane_permeability;
             if (coupled && !mem && !wrap) {
+                #pragma omp parallel for schedule(static) if(total > 256)
                 for (int row = 0; row < rows; ++row) {
                     const int base = row * cols;
                     for (int col = 0; col < cols; ++col) {
                         const int idx = base + col;
-                        const double vx = static_cast<double>(medium_velocity[idx].x);
-                        const double vy = static_cast<double>(medium_velocity[idx].y);
-                        const double f = static_cast<double>(signal_in[idx]);
+                        const double vx = static_cast<double>(vel_r[idx].x);
+                        const double vy = static_cast<double>(vel_r[idx].y);
+                        const double f = static_cast<double>(sig_r[idx]);
                         double value = f;
                         if (vx > 0.0) {
-                            if (col > 0) value += vx * fw * (static_cast<double>(signal_in[idx - 1]) - f);
+                            if (col > 0) value += vx * fw * (static_cast<double>(sig_r[idx - 1]) - f);
                         } else if (vx < 0.0) {
-                            if (col < cols - 1) value += (-vx) * fw * (static_cast<double>(signal_in[idx + 1]) - f);
+                            if (col < cols - 1) value += (-vx) * fw * (static_cast<double>(sig_r[idx + 1]) - f);
                         }
                         if (vy > 0.0) {
-                            if (row > 0) value += vy * fh * (static_cast<double>(signal_in[idx - cols]) - f);
+                            if (row > 0) value += vy * fh * (static_cast<double>(sig_r[idx - cols]) - f);
                         } else if (vy < 0.0) {
-                            if (row < rows - 1) value += (-vy) * fh * (static_cast<double>(signal_in[idx + cols]) - f);
+                            if (row < rows - 1) value += (-vy) * fh * (static_cast<double>(sig_r[idx + cols]) - f);
                         }
                         const int lb = col > 0 ? idx - 1 : idx;
                         const int rb = col < cols - 1 ? idx + 1 : idx;
                         const int tb = row > 0 ? idx - cols : idx;
                         const int bb = row < rows - 1 ? idx + cols : idx;
-                        value += spread * (static_cast<double>(signal_in[lb]) + static_cast<double>(signal_in[rb]) + static_cast<double>(signal_in[tb]) + static_cast<double>(signal_in[bb]) - 4.0 * f);
+                        value += spread * (static_cast<double>(sig_r[lb]) + static_cast<double>(sig_r[rb]) + static_cast<double>(sig_r[tb]) + static_cast<double>(sig_r[bb]) - 4.0 * f);
                         value *= coupled_decay;
-                        out[idx] = static_cast<float>(std::fmin(std::fmax(value, 0.0), static_cast<double>(max_signal)));
+                        out_w[idx] = static_cast<float>(std::fmin(std::fmax(value, 0.0), static_cast<double>(max_signal)));
                     }
                 }
                 coupled_done = true;
             } else {
+                #pragma omp parallel for schedule(static) if(total > 256)
                 for (int row = 0; row < rows; ++row) {
                     for (int col = 0; col < cols; ++col) {
                         const int idx = row * cols + col;
-                        const double vx = static_cast<double>(medium_velocity[idx].x);
-                        const double vy = static_cast<double>(medium_velocity[idx].y);
-                        const double f = static_cast<double>(signal_in[idx]);
-                        const unsigned char side = mem ? membrane_inside[idx] : 0;
+                        const double vx = static_cast<double>(vel_r[idx].x);
+                        const double vy = static_cast<double>(vel_r[idx].y);
+                        const double f = static_cast<double>(sig_r[idx]);
+                        const unsigned char side = mem ? mask_r[idx] : 0;
                         double value = f;
                         if (vx > 0.0) {
                             if (in_bounds(col - 1, row)) {
                                 const int li = wrapped_idx(col - 1, row);
-                                if (!mem || membrane_inside[li] == side) value += vx * fw * (static_cast<double>(signal_in[li]) - f);
+                                if (!mem || mask_r[li] == side) value += vx * fw * (static_cast<double>(sig_r[li]) - f);
                             }
                         } else if (vx < 0.0) {
                             if (in_bounds(col + 1, row)) {
                                 const int ri = wrapped_idx(col + 1, row);
-                                if (!mem || membrane_inside[ri] == side) value += (-vx) * fw * (static_cast<double>(signal_in[ri]) - f);
+                                if (!mem || mask_r[ri] == side) value += (-vx) * fw * (static_cast<double>(sig_r[ri]) - f);
                             }
                         }
                         if (vy > 0.0) {
                             if (in_bounds(col, row - 1)) {
                                 const int ti = wrapped_idx(col, row - 1);
-                                if (!mem || membrane_inside[ti] == side) value += vy * fh * (static_cast<double>(signal_in[ti]) - f);
+                                if (!mem || mask_r[ti] == side) value += vy * fh * (static_cast<double>(sig_r[ti]) - f);
                             }
                         } else if (vy < 0.0) {
                             if (in_bounds(col, row + 1)) {
                                 const int bi = wrapped_idx(col, row + 1);
-                                if (!mem || membrane_inside[bi] == side) value += (-vy) * fh * (static_cast<double>(signal_in[bi]) - f);
+                                if (!mem || mask_r[bi] == side) value += (-vy) * fh * (static_cast<double>(sig_r[bi]) - f);
                             }
                         }
                         if (coupled) {
@@ -946,14 +1085,14 @@ public:
                             const int rb = idx_or_self(col + 1, row);
                             const int tb = idx_or_self(col, row - 1);
                             const int bb = idx_or_self(col, row + 1);
-                            const double pl = (!mem || membrane_inside[lb] == side) ? 1.0 : perm;
-                            const double pr = (!mem || membrane_inside[rb] == side) ? 1.0 : perm;
-                            const double pt = (!mem || membrane_inside[tb] == side) ? 1.0 : perm;
-                            const double pb = (!mem || membrane_inside[bb] == side) ? 1.0 : perm;
-                            value += spread * (pl * (static_cast<double>(signal_in[lb]) - f) + pr * (static_cast<double>(signal_in[rb]) - f) + pt * (static_cast<double>(signal_in[tb]) - f) + pb * (static_cast<double>(signal_in[bb]) - f));
+                            const double pl = (!mem || mask_r[lb] == side) ? 1.0 : perm;
+                            const double pr = (!mem || mask_r[rb] == side) ? 1.0 : perm;
+                            const double pt = (!mem || mask_r[tb] == side) ? 1.0 : perm;
+                            const double pb = (!mem || mask_r[bb] == side) ? 1.0 : perm;
+                            value += spread * (pl * (static_cast<double>(sig_r[lb]) - f) + pr * (static_cast<double>(sig_r[rb]) - f) + pt * (static_cast<double>(sig_r[tb]) - f) + pb * (static_cast<double>(sig_r[bb]) - f));
                             value *= coupled_decay;
                         }
-                        out[idx] = static_cast<float>(std::fmin(std::fmax(value, 0.0), static_cast<double>(max_signal)));
+                        out_w[idx] = static_cast<float>(std::fmin(std::fmax(value, 0.0), static_cast<double>(max_signal)));
                     }
                 }
                 if (coupled) {
@@ -973,8 +1112,15 @@ public:
             const double spread = coeff * 0.25;
             PackedFloat32Array next;
             next.resize(total);
+            float *next_w = next.ptrw();
+            // Read through a plain const pointer: `out` may still share its
+            // buffer with `signal_in` on the no-flow path, and PackedArray's
+            // non-const operator[] can trigger copy-on-write (a data race if
+            // several OpenMP threads hit it at once).
+            const float *out_r = out.ptr();
             if (membrane_cell_count <= 0) {
                 const double keep = 1.0 - coeff;
+                #pragma omp parallel for schedule(static) if(total > 256)
                 for (int row = 0; row < rows; ++row) {
                     for (int col = 0; col < cols; ++col) {
                         const int idx = row * cols + col;
@@ -982,13 +1128,14 @@ public:
                         const int rb = idx_or_self(col + 1, row);
                         const int tb = idx_or_self(col, row - 1);
                         const int bb = idx_or_self(col, row + 1);
-                        double value = keep * static_cast<double>(out[idx]) + spread * (static_cast<double>(out[lb]) + static_cast<double>(out[rb]) + static_cast<double>(out[tb]) + static_cast<double>(out[bb]));
+                        double value = keep * static_cast<double>(out_r[idx]) + spread * (static_cast<double>(out_r[lb]) + static_cast<double>(out_r[rb]) + static_cast<double>(out_r[tb]) + static_cast<double>(out_r[bb]));
                         if (decay_on) value *= decay_factor;
-                        next[idx] = static_cast<float>(std::fmin(std::fmax(value, 0.0), static_cast<double>(max_signal)));
+                        next_w[idx] = static_cast<float>(std::fmin(std::fmax(value, 0.0), static_cast<double>(max_signal)));
                     }
                 }
             } else if (mem) {
                 const double perm = membrane_permeability;
+                #pragma omp parallel for schedule(static) if(total > 256)
                 for (int row = 0; row < rows; ++row) {
                     for (int col = 0; col < cols; ++col) {
                         const int idx = row * cols + col;
@@ -996,31 +1143,43 @@ public:
                         const int ri = idx_or_self(col + 1, row);
                         const int ti = idx_or_self(col, row - 1);
                         const int bi = idx_or_self(col, row + 1);
-                        const unsigned char side = membrane_inside[idx];
-                        const double pl = membrane_inside[li] == side ? 1.0 : perm;
-                        const double pr = membrane_inside[ri] == side ? 1.0 : perm;
-                        const double pt = membrane_inside[ti] == side ? 1.0 : perm;
-                        const double pb = membrane_inside[bi] == side ? 1.0 : perm;
-                        const double f = static_cast<double>(out[idx]);
-                        double value = f + spread * (pl * (static_cast<double>(out[li]) - f) + pr * (static_cast<double>(out[ri]) - f) + pt * (static_cast<double>(out[ti]) - f) + pb * (static_cast<double>(out[bi]) - f));
+                        const unsigned char side = mask_r[idx];
+                        const double pl = mask_r[li] == side ? 1.0 : perm;
+                        const double pr = mask_r[ri] == side ? 1.0 : perm;
+                        const double pt = mask_r[ti] == side ? 1.0 : perm;
+                        const double pb = mask_r[bi] == side ? 1.0 : perm;
+                        const double f = static_cast<double>(out_r[idx]);
+                        double value = f + spread * (pl * (static_cast<double>(out_r[li]) - f) + pr * (static_cast<double>(out_r[ri]) - f) + pt * (static_cast<double>(out_r[ti]) - f) + pb * (static_cast<double>(out_r[bi]) - f));
                         if (decay_on) value *= decay_factor;
-                        next[idx] = static_cast<float>(std::fmin(std::fmax(value, 0.0), static_cast<double>(max_signal)));
+                        next_w[idx] = static_cast<float>(std::fmin(std::fmax(value, 0.0), static_cast<double>(max_signal)));
                     }
                 }
             } else {
-                for (int i = 0; i < total; ++i) next[i] = out[i];
+                #pragma omp parallel for schedule(static) if(total > 256)
+                for (int i = 0; i < total; ++i) next_w[i] = out_r[i];
             }
             out = next;
         } else if (decay_on) {
+            float *out_decay = out.ptrw();
+            #pragma omp parallel for schedule(static) if(total > 256)
             for (int i = 0; i < total; ++i) {
-                out[i] = static_cast<float>(std::fmin(std::fmax(static_cast<double>(out[i]) * decay_factor, 0.0), static_cast<double>(max_signal)));
+                out_decay[i] = static_cast<float>(std::fmin(std::fmax(static_cast<double>(out_decay[i]) * decay_factor, 0.0), static_cast<double>(max_signal)));
             }
         }
         return out;
     }
+
+    int get_openmp_thread_count() const {
+#ifdef _OPENMP
+        return omp_get_max_threads();
+#else
+        return 0;
+#endif
+    }
 };
 
 void ProtoNative::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("get_openmp_thread_count"), &ProtoNative::get_openmp_thread_count);
     ClassDB::bind_method(D_METHOD("compute_pair_forces",
             "n", "pos", "radii", "masses", "kinds", "ids", "range_sq", "cols", "rows",
             "width", "height", "wrap", "force_strength", "effect_range", "lj_softening",
@@ -1061,6 +1220,25 @@ void initialize_proto_native_module(ModuleInitializationLevel p_level) {
     if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
         return;
     }
+#ifdef _OPENMP
+    // Many-core CPUs (e.g. 40 logical processors) oversubscribe on small
+    // particle counts; 4 threads is the measured sweet spot. Lower explicit
+    // OMP_NUM_THREADS values are respected.
+    if (omp_get_max_threads() > 4) {
+        omp_set_num_threads(4);
+    }
+#endif
+#ifdef _WIN32
+    // Keep this DLL (and VCOMP140.DLL) mapped until the process exits. Godot
+    // unloads GDExtension libraries during shutdown while the OpenMP worker
+    // pool is still transitioning out of a parallel region, which otherwise
+    // crashes intermittently at exit.
+    HMODULE pinned = nullptr;
+    GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&initialize_proto_native_module),
+            &pinned);
+#endif
     ClassDB::register_class<ProtoNative>();
 }
 
