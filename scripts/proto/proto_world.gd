@@ -1641,10 +1641,11 @@ func _update_vesicles(dt: float) -> void:
 ## pressed against a membrane edge and moving toward it, it crosses to the
 ## other side instead of being reflected; membership follows the polygon in
 ## _sync_vesicle_geometry(). Lipid shells themselves remain bonded particles.
-func _apply_membrane_permeability(unit: Unit) -> void:
+func _apply_membrane_permeability(unit: Unit, by_id: Dictionary = {}) -> void:
 	if vesicles.is_empty() or unit.kind == ProtoConfig.Kind.LIPID:
 		return
-	var by_id := _unit_map()
+	if by_id.is_empty():
+		by_id = _unit_map()
 	var margin: float = ProtoConfig.MEMBRANE_PERMEATION_MARGIN
 	for v in vesicles:
 		var poly := _cell_polygon_local(v, by_id)
@@ -3081,6 +3082,7 @@ func step() -> void:
 	var agg_brownian: Array = _compute_aggregate_brownian_kicks(agg_parent, brownian_on, brownian_scale)
 	var agg_roots: PackedInt32Array = agg_brownian[0]
 	var agg_kicks: Dictionary = agg_brownian[1]
+	var membrane_by_id: Dictionary = _unit_map() if (vesicles_enabled and not vesicles.is_empty()) else {}
 	for i in n:
 		var unit: Unit = units[i]
 		var a_vec: Vector2 = accel[i]
@@ -3124,7 +3126,7 @@ func step() -> void:
 		if membrane_cell_count > 0:
 			_apply_membrane_collision(unit, old_pos, dt)
 		if vesicles_enabled and not vesicles.is_empty():
-			_apply_membrane_permeability(unit)
+			_apply_membrane_permeability(unit, membrane_by_id)
 		# Active steering (v0.8): sense the local resource gradient and steer
 		# the heading toward it. Steering never alters linear velocity/energy.
 		var steering := false

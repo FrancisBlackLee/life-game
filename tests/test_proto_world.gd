@@ -100,6 +100,7 @@ func _run() -> void:
 	_test_v018_flexible_cells()
 	_test_v019_passage_and_aggregate_brownian()
 	_test_v020_membrane_retention_and_openmp()
+	_test_v021_tuning_cache_and_native_memory()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -4170,7 +4171,7 @@ func _test_v015_lipid_membranes() -> void:
 	c_local = cargo2.pos - sorigin
 	_check(sw._point_in_polygon(c_local, spoly), "entry grace keeps freshly captured cargo inside the membrane")
 	cargo2.pos = sorigin + edge_mid - outward * (cargo2.radius + 8.0)
-	cargo2.vel = outward * 80.0
+	cargo2.vel = outward * (ProtoConfig.MEMBRANE_EXIT_SPEED + 30.0)
 	cargo2.membrane_entry_grace = 0.0
 	sw._apply_membrane_permeability(cargo2)
 	c_local = cargo2.pos - sorigin
@@ -4636,7 +4637,7 @@ func _test_v020_membrane_retention_and_openmp() -> void:
 	_check(sw._point_in_polygon(cargo.pos - origin, poly) and cargo.vel.dot(outward) <= 0.001, "slow outward drift is contained by the membrane")
 	# Fast outward movement after grace exits and sets an exit cooldown.
 	cargo.pos = origin + edge_mid - outward * (cargo.radius + 6.0)
-	cargo.vel = outward * 90.0
+	cargo.vel = outward * (ProtoConfig.MEMBRANE_EXIT_SPEED + 30.0)
 	sw._apply_membrane_permeability(cargo)
 	_check(not sw._point_in_polygon(cargo.pos - origin, poly) and cargo.vesicle_id == 0 and cargo.membrane_exit_grace > 0.0, "fast outward movement after grace exits the cell and starts exit cooldown")
 	# During exit cooldown the unit cannot immediately re-enter.
@@ -4663,6 +4664,53 @@ func _test_v020_membrane_retention_and_openmp() -> void:
 		_check(native_world._native.has_method("get_openmp_thread_count"), "native extension exposes OpenMP thread information")
 		_check(int(native_world._native.call("get_openmp_thread_count")) >= 0, "native OpenMP thread query returns a non-negative count")
 	_check(native_world.snapshot() == native_world.snapshot(), "v0.20 membrane timers keep snapshots deterministic")
+
+
+func _test_v021_tuning_cache_and_native_memory() -> void:
+	_check(ProtoConfig.MEMBRANE_CHAIN_CLOSE_RANGE >= 150.0 and ProtoConfig.MEMBRANE_COHESION_RANGE >= 180.0 and ProtoConfig.MEMBRANE_COHESION_ACCEL >= 34.0, "v0.21 strengthens lipid cohesion and chain closure reach")
+	_check(ProtoConfig.MEMBRANE_CLOSE_DELAY <= 1.2 and ProtoConfig.MEMBRANE_LUMEN_TARGET_RATIO >= 0.60, "v0.21 closes lipid rings sooner and keeps lumen open")
+	_check(ProtoConfig.MEMBRANE_PERMEATION_MARGIN >= 40.0 and ProtoConfig.MEMBRANE_ENTRY_COOLDOWN >= 1.2 and ProtoConfig.MEMBRANE_ENTRY_INSET >= 12.0, "v0.21 widens membrane capture reach and stabilizes placement")
+	_check(ProtoConfig.MEMBRANE_EXIT_SPEED >= 110.0, "v0.21 requires a fast outward push to leave a cell")
+	var sw: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(sw, Vector2(640, 400), 6, 24.0, 0.6)
+	for i in 120:
+		sw.step()
+		if not sw.vesicles.is_empty():
+			break
+	_check(sw.vesicles.size() == 1, "v0.21 precondition: cell closes")
+	var sv = sw.vesicles[0]
+	var by_id: Dictionary = sw._unit_map()
+	var poly: PackedVector2Array = sw._cell_polygon_local(sv, by_id)
+	var origin: Vector2 = by_id[sv.shell_ids[0]].pos
+	var centroid := Vector2.ZERO
+	for p in poly:
+		centroid += p
+	centroid /= float(poly.size())
+	var edge_mid: Vector2 = (poly[0] + poly[1]) * 0.5
+	var outward: Vector2 = (edge_mid - centroid).normalized()
+	var cargo = sw.spawn_unit(ProtoConfig.Kind.MOTE, origin + edge_mid + outward * 20.0, 0.4, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	cargo.vel = -outward * 35.0
+	cargo.vesicle_id = 0
+	cargo.membrane_entry_grace = 0.0
+	cargo.membrane_exit_grace = 0.0
+	var saved_pos: Vector2 = cargo.pos
+	var saved_vel: Vector2 = cargo.vel
+	sw._apply_membrane_permeability(cargo, by_id)
+	var mapped_pos: Vector2 = cargo.pos
+	var mapped_vel: Vector2 = cargo.vel
+	var mapped_id: int = cargo.vesicle_id
+	var mapped_grace: float = cargo.membrane_entry_grace
+	cargo.pos = saved_pos
+	cargo.vel = saved_vel
+	cargo.vesicle_id = 0
+	cargo.membrane_entry_grace = 0.0
+	cargo.membrane_exit_grace = 0.0
+	sw._apply_membrane_permeability(cargo)
+	_check(cargo.pos.is_equal_approx(mapped_pos) and cargo.vel.is_equal_approx(mapped_vel) and cargo.vesicle_id == mapped_id and is_equal_approx(cargo.membrane_entry_grace, mapped_grace), "cached unit map yields identical membrane permeability results")
+	if sw.native_available and sw._native != null:
+		for kernel in ["compute_pair_forces", "apply_complex_metabolism", "compute_medium_fields", "evolve_medium", "evolve_nutrients", "evolve_signal", "get_openmp_thread_count"]:
+			_check(sw._native.has_method(kernel), "native extension exposes " + kernel)
+	_check(sw.snapshot() == sw.snapshot(), "v0.21 tuning and cached membrane map stay deterministic")
 
 
 func _sum_float_array(values: PackedFloat32Array) -> float:

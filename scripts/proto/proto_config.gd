@@ -452,12 +452,12 @@ const MEMBRANE_LINK_REST_GAP := 4.0
 ## A closed flexible ring keeps at least this fraction of the area of a regular
 ## polygon with the same perimeter (a soft lumen/turgor constraint). The shape
 ## itself stays an arbitrary flexible polygon.
-const MEMBRANE_LUMEN_TARGET_RATIO := 0.55
+const MEMBRANE_LUMEN_TARGET_RATIO := 0.60
 ## Open chains of at least MEMBRANE_RING_MIN_NODES gently bend toward a
 ## closed ring at this fractional rate per second, so closure emerges gradually.
 const MEMBRANE_CLOSING_RATE := 4.0
 const MEMBRANE_RING_MIN_NODES := 5
-const MEMBRANE_CLOSE_DELAY := 1.5
+const MEMBRANE_CLOSE_DELAY := 1.2
 const MEMBRANE_MIN_ENCLOSED_AREA := 500.0
 const MEMBRANE_CLOSE_ENERGY_RATIO := 0.15
 const MEMBRANE_CLOSE_COST_RATIO := 0.03
@@ -466,8 +466,8 @@ const MEMBRANE_CAPTURE_PAD := 4.0
 ## Free lipid particles feel a mild, long-range cohesion toward other free
 ## lipid components and toward existing cell membranes. This lets chains and
 ## single lipids find each other, attach to a membrane and close a ring.
-const MEMBRANE_COHESION_RANGE := 150.0
-const MEMBRANE_COHESION_ACCEL := 26.0
+const MEMBRANE_COHESION_RANGE := 180.0
+const MEMBRANE_COHESION_ACCEL := 34.0
 ## Free chain ends / lone lipids are pulled extra strongly toward other
 ## free endpoints, helping short chains concatenate instead of merely
 ## bumping side-by-side forever.
@@ -476,27 +476,27 @@ const MEMBRANE_COHESION_ENDPOINT_FACTOR := 2.0
 ## each other while within this range, so the chain curves closed under the
 ## same cohesion that joins lipid components. Closed cells are not forced onto
 ## a common circle: their membrane stays a flexible polygon of lipid particles.
-const MEMBRANE_CHAIN_CLOSE_RANGE := 120.0
+const MEMBRANE_CHAIN_CLOSE_RANGE := 150.0
 ## Distance from a non-lipid unit's centre to a cell membrane edge at which
 ## it may pass through the membrane (the membrane is permeable to other kinds).
 ## v0.19: lipid <-> non-lipid pairs interact weakly so motes and other
 ## particles can slip through lipid clusters and cell membranes instead of
 ## being repelled away by a wall of lipid shells.
 const LIPID_NONLIPID_FORCE_SCALE := 0.0
-const MEMBRANE_PERMEATION_MARGIN := 36.0
+const MEMBRANE_PERMEATION_MARGIN := 40.0
 ## v0.20: a non-lipid unit that enters or becomes enclosed by a cell gets a
 ## short grace period before it may actively exit again. Inside a cell the
 ## membrane softly contains it: slow outward Brownian drift cannot leak out
 ## through the polygon; exiting requires sustained outward speed and reaching
 ## the edge after the grace period. Outside, a cooldown prevents instant
 ## recapture after an exit.
-const MEMBRANE_ENTRY_COOLDOWN := 0.8
+const MEMBRANE_ENTRY_COOLDOWN := 1.2
 const MEMBRANE_EXIT_COOLDOWN := 0.6
-const MEMBRANE_ENTRY_INSET := 10.0
+const MEMBRANE_ENTRY_INSET := 12.0
 const MEMBRANE_ENTRY_SPEED := 18.0
 const MEMBRANE_EXIT_CLEARANCE := 8.0
 ## A unit already inside a cell needs at least this speed toward the edge to
 ## be pushed out through the membrane, so gentle Brownian motion does not eject
 ## newly entered units on the next step.
-const MEMBRANE_EXIT_SPEED := 60.0
+const MEMBRANE_EXIT_SPEED := 110.0
 const COLOR_MEMBRANE_CHAIN := Color("b8f4ff")

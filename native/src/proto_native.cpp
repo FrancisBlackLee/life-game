@@ -90,14 +90,31 @@ public:
         // keep matching _cell_of(), which divides by the same value.
         const double cell_size = static_cast<double>(range_sq);
         const int cells = cols * rows;
-        std::vector<std::vector<int>> buckets(static_cast<size_t>(cells));
+        // v0.21: flat CSR cell buckets and one flat accelerator buffer avoid
+        // per-cell / per-worker heap allocations every step.
+        std::vector<int32_t> unit_cx(static_cast<size_t>(n));
+        std::vector<int32_t> unit_cy(static_cast<size_t>(n));
+        std::vector<int32_t> bucket_offsets(static_cast<size_t>(cells + 1), 0);
         for (int i = 0; i < n; ++i) {
             const Vector2 p = pos_r[i];
             const int cx = static_cast<int>(std::floor(static_cast<double>(p.x) / cell_size));
             const int cy = static_cast<int>(std::floor(static_cast<double>(p.y) / cell_size));
+            unit_cx[static_cast<size_t>(i)] = cx;
+            unit_cy[static_cast<size_t>(i)] = cy;
             const int key = cy * cols + cx;
             if (key >= 0 && key < cells) {
-                buckets[static_cast<size_t>(key)].push_back(i);
+                bucket_offsets[static_cast<size_t>(key) + 1]++;
+            }
+        }
+        for (int c = 0; c < cells; ++c) {
+            bucket_offsets[static_cast<size_t>(c + 1)] += bucket_offsets[static_cast<size_t>(c)];
+        }
+        std::vector<int32_t> bucket_items(static_cast<size_t>(n));
+        std::vector<int32_t> bucket_cursor(bucket_offsets.begin(), bucket_offsets.end() - 1);
+        for (int i = 0; i < n; ++i) {
+            const int key = unit_cy[static_cast<size_t>(i)] * cols + unit_cx[static_cast<size_t>(i)];
+            if (key >= 0 && key < cells) {
+                bucket_items[static_cast<size_t>(bucket_cursor[static_cast<size_t>(key)]++)] = i;
             }
         }
         const double width_d = width;
@@ -119,8 +136,14 @@ public:
             n_threads = 1;
         }
 #endif
-        std::vector<std::vector<Vector2>> local_accel(static_cast<size_t>(n_threads), std::vector<Vector2>(static_cast<size_t>(n), Vector2(0.0f, 0.0f)));
-        std::vector<std::vector<int32_t>> contacts_by_i(static_cast<size_t>(n));
+        std::vector<Vector2> local_accel(static_cast<size_t>(n_threads) * static_cast<size_t>(n), Vector2(0.0f, 0.0f));
+        // With schedule(static) each worker owns a contiguous range of i, so
+        // concatenating worker contact buffers in tid order keeps the exact
+        // i-ascending contact order of the reference path without n vectors.
+        std::vector<std::vector<int32_t>> thread_contacts(static_cast<size_t>(n_threads));
+        for (int tid = 0; tid < n_threads; ++tid) {
+            thread_contacts[static_cast<size_t>(tid)].reserve(static_cast<size_t>(n) * 2);
+        }
 #pragma omp parallel for schedule(static) num_threads(n_threads) if(n_threads > 1 && n >= 32)
         for (int i = 0; i < n; ++i) {
 #ifdef _OPENMP
@@ -128,10 +151,11 @@ public:
 #else
             const int tid = 0;
 #endif
-            std::vector<Vector2> &local_acc = local_accel[static_cast<size_t>(tid)];
+            Vector2 *local_acc = local_accel.data() + static_cast<size_t>(tid) * static_cast<size_t>(n);
+            std::vector<int32_t> &contact_list = thread_contacts[static_cast<size_t>(tid)];
             const Vector2 pi = pos_r[i];
-            const int cell_x = static_cast<int>(std::floor(static_cast<double>(pi.x) / cell_size));
-            const int cell_y = static_cast<int>(std::floor(static_cast<double>(pi.y) / cell_size));
+            const int cell_x = unit_cx[static_cast<size_t>(i)];
+            const int cell_y = unit_cy[static_cast<size_t>(i)];
             for (int oy = -1; oy <= 1; ++oy) {
                 for (int ox = -1; ox <= 1; ++ox) {
                     int cx = cell_x + ox;
@@ -146,8 +170,10 @@ public:
                     if (key < 0 || key >= cells) {
                         continue;
                     }
-                    const std::vector<int> &bucket = buckets[static_cast<size_t>(key)];
-                    for (int j : bucket) {
+                    const int32_t b0 = bucket_offsets[static_cast<size_t>(key)];
+                    const int32_t b1 = bucket_offsets[static_cast<size_t>(key + 1)];
+                    for (int32_t bp = b0; bp < b1; ++bp) {
+                        const int j = bucket_items[static_cast<size_t>(bp)];
                         if (j <= i) {
                             continue;
                         }
@@ -166,8 +192,8 @@ public:
                         }
                         const double reach = static_cast<double>(radii_r[i]) + static_cast<double>(radii_r[j]);
                         if (dist <= reach * static_cast<double>(agg_link_factor)) {
-                            contacts_by_i[static_cast<size_t>(i)].push_back(i);
-                            contacts_by_i[static_cast<size_t>(i)].push_back(j);
+                            contact_list.push_back(i);
+                            contact_list.push_back(j);
                         }
                         if (fs == 0.0 || dist >= er) {
                             continue;
@@ -216,15 +242,20 @@ public:
             }
         }
         for (int tid = 0; tid < n_threads; ++tid) {
-            const std::vector<Vector2> &part = local_accel[static_cast<size_t>(tid)];
+            const Vector2 *part = local_accel.data() + static_cast<size_t>(tid) * static_cast<size_t>(n);
             for (int i = 0; i < n; ++i) {
-                accel_w[i] = accel_w[i] + part[static_cast<size_t>(i)];
+                accel_w[i] = accel_w[i] + part[i];
             }
         }
         std::vector<int32_t> flat_contacts;
-        for (int i = 0; i < n; ++i) {
-            const std::vector<int32_t> &by_i = contacts_by_i[static_cast<size_t>(i)];
-            flat_contacts.insert(flat_contacts.end(), by_i.begin(), by_i.end());
+        size_t contact_total = 0;
+        for (int tid = 0; tid < n_threads; ++tid) {
+            contact_total += thread_contacts[static_cast<size_t>(tid)].size();
+        }
+        flat_contacts.reserve(contact_total);
+        for (int tid = 0; tid < n_threads; ++tid) {
+            const std::vector<int32_t> &part = thread_contacts[static_cast<size_t>(tid)];
+            flat_contacts.insert(flat_contacts.end(), part.begin(), part.end());
         }
         contacts.resize(static_cast<int64_t>(flat_contacts.size()));
         for (size_t i = 0; i < flat_contacts.size(); ++i) {
@@ -297,13 +328,27 @@ public:
         const double cell_h = static_cast<double>(world_height) / static_cast<double>(env_rows);
         const int kind_count = static_cast<int>(scales.size() / 3);
         const int total_cells = std::max(0, env_cols * env_rows);
-        std::vector<std::vector<int>> cell_units(static_cast<size_t>(total_cells));
+        // v0.21: flat CSR unit lists per medium cell avoid per-cell vectors.
+        std::vector<int32_t> unit_cell(static_cast<size_t>(n), -1);
+        std::vector<int32_t> cell_offsets(static_cast<size_t>(total_cells + 1), 0);
         for (int i = 0; i < n; ++i) {
             const int col = std::min(std::max(static_cast<int>(std::floor(static_cast<double>(pos_r[i].x) / cell_w)), 0), env_cols - 1);
             const int row = std::min(std::max(static_cast<int>(std::floor(static_cast<double>(pos_r[i].y) / cell_h)), 0), env_rows - 1);
             const int cell = row * env_cols + col;
+            unit_cell[static_cast<size_t>(i)] = cell;
             if (cell >= 0 && cell < total_cells) {
-                cell_units[static_cast<size_t>(cell)].push_back(i);
+                cell_offsets[static_cast<size_t>(cell) + 1]++;
+            }
+        }
+        for (int cell = 0; cell < total_cells; ++cell) {
+            cell_offsets[static_cast<size_t>(cell + 1)] += cell_offsets[static_cast<size_t>(cell)];
+        }
+        std::vector<int32_t> cell_items(static_cast<size_t>(n));
+        std::vector<int32_t> cell_cursor(cell_offsets.begin(), cell_offsets.end() - 1);
+        for (int i = 0; i < n; ++i) {
+            const int32_t cell = unit_cell[static_cast<size_t>(i)];
+            if (cell >= 0 && cell < total_cells) {
+                cell_items[static_cast<size_t>(cell_cursor[static_cast<size_t>(cell)]++)] = i;
             }
         }
         std::vector<double> cell_uptake(static_cast<size_t>(total_cells), 0.0);
@@ -406,9 +451,10 @@ public:
             double up = 0.0;
             double ex = 0.0;
             double dg = 0.0;
-            const std::vector<int> &list = cell_units[static_cast<size_t>(cell)];
-            for (int i : list) {
-                process_unit(i, cell, up, ex, dg);
+            const int32_t b0 = cell_offsets[static_cast<size_t>(cell)];
+            const int32_t b1 = cell_offsets[static_cast<size_t>(cell + 1)];
+            for (int32_t bp = b0; bp < b1; ++bp) {
+                process_unit(cell_items[static_cast<size_t>(bp)], cell, up, ex, dg);
             }
             cell_uptake[static_cast<size_t>(cell)] = up;
             cell_excrete[static_cast<size_t>(cell)] = ex;
