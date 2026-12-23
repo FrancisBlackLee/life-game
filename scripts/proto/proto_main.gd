@@ -264,7 +264,7 @@ func _build_toolbar() -> PanelContainer:
 
 	_cell_label = _make_stat_label(176)
 	_cell_label.add_theme_color_override("font_color", ProtoConfig.COLOR_ACCENT)
-	_cell_label.tooltip_text = "细胞内腔中的非膜粒单元总数、全部细胞共享能量池的总储量与达标细胞数量"
+	_cell_label.tooltip_text = "细胞内腔中的非膜粒单元总数、全部细胞共享能量池的总储量、达标细胞数量与累计细胞分裂次数"
 	stats_flow.add_child(_cell_label)
 
 	_signal_label = _make_stat_label(112)
@@ -923,7 +923,7 @@ func _select_tool(tool: int) -> void:
 
 
 func _select_goal_mode(mode: int) -> void:
-	var selected_mode := clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.CELL)
+	var selected_mode := clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.DIVISION)
 	_world.set_goal_mode(selected_mode)
 	_goal_mode_option.select(selected_mode)
 	_update_goal_display()
@@ -950,7 +950,7 @@ func _update_stats() -> void:
 		_native_label.text = _t("native_gdscript")
 		_native_label.add_theme_color_override("font_color", ProtoConfig.COLOR_WARN)
 	_membrane_label.text = _tf("membrane", [_world.compartment_count, _world.enclosed_units, _world.vesicle_count])
-	_cell_label.text = _tf("cell", [_world.cell_cargo_units, _world.cell_energy_total, _world.cell_qualified_count])
+	_cell_label.text = _tf("cell", [_world.cell_cargo_units, _world.cell_energy_total, _world.cell_qualified_count, _world.cell_divisions])
 	_signal_label.text = _tf("signal", [int(roundf(_world.average_signal() * 100.0)), _world.quorum_units])
 	_update_evolution_display()
 	_update_goal_display()
@@ -997,6 +997,8 @@ func _update_goal_display() -> void:
 	var is_oasis: bool = _world.goal_mode == ProtoConfig.GoalMode.OASIS
 	var is_evolution: bool = _world.goal_mode == ProtoConfig.GoalMode.EVOLUTION
 	var is_cell: bool = _world.goal_mode == ProtoConfig.GoalMode.CELL
+	var is_division: bool = _world.goal_mode == ProtoConfig.GoalMode.DIVISION
+	var division_need: int = ProtoConfig.GOAL_DIVISION_NEEDED
 	var cell_need: int = ProtoConfig.GOAL_CELL_NEEDED
 	var cell_shells: int = ProtoConfig.GOAL_CELL_MIN_SHELLS
 	var cell_cargo: int = ProtoConfig.GOAL_CELL_MIN_CARGO
@@ -1013,6 +1015,8 @@ func _update_goal_display() -> void:
 			_goal_progress.tooltip_text = _tf("goal.tip.evolution_legacy", [evo_need, evo_gen, hold])
 	elif is_cell:
 		_goal_progress.tooltip_text = _tf("goal.tip.cell", [cell_need, cell_shells, cell_cargo, hold])
+	elif is_division:
+		_goal_progress.tooltip_text = _tf("goal.tip.division", [division_need, hold])
 	else:
 		_goal_progress.tooltip_text = _tf("goal.tip.petri", [needed, hold])
 	match _world.goal_state:
@@ -1026,6 +1030,8 @@ func _update_goal_display() -> void:
 						text = _tf("goal.wait.evolution_legacy", [evo_gen, 0, evo_need])
 				elif is_cell:
 					text = _tf("goal.wait.cell", [cell_need])
+				elif is_division:
+					text = _tf("goal.wait.division", [division_need])
 				else:
 					text = _tf("goal.wait.other", [needed])
 				color = ProtoConfig.COLOR_DIM
@@ -1039,6 +1045,8 @@ func _update_goal_display() -> void:
 						text = _tf("goal.dormant.evolution_legacy", [evo_gen, evo_count, evo_need, _world.dormant_timer, dormant])
 				elif is_cell:
 					text = _tf("goal.dormant.cell", [_world.cell_qualified_count, cell_need, _world.dormant_timer, dormant])
+				elif is_division:
+					text = _tf("goal.dormant.division", [_world.cell_divisions, division_need, _world.dormant_timer, dormant])
 				else:
 					text = _tf("goal.dormant.other", [needed, _world.dormant_timer, dormant])
 				color = ProtoConfig.COLOR_WARN
@@ -1058,6 +1066,8 @@ func _update_goal_display() -> void:
 					_world.cell_qualified_count, cell_need, _world.largest_cell_shells, cell_shells,
 					_world.largest_cell_cargo, cell_cargo, _world.goal_timer, hold,
 				])
+			elif is_division:
+				text = _tf("goal.active.division", [_world.cell_divisions, division_need, _world.goal_timer, hold])
 			else:
 				text = _tf("goal.active.other", [_world.active_count, needed, _world.goal_timer, hold])
 		ProtoConfig.Goal.SUCCEEDED:
@@ -1067,6 +1077,8 @@ func _update_goal_display() -> void:
 				text = _t("goal.success.evolution")
 			elif is_cell:
 				text = _t("goal.success.cell")
+			elif is_division:
+				text = _t("goal.success.division")
 			else:
 				text = _t("goal.success.other")
 			color = ProtoConfig.COLOR_GOOD
@@ -1136,6 +1148,7 @@ func _refresh_inspector() -> void:
 	_inspector_body.text = _tf("inspector.body", [
 		info["cargo"], counts[ProtoConfig.Kind.MOTE], counts[ProtoConfig.Kind.ROD], counts[ProtoConfig.Kind.PLATE], counts[ProtoConfig.Kind.SPORE], counts[ProtoConfig.Kind.CRYSTAL],
 		info["energy_pool"], info["energy_capacity"], info["age"], info["colony_id"],
+		info["generation"], info["lineage_id"], info["division_cooldown"],
 		center.x, center.y, info["radius"],
 	])
 	_inspector_panel.visible = true

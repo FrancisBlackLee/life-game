@@ -102,6 +102,7 @@ func _run() -> void:
 	_test_v020_membrane_retention_and_openmp()
 	_test_v021_tuning_cache_and_native_memory()
 	_test_v022_cell_energy_and_inspector()
+	_test_v024_cell_division()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -1218,7 +1219,7 @@ func _test_goal_modes_and_oasis() -> void:
 	s.set_goal_mode(ProtoConfig.GoalMode.PETRI_DISH)
 	_check(s.goal_mode == ProtoConfig.GoalMode.PETRI_DISH and s.goal_state == ProtoConfig.Goal.IN_PROGRESS, "sets mode back to PETRI_DISH")
 	s.set_goal_mode(99)
-	_check(s.goal_mode == ProtoConfig.GoalMode.CELL, "goal mode is clamped to valid values")
+	_check(s.goal_mode == ProtoConfig.GoalMode.DIVISION, "goal mode is clamped to valid values")
 
 	# Oasis: all four quadrants need at least 5 active units.
 	var o := _oasis_world()
@@ -1323,7 +1324,7 @@ func _test_snapshot_environment() -> void:
 	var snap: Array = w.snapshot()
 	_check(snap.size() == 21, "snapshot has one entry per unit plus environment metadata")
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 51, "snapshot metadata has fifty-one fields")
+	_check(meta.size() == 53, "snapshot metadata has fifty-three fields")
 	_check(meta[0] == w.goal_mode, "snapshot stores goal_mode")
 	_check(meta[1] == w.quadrant_active, "snapshot stores quadrant_active")
 	_check(meta[2].size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "snapshot stores the full nutrient field")
@@ -2184,7 +2185,7 @@ func _test_v05_medium_snapshot_and_reset() -> void:
 		w.step()
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 51, "snapshot metadata has fifty-one fields")
+	_check(meta.size() == 53, "snapshot metadata has fifty-three fields")
 	_check(meta[11] == w.medium_mass, "snapshot stores a copy of medium mass")
 	_check(meta[12] == Array(w.medium_velocity), "snapshot stores medium velocity")
 	_check(_near(meta[13], w.medium_drag) and _near(meta[14], w.medium_stiffness) and _near(meta[15], w.nutrient_diffusion), "snapshot stores medium parameters")
@@ -2243,7 +2244,7 @@ func _test_v05_medium_extreme_parameters() -> void:
 			units_ok = false
 	_check(units_ok, "extreme parameters keep units finite and in bounds")
 	var snap: Array = w.snapshot()
-	_check(snap[snap.size() - 1].size() == 51, "extreme world snapshot keeps fifty-one metadata fields")
+	_check(snap[snap.size() - 1].size() == 53, "extreme world snapshot keeps fifty-three metadata fields")
 
 
 func _test_v04_exchange_matrix() -> void:
@@ -2585,7 +2586,7 @@ func _test_v06_snapshot_and_reset() -> void:
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
 	_check(entry.size() == 27, "unit snapshot entry has twenty-seven fields")
-	_check(meta.size() == 51, "snapshot metadata has fifty-one fields")
+	_check(meta.size() == 53, "snapshot metadata has fifty-three fields")
 	_check(typeof(entry[20]) == TYPE_ARRAY and entry[20].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[20][0]), 0.12), "snapshot stores a copy of gut channels")
 	_check(typeof(entry[21]) == TYPE_ARRAY and entry[21].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[21][2]), 0.07), "snapshot stores a copy of waste channels")
 	_check(int(entry[22]) == u.aggregate_size, "snapshot stores aggregate size")
@@ -2825,7 +2826,7 @@ func _test_v07_membrane_stats_and_snapshot() -> void:
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
 	_check(snap[0].size() == 27, "membrane snapshot keeps unit entries at twenty-seven fields")
-	_check(meta.size() == 51, "membrane snapshot metadata has fifty-one fields")
+	_check(meta.size() == 53, "membrane snapshot metadata has fifty-three fields")
 	_check(meta[24] == w.membrane_inside and _near(float(meta[25]), w.membrane_permeability) and int(meta[26]) == 1 and int(meta[27]) == 1 and int(meta[28]) == 2, "snapshot metadata includes membrane mask, permeability, compartments, enclosed units and cell count")
 	_check(_near(float(meta[29]), w.taxis_strength), "snapshot metadata includes taxis strength")
 
@@ -3154,7 +3155,7 @@ func _test_v08_sensing_and_steering() -> void:
 	var snap_world: ProtoWorld = _taxis_world()
 	snap_world.taxis_strength = 1.75
 	var snap_meta: Array = snap_world.snapshot()
-	_check(snap_meta[snap_meta.size() - 1].size() == 51, "taxis snapshot metadata has fifty-one fields")
+	_check(snap_meta[snap_meta.size() - 1].size() == 53, "taxis snapshot metadata has fifty-three fields")
 	_check(_near(float(snap_meta[snap_meta.size() - 1][29]), 1.75), "snapshot stores taxis_strength")
 	var d1: ProtoWorld = _taxis_world()
 	var d2: ProtoWorld = _taxis_world()
@@ -3415,7 +3416,7 @@ func _test_v013_snapshot_and_reset() -> void:
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
 	_check(entry.size() == 27, "v0.13 unit snapshot has twenty-seven fields")
-	_check(meta.size() == 51, "v0.13 snapshot metadata has fifty-one fields")
+	_check(meta.size() == 53, "v0.13 snapshot metadata has fifty-three fields")
 	_check(meta[35] == true and _near(float(meta[36]), ProtoConfig.COMPLEX_REGROW_DEFAULT), "v0.13 snapshot records complex renewal flag and rate")
 	_check(meta[37] == w.mature_colonies and meta[38] == w.mature_units and _near(float(meta[39]), w.max_colony_age), "v0.13 snapshot records colony statistics")
 	_check(entry[24] == w.units[0].colony_id and _near(float(entry[25]), w.units[0].colony_age), "v0.13 unit snapshot appends colony id and age")
@@ -3430,7 +3431,7 @@ func _test_v013_snapshot_and_reset() -> void:
 	_check(w.mature_colonies == 0 and w._next_colony_id == 1, "v0.13 clear resets colony ids and statistics")
 	var legacy: ProtoWorld = ProtoWorld.new(false, false, false, false, false)
 	var legacy_meta: Array = legacy.snapshot()[0]
-	_check(legacy_meta.size() == 51 and legacy_meta[35] == false, "v0.13 snapshot records disabled complex renewal")
+	_check(legacy_meta.size() == 53 and legacy_meta[35] == false, "v0.13 snapshot records disabled complex renewal")
 
 
 func _test_v010_signal_field() -> void:
@@ -3583,11 +3584,11 @@ func _test_v010_signal_field() -> void:
 		s2.step()
 	_check(s1.snapshot() == s2.snapshot(), "signal field simulation is deterministic for the same seed")
 	var meta: Array = s1.snapshot()[s1.snapshot().size() - 1]
-	_check(meta.size() == 51, "signal snapshot metadata has fifty-one fields")
+	_check(meta.size() == 53, "signal snapshot metadata has fifty-three fields")
 	_check(meta[30] == s1.signal_field, "snapshot stores the signal field")
 	_check(_near(float(meta[31]), 0.11) and _near(float(meta[32]), 0.35) and _near(float(meta[33]), 1.4) and meta[34] == true, "snapshot stores signal parameters and enabled flag")
 	var disabled_meta: Array = ProtoWorld.new(false, false, false, false, false).snapshot()[0]
-	_check(disabled_meta.size() == 51 and disabled_meta[34] == false, "disabled signal world snapshot records enabled=false")
+	_check(disabled_meta.size() == 53 and disabled_meta[34] == false, "disabled signal world snapshot records enabled=false")
 	var ex: ProtoWorld = ProtoWorld.new(false, true, false, false, false)
 	ex.seed_random(17, 20)
 	ex.signal_diffusion = ProtoConfig.SIGNAL_DIFFUSION_MAX
@@ -3600,7 +3601,7 @@ func _test_v010_signal_field() -> void:
 			_check(false, "extreme signal parameters stay finite and bounded")
 			break
 	_check(ex.quorum_units >= 0 and ex.quorum_units <= ex.unit_count(), "quorum count bounds hold under extreme signal parameters")
-	_check(ex.snapshot()[ex.snapshot().size() - 1].size() == 51, "extreme signal snapshot keeps fifty-one metadata fields")
+	_check(ex.snapshot()[ex.snapshot().size() - 1].size() == 53, "extreme signal snapshot keeps fifty-three metadata fields")
 
 
 func _signal_pair_loss(level: float) -> float:
@@ -3906,7 +3907,7 @@ func _test_v012_threading() -> void:
 	_check(t1.membrane_cell_count > 0 and t1.membrane_cell_count == t2.membrane_cell_count, "threaded determinism test exercises membrane paths")
 	_check(t1.complex_parts.size() > 0 and t1.complex_parts == t2.complex_parts, "threaded determinism covers complex nutrient transport")
 	var meta: Array = snap1[snap1.size() - 1]
-	_check(meta.size() == 51, "threading settings stay out of the 51-field snapshot metadata")
+	_check(meta.size() == 53, "threading settings stay out of the 53-field snapshot metadata")
 	t1.set_threading(true, 3)
 	t1.clear()
 	t1.seed_random(7, 10)
@@ -4273,10 +4274,10 @@ func _test_v015_lipid_membranes() -> void:
 			break
 	var snap: Array = rw2.snapshot()
 	_check(snap[0].size() == 27, "v0.15 snapshot unit entries still have twenty-seven fields")
-	_check(snap[snap.size() - 1].size() == 51, "v0.15 snapshot metadata has fifty-one fields")
+	_check(snap[snap.size() - 1].size() == 53, "v0.15 snapshot metadata has fifty-three fields")
 	var meta: Array = snap[snap.size() - 1]
 	_check(meta[40] == true and meta[41] == 1 and meta[42] == 6 and meta[43].size() == 1, "snapshot metadata keeps vesicle scalars and geometry")
-	_check(meta[43][0].size() == 11 and meta[43][0][7].size() == 6, "vesicle snapshot includes shell ids")
+	_check(meta[43][0].size() == 15 and meta[43][0][7].size() == 6, "vesicle snapshot includes shell ids and lineage fields")
 	_check(meta[44] == 0 and meta[45] is Array, "snapshot appends open chain count and membrane links")
 	rw2.seed_random(123, 40)
 	_check(rw2.vesicles.is_empty() and rw2.membrane_links.is_empty() and rw2._ring_timers.is_empty(), "seed_random clears vesicles, links and ring timers")
@@ -4824,6 +4825,126 @@ func _test_v022_cell_energy_and_inspector() -> void:
 	gw._update_goal(0.02)
 	_check(gw.goal_state == ProtoConfig.Goal.SUCCEEDED, "v0.22 cell challenge succeeds after the hold timer")
 	_check(gw.snapshot() == gw.snapshot(), "v0.22 cell energy, inspector and goal state stay deterministic")
+
+
+func _test_v024_cell_division() -> void:
+	_check(ProtoConfig.GoalMode.DIVISION == 4 and ProtoConfig.GOAL_MODE_NAMES.size() == 5 and ProtoConfig.GOAL_MODE_NAMES[4] == "分裂挑战", "v0.24 adds the Division Challenge goal mode")
+	_check(ProtoConfig.GOAL_DIVISION_NEEDED >= 1, "v0.24 division goal requires at least one cell division")
+	_check(ProtoConfig.CELL_DIVISION_MIN_SHELLS >= 10 and ProtoConfig.CELL_DIVISION_MIN_CARGO >= 2 and ProtoConfig.CELL_DIVISION_MIN_AGE > 0.0, "v0.24 configures cell division thresholds")
+	_check(ProtoConfig.CELL_DIVISION_ENERGY_RATIO > 0.0 and ProtoConfig.CELL_DIVISION_COOLDOWN > 0.0 and ProtoConfig.CELL_DIVISION_COST_RATIO > 0.0, "v0.24 configures division energy and cooldown")
+	_check(ProtoConfig.CELL_DIVISION_SEPARATION > ProtoConfig.MEMBRANE_LINK_GAP * 2.0, "v0.24 separates daughter cells beyond membrane link reach")
+
+	# A small 8-shell cell is below the shell threshold and must not divide.
+	var small: ProtoWorld = _vesicle_world()
+	_spawn_lipid_ring(small, Vector2(640, 400), 8, 32.0, 0.6)
+	for i in 4:
+		small.spawn_unit(ProtoConfig.Kind.MOTE, Vector2(634.0 + 4.0 * i, 400.0), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 300:
+		small.step()
+		if not small.vesicles.is_empty():
+			break
+	_check(small.vesicles.size() == 1, "v0.24 precondition: small 8-shell cell closes")
+	if small.vesicles.is_empty():
+		return
+	var sv = small.vesicles[0]
+	sv.age = ProtoConfig.CELL_DIVISION_MIN_AGE + 1.0
+	sv.division_cooldown = 0.0
+	sv.energy_pool = sv.energy_capacity
+	small._apply_cell_divisions()
+	_check(small.vesicles.size() == 1 and small.cell_divisions == 0, "v0.24 eight-shell cell is too small to divide")
+
+	# Mature 10-shell cell with cargo: gates, split geometry, conservation and goal.
+	var sw: ProtoWorld = _vesicle_world()
+	sw.set_goal_mode(ProtoConfig.GoalMode.DIVISION)
+	var center := Vector2(640, 400)
+	_spawn_lipid_ring(sw, center, 10, 40.0, 0.6)
+	for i in 4:
+		sw.spawn_unit(ProtoConfig.Kind.MOTE, center + Vector2(-9.0 + 6.0 * i, 0.0), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 300:
+		sw.step()
+		if not sw.vesicles.is_empty():
+			break
+	_check(sw.vesicles.size() == 1, "v0.24 precondition: ten-shell cell closes with cargo")
+	if sw.vesicles.is_empty():
+		return
+	var parent = sw.vesicles[0]
+	var parent_id: int = parent.id
+	var parent_lineage: int = parent.lineage_id
+	_check(parent.shell_ids.size() == 10 and parent.cargo_count >= 4, "v0.24 parent cell has ten shells and cargo")
+	_check(parent.lineage_id == parent.id and parent.parent_cell_id == 0 and parent.generation == 0 and parent.division_cooldown == 0.0, "v0.24 freshly closed cell starts lineage generation zero")
+	var units_before: int = sw.unit_count()
+	var shells_before: Array = Array(parent.shell_ids)
+	var by_id: Dictionary = sw._unit_map()
+	var cargo_before: Array = []
+	for id in parent.members:
+		if not parent.shell_ids.has(id):
+			cargo_before.append(id)
+	var pool_used: float = parent.energy_capacity * 0.8
+	# Low energy blocks division; cooldown blocks division; age blocks division.
+	parent.age = ProtoConfig.CELL_DIVISION_MIN_AGE + 1.0
+	parent.division_cooldown = 0.0
+	parent.energy_pool = 0.0
+	sw._apply_cell_divisions()
+	_check(sw.vesicles.size() == 1 and sw.cell_divisions == 0, "v0.24 empty energy pool blocks cell division")
+	parent.energy_pool = pool_used
+	parent.age = 0.0
+	sw._apply_cell_divisions()
+	_check(sw.vesicles.size() == 1 and sw.cell_divisions == 0, "v0.24 young cell does not divide")
+	parent.age = ProtoConfig.CELL_DIVISION_MIN_AGE + 1.0
+	parent.division_cooldown = 1.0
+	sw._apply_cell_divisions()
+	_check(sw.vesicles.size() == 1 and sw.cell_divisions == 0, "v0.24 division cooldown blocks cell division")
+	parent.division_cooldown = 0.0
+	sw._apply_cell_divisions()
+	sw._recount()
+	_check(sw.vesicles.size() == 2 and sw.cell_divisions == 1 and sw.cell_max_generation == 1, "v0.24 mature cell splits into two daughters")
+	_check(sw.unit_count() == units_before, "v0.24 cell division conserves every particle")
+	if sw.vesicles.size() != 2:
+		return
+	var total_shells := 0
+	var total_cargo := 0
+	var seen_shells := {}
+	var seen_cargo := {}
+	var total_pool := 0.0
+	for v in sw.vesicles:
+		_check(v.id != parent_id and v.parent_cell_id == parent_id and v.generation == 1 and v.lineage_id == parent_lineage, "v0.24 daughters record parent, lineage and generation")
+		_check(is_equal_approx(v.division_cooldown, ProtoConfig.CELL_DIVISION_COOLDOWN) and v.age == 0.0, "v0.24 daughters start with age zero and division cooldown")
+		_check(v.shell_ids.size() >= ProtoConfig.MEMBRANE_RING_MIN_NODES, "v0.24 each daughter keeps at least five lipid shells")
+		total_shells += v.shell_ids.size()
+		total_cargo += maxi(0, v.members.size() - v.shell_ids.size())
+		total_pool += v.energy_pool
+		for id in v.shell_ids:
+			seen_shells[id] = true
+		for id in v.members:
+			if not v.shell_ids.has(id):
+				seen_cargo[id] = true
+		var poly: PackedVector2Array = sw._cell_polygon_local(v, by_id)
+		_check(poly.size() == v.shell_ids.size() and sw._polygon_area(poly) >= ProtoConfig.MEMBRANE_MIN_ENCLOSED_AREA * 0.5, "v0.24 daughter polygon is well formed")
+		for k in v.shell_ids.size():
+			var ua = by_id[v.shell_ids[k]]
+			var ub = by_id[v.shell_ids[(k + 1) % v.shell_ids.size()]]
+			var d: float = sw._delta(ua.pos, ub.pos).length()
+			_check(d >= ua.radius + ub.radius + ProtoConfig.MEMBRANE_LINK_REST_GAP - 0.5 and d <= ua.radius + ub.radius + ProtoConfig.MEMBRANE_LINK_GAP + 0.5, "v0.24 daughter lipid bond stays in valid length range")
+		var first = by_id[v.shell_ids[0]]
+		for id in v.members:
+			if v.shell_ids.has(id):
+				continue
+			var cu = by_id[id]
+			_check(sw._point_in_polygon(sw._delta(first.pos, cu.pos), poly), "v0.24 daughter cargo lies inside its membrane")
+	_check(total_shells == 10 and seen_shells.size() == 10, "v0.24 division partitions the parent's ten shell lipids")
+	_check(total_cargo == cargo_before.size() and seen_cargo.size() == cargo_before.size(), "v0.24 division partitions all cargo particles")
+	_check(sw.vesicles[0].cargo_count >= 1 and sw.vesicles[1].cargo_count >= 1, "v0.24 each daughter receives at least one cargo unit")
+	_check(is_equal_approx(total_pool, pool_used * (1.0 - ProtoConfig.CELL_DIVISION_COST_RATIO)), "v0.24 division costs only the configured pool fraction")
+	_check(sw.cell_qualified_count >= 0 and sw.vesicle_count == 2, "v0.24 recount reflects the two daughter cells")
+	_check(sw._goal_condition_met(), "v0.24 Division Challenge completes once a cell divides")
+	sw.goal_timer = ProtoConfig.GOAL_HOLD_TIME - 0.01
+	sw._update_goal(0.02)
+	_check(sw.goal_state == ProtoConfig.Goal.SUCCEEDED, "v0.24 Division Challenge succeeds after the hold timer")
+	for i in 30:
+		sw.step()
+	_check(sw.unit_count() == units_before and sw.vesicles.size() == 2, "v0.24 daughter cells stay stable and particles conserved during the cooldown")
+	_check(sw.snapshot() == sw.snapshot(), "v0.24 cell division and lineage state stay deterministic")
+
 
 
 func _sum_float_array(values: PackedFloat32Array) -> float:

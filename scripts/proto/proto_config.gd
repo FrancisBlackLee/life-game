@@ -284,8 +284,8 @@ const MOTILITY_COST_BASE := 0.75
 const MOTILITY_COST_QUADRATIC := 0.25
 
 # --- Goals -----------------------------------------------------------------
-enum GoalMode { PETRI_DISH, OASIS, EVOLUTION, CELL }
-const GOAL_MODE_NAMES := ["培养皿挑战", "绿洲挑战", "演化挑战", "细胞挑战"]
+enum GoalMode { PETRI_DISH, OASIS, EVOLUTION, CELL, DIVISION }
+const GOAL_MODE_NAMES := ["培养皿挑战", "绿洲挑战", "演化挑战", "细胞挑战", "分裂挑战"]
 enum Goal { IN_PROGRESS, SUCCEEDED, EXTINCT, DORMANT }
 const GOAL_ACTIVE_NEEDED := 20
 const GOAL_HOLD_TIME := 5.0
@@ -300,6 +300,8 @@ const GOAL_EVOLUTION_CONJUGATIONS := 5
 const GOAL_CELL_NEEDED := 1
 const GOAL_CELL_MIN_SHELLS := 8
 const GOAL_CELL_MIN_CARGO := 3
+## v0.24 division challenge: cumulative cell divisions required.
+const GOAL_DIVISION_NEEDED := 1
 
 # --- Palette for UI --------------------------------------------------------
 const COLOR_BG := Color("0b141c")
@@ -526,4 +528,18 @@ const CELL_INTERIOR_ABSORB_BONUS := 1.20
 const KIND_MEMBRANE_PERMEABILITY := [1.0, 0.85, 0.6, 1.15, 0.45, 0.0]
 ## Active-transport energy cost charged to the cell pool per crossing.
 const KIND_MEMBRANE_TRANSPORT_COST := [0.0, 1.5, 4.0, 0.0, 7.0, 0.0]
+## v0.24 particle-conserving cell division.
+## A dividing cell needs at least this many lipid shells (two daughters keep
+## at least MEMBRANE_RING_MIN_NODES = 5 each), this much non-lipid cargo, an
+## age in seconds above this, and enough energy pool fraction to pay for it.
+const CELL_DIVISION_MIN_SHELLS := 10
+const CELL_DIVISION_MIN_CARGO := 2
+const CELL_DIVISION_MIN_AGE := 6.0
+const CELL_DIVISION_ENERGY_RATIO := 0.30
+const CELL_DIVISION_COOLDOWN := 12.0
+const CELL_DIVISION_COST_RATIO := 0.10
+## Gap (px) between the two daughter rings immediately after splitting.
+const CELL_DIVISION_SEPARATION := 36.0
+## Rest centre spacing between adjacent lipids on a daughter ring.
+const CELL_RING_SPACING := 24.0
 const CTRL_INSPECT_TOOL_TIP := "开启后左键点击细胞查看膜粒、内腔单元、能量池与年龄；再点一次关闭"

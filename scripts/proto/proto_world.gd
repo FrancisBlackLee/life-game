@@ -83,6 +83,11 @@ class Vesicle extends RefCounted:
 	var energy_pool: float = 0.0
 	var energy_capacity: float = 0.0
 	var cargo_count: int = 0
+	# v0.24 cell division lineage.
+	var lineage_id: int = 0
+	var parent_cell_id: int = 0
+	var generation: int = 0
+	var division_cooldown: float = 0.0
 
 
 var width: float = ProtoConfig.WORLD_WIDTH
@@ -157,6 +162,9 @@ var cell_cargo_units: int = 0
 var cell_qualified_count: int = 0
 var largest_cell_shells: int = 0
 var largest_cell_cargo: int = 0
+## v0.24 cumulative cell-division stats and current highest cell generation.
+var cell_divisions: int = 0
+var cell_max_generation: int = 0
 
 # Environment: nutrient field on a coarse grid (values in [0, 1]).
 ## nutrient = dissolved free monomers (total). complex_nutrient = larger
@@ -435,12 +443,14 @@ func reset_evolution_stats() -> void:
 	max_colony_age = 0.0
 	_next_colony_id = 1
 	_colony_ages = {}
+	cell_divisions = 0
+	cell_max_generation = 0
 
 
 ## Switches the active goal mode. Resets goal state and timers but keeps
 ## units, time, step count and the nutrient field untouched.
 func set_goal_mode(mode: int) -> void:
-	goal_mode = clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.CELL)
+	goal_mode = clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.DIVISION)
 	goal_state = ProtoConfig.Goal.IN_PROGRESS
 	goal_timer = 0.0
 	dormant_timer = 0.0
@@ -478,6 +488,8 @@ func reset_vesicles() -> void:
 	cell_qualified_count = 0
 	largest_cell_shells = 0
 	largest_cell_cargo = 0
+	cell_divisions = 0
+	cell_max_generation = 0
 	open_chain_count = 0
 	membrane_links.clear()
 	_ring_timers.clear()
@@ -920,6 +932,10 @@ func _absorb_merged_cell(va: Vesicle, vb: Vesicle, order: Array, by_id: Dictiona
 	va.cargo_count = va.cargo_count + vb.cargo_count
 	va.age = maxf(va.age, vb.age)
 	va.colony_id = va.colony_id if va.colony_id == vb.colony_id else 0
+	if va.lineage_id != vb.lineage_id:
+		va.lineage_id = 0
+	va.parent_cell_id = 0
+	va.generation = maxi(va.generation, vb.generation)
 	for id in order:
 		if by_id.has(id):
 			by_id[id].vesicle_id = va.id
@@ -939,6 +955,8 @@ func _fuse_touching_cells(by_id: Dictionary) -> void:
 			for j in range(i + 1, vesicles.size()):
 				var va: Vesicle = vesicles[i]
 				var vb: Vesicle = vesicles[j]
+				if va.division_cooldown > 0.0 or vb.division_cooldown > 0.0:
+					continue
 				if not _cells_touching(va, vb, by_id):
 					continue
 				var order := _merge_cell_orders(va, vb, by_id)
@@ -1234,6 +1252,10 @@ func _close_lipid_ring(ordered_ids: Array, half_diag: float) -> bool:
 	v.energy_capacity = float(v.shell_ids.size()) * ProtoConfig.CELL_ENERGY_CAPACITY_PER_SHELL
 	v.energy_pool = 0.0
 	v.cargo_count = 0
+	v.lineage_id = v.id
+	v.parent_cell_id = 0
+	v.generation = 0
+	v.division_cooldown = 0.0
 	for u in shells:
 		u.vesicle_id = v.id
 		u.energy = maxf(0.0, u.energy - ProtoConfig.MEMBRANE_CLOSE_COST_RATIO * u.capacity)
@@ -1657,6 +1679,7 @@ func _update_vesicles(dt: float) -> void:
 	_prune_vesicles()
 	for v in vesicles:
 		v.age += dt
+		v.division_cooldown = maxf(0.0, v.division_cooldown - dt)
 	_update_membrane_chains(dt)
 	_sync_vesicle_geometry()
 	_refresh_membranes()
@@ -3397,6 +3420,9 @@ func step() -> void:
 	_prune_vesicles()
 	_sync_vesicle_geometry()
 	_refresh_membranes()
+	# v0.24: cell division keeps every particle; it is independent of the
+	# single-unit division rule that particle-conserving worlds skip.
+	_apply_cell_divisions()
 	if not particle_conservation:
 		_apply_divisions()
 	_sync_vesicle_geometry()
@@ -4242,8 +4268,284 @@ func cell_info(cell_id: int) -> Dictionary:
 			"age": v.age,
 			"colony_id": v.colony_id,
 			"qualified": shells >= ProtoConfig.GOAL_CELL_MIN_SHELLS and cargo >= ProtoConfig.GOAL_CELL_MIN_CARGO,
+			"lineage_id": v.lineage_id,
+			"parent_cell_id": v.parent_cell_id,
+			"generation": v.generation,
+			"division_cooldown": v.division_cooldown,
 		}
 	return {}
+
+
+## v0.24: particle-conserving cell division. The parent ring is cut at two
+## edges across its short axis into two contiguous arcs; each arc is gathered
+## into a closed daughter ring of the same lipids (>= 5 shells), cargo and the
+## shared energy pool are partitioned, and the parent is replaced by two new
+## daughter cells with inherited lineage and incremented generation.
+func _apply_cell_divisions() -> void:
+	if not vesicles_enabled or vesicles.is_empty():
+		return
+	var by_id := _unit_map()
+	var snapshot: Array = vesicles.duplicate()
+	var changed := false
+	for v in snapshot:
+		if not vesicles.has(v):
+			continue
+		if vesicles.size() >= ProtoConfig.VESICLE_MAX_COUNT:
+			break
+		if v.age < ProtoConfig.CELL_DIVISION_MIN_AGE or v.division_cooldown > 0.0:
+			continue
+		if v.shell_ids.size() < ProtoConfig.CELL_DIVISION_MIN_SHELLS:
+			continue
+		if v.energy_capacity <= 0.0001 or v.energy_pool / v.energy_capacity < ProtoConfig.CELL_DIVISION_ENERGY_RATIO:
+			continue
+		var cargo_ids: Array = []
+		for id in v.members:
+			if v.shell_ids.has(id):
+				continue
+			var cu = by_id.get(id)
+			if cu != null and cu.kind != ProtoConfig.Kind.LIPID:
+				cargo_ids.append(cu.id)
+		if cargo_ids.size() < ProtoConfig.CELL_DIVISION_MIN_CARGO:
+			continue
+		var shells: Array = []
+		var valid := true
+		for id in v.shell_ids:
+			var su = by_id.get(id)
+			if su == null or su.kind != ProtoConfig.Kind.LIPID:
+				valid = false
+				break
+			shells.append(su)
+		if not valid:
+			continue
+		if _split_cell(v, shells, cargo_ids, by_id):
+			changed = true
+	if changed:
+		_sync_vesicle_geometry()
+		_refresh_membranes()
+
+
+## Splits one mature cell into two particle-conserving daughters.
+func _split_cell(v: Vesicle, shells: Array, cargo_ids: Array, by_id: Dictionary) -> bool:
+	var n: int = shells.size()
+	if n < ProtoConfig.CELL_DIVISION_MIN_SHELLS:
+		return false
+	var local: Array = []
+	var centroid := Vector2.ZERO
+	for su in shells:
+		var p: Vector2 = _delta(v.center, su.pos)
+		local.append(p)
+		centroid += p
+	centroid /= float(n)
+	# Principal axis of the shell ring: daughters split across its short axis.
+	var sxx := 0.0
+	var sxy := 0.0
+	var syy := 0.0
+	for p in local:
+		var q: Vector2 = p - centroid
+		sxx += q.x * q.x
+		sxy += q.x * q.y
+		syy += q.y * q.y
+	var angle: float = 0.5 * atan2(2.0 * sxy, sxx - syy)
+	var major := Vector2(cos(angle), sin(angle))
+	if major.length_squared() < 0.0001:
+		major = Vector2.RIGHT
+	var minor := Vector2(-major.y, major.x)
+	# Pick two cut edges near opposite ends of the minor axis, leaving both
+	# arcs with at least MEMBRANE_RING_MIN_NODES shells.
+	var best_score := INF
+	var best_i := -1
+	var best_j := -1
+	for i in n:
+		var mi: Vector2 = (local[i] + local[(i + 1) % n]) * 0.5 - centroid
+		var pi: float = mi.dot(minor)
+		for j in n:
+			var count: int = (j - i + n) % n
+			if count < ProtoConfig.MEMBRANE_RING_MIN_NODES or n - count < ProtoConfig.MEMBRANE_RING_MIN_NODES:
+				continue
+			var mj: Vector2 = (local[j] + local[(j + 1) % n]) * 0.5 - centroid
+			var pj: float = mj.dot(minor)
+			var score: float = pi * pj
+			if score < best_score - 0.0001:
+				best_score = score
+				best_i = i
+				best_j = j
+	if best_i < 0 or best_j < 0:
+		return false
+	var arc_a_ids: Array = []
+	var arc_b_ids: Array = []
+	var count_a: int = (best_j - best_i + n) % n
+	for k in count_a:
+		arc_a_ids.append(shells[(best_i + 1 + k) % n].id)
+	for k in n - count_a:
+		arc_b_ids.append(shells[(best_j + 1 + k) % n].id)
+	if arc_a_ids.size() < ProtoConfig.MEMBRANE_RING_MIN_NODES or arc_b_ids.size() < ProtoConfig.MEMBRANE_RING_MIN_NODES:
+		return false
+	# Orient arc 0 as the daughter on the +major side.
+	var local_by_id := {}
+	for k in n:
+		local_by_id[shells[k].id] = local[k]
+	var cen_a := Vector2.ZERO
+	for id in arc_a_ids:
+		cen_a += local_by_id[id]
+	cen_a /= float(arc_a_ids.size())
+	var cen_b := Vector2.ZERO
+	for id in arc_b_ids:
+		cen_b += local_by_id[id]
+	cen_b /= float(arc_b_ids.size())
+	if cen_a.dot(major) < cen_b.dot(major):
+		var tmp_ids: Array = arc_a_ids
+		arc_a_ids = arc_b_ids
+		arc_b_ids = tmp_ids
+		var tmp_c: Vector2 = cen_a
+		cen_a = cen_b
+		cen_b = tmp_c
+	var spacing: float = ProtoConfig.CELL_RING_SPACING
+	var r_a: float = spacing / (2.0 * sin(PI / float(arc_a_ids.size())))
+	var r_b: float = spacing / (2.0 * sin(PI / float(arc_b_ids.size())))
+	var shift: float = 0.5 * (r_a + r_b + ProtoConfig.CELL_DIVISION_SEPARATION)
+	var center_a: Vector2 = v.center + major * shift
+	var center_b: Vector2 = v.center - major * shift
+	if wrap:
+		center_a.x = fposmod(center_a.x, width)
+		center_a.y = fposmod(center_a.y, height)
+		center_b.x = fposmod(center_b.x, width)
+		center_b.y = fposmod(center_b.y, height)
+	else:
+		center_a.x = clampf(center_a.x, r_a + 10.0, width - r_a - 10.0)
+		center_a.y = clampf(center_a.y, r_a + 10.0, height - r_a - 10.0)
+		center_b.x = clampf(center_b.x, r_b + 10.0, width - r_b - 10.0)
+		center_b.y = clampf(center_b.y, r_b + 10.0, height - r_b - 10.0)
+	var base_a: float = cen_a.angle()
+	var base_b: float = cen_b.angle()
+	var poly_a := PackedVector2Array()
+	var poly_b := PackedVector2Array()
+	for k in arc_a_ids.size():
+		var u = by_id[arc_a_ids[k]]
+		var p: Vector2 = Vector2(cos(base_a + TAU * float(k) / float(arc_a_ids.size())), sin(base_a + TAU * float(k) / float(arc_a_ids.size()))) * r_a
+		u.pos = center_a + p
+		_place_unit_in_bounds(u, Vector2.ZERO)
+		poly_a.append(p)
+	for k in arc_b_ids.size():
+		var u = by_id[arc_b_ids[k]]
+		var p: Vector2 = Vector2(cos(base_b + TAU * float(k) / float(arc_b_ids.size())), sin(base_b + TAU * float(k) / float(arc_b_ids.size()))) * r_b
+		u.pos = center_b + p
+		_place_unit_in_bounds(u, Vector2.ZERO)
+		poly_b.append(p)
+	# Partition cargo by the major-axis side; keep at least one cargo in each
+	# daughter when possible.
+	var cargo_a: Array = []
+	var cargo_b: Array = []
+	var cargo_rel := {}
+	for id in cargo_ids:
+		var cu = by_id.get(int(id))
+		if cu == null:
+			continue
+		var rel: Vector2 = _delta(v.center, cu.pos)
+		cargo_rel[cu.id] = rel
+		if rel.dot(major) >= 0.0:
+			cargo_a.append(cu.id)
+		else:
+			cargo_b.append(cu.id)
+	if cargo_a.is_empty() and cargo_b.size() > 1:
+		var pick: int = cargo_b[0]
+		var pick_abs: float = absf(cargo_rel[pick].dot(major))
+		for id in cargo_b:
+			var a: float = absf(cargo_rel[id].dot(major))
+			if a < pick_abs:
+				pick_abs = a
+				pick = id
+		cargo_b.erase(pick)
+		cargo_a.append(pick)
+	elif cargo_b.is_empty() and cargo_a.size() > 1:
+		var pick2: int = cargo_a[0]
+		var pick_abs2: float = absf(cargo_rel[pick2].dot(major))
+		for id in cargo_a:
+			var a2: float = absf(cargo_rel[id].dot(major))
+			if a2 < pick_abs2:
+				pick_abs2 = a2
+				pick2 = id
+		cargo_a.erase(pick2)
+		cargo_b.append(pick2)
+	var old_id: int = v.id
+	var new_id_a: int = _next_vesicle_id
+	_next_vesicle_id += 1
+	var new_id_b: int = _next_vesicle_id
+	_next_vesicle_id += 1
+	var lineage: int = v.lineage_id if v.lineage_id > 0 else v.id
+	var gen: int = v.generation + 1
+	var pool_after: float = maxf(0.0, v.energy_pool * (1.0 - ProtoConfig.CELL_DIVISION_COST_RATIO))
+	var va := Vesicle.new()
+	va.id = new_id_a
+	va.center = center_a
+	va.radius = r_a + ProtoConfig.MEMBRANE_CAPTURE_PAD
+	va.colony_id = by_id[arc_a_ids[0]].colony_id
+	va.age = 0.0
+	va.shell_ids = PackedInt32Array(arc_a_ids)
+	va.energy_capacity = float(arc_a_ids.size()) * ProtoConfig.CELL_ENERGY_CAPACITY_PER_SHELL
+	va.energy_pool = clampf(pool_after * float(arc_a_ids.size()) / float(n), 0.0, va.energy_capacity)
+	va.lineage_id = lineage
+	va.parent_cell_id = old_id
+	va.generation = gen
+	va.division_cooldown = ProtoConfig.CELL_DIVISION_COOLDOWN
+	var vb := Vesicle.new()
+	vb.id = new_id_b
+	vb.center = center_b
+	vb.radius = r_b + ProtoConfig.MEMBRANE_CAPTURE_PAD
+	vb.colony_id = by_id[arc_b_ids[0]].colony_id
+	vb.age = 0.0
+	vb.shell_ids = PackedInt32Array(arc_b_ids)
+	vb.energy_capacity = float(arc_b_ids.size()) * ProtoConfig.CELL_ENERGY_CAPACITY_PER_SHELL
+	vb.energy_pool = clampf(pool_after * float(arc_b_ids.size()) / float(n), 0.0, vb.energy_capacity)
+	vb.lineage_id = lineage
+	vb.parent_cell_id = old_id
+	vb.generation = gen
+	vb.division_cooldown = ProtoConfig.CELL_DIVISION_COOLDOWN
+	for id in arc_a_ids:
+		by_id[id].vesicle_id = new_id_a
+		va.members.append(id)
+	for id in arc_b_ids:
+		by_id[id].vesicle_id = new_id_b
+		vb.members.append(id)
+	for id in cargo_a:
+		var cu = by_id[id]
+		var rel: Vector2 = cargo_rel[id]
+		var placed := false
+		for frac in [1.0, 0.75, 0.5, 0.25, 0.0]:
+			var cand: Vector2 = rel * float(frac)
+			if _point_in_polygon(cand, poly_a):
+				cu.pos = center_a + cand
+				placed = true
+				break
+		if not placed:
+			cu.pos = center_a
+		_place_unit_in_bounds(cu, Vector2.ZERO)
+		cu.vesicle_id = new_id_a
+		cu.membrane_entry_grace = maxf(cu.membrane_entry_grace, ProtoConfig.MEMBRANE_ENTRY_COOLDOWN * 0.5)
+		va.members.append(id)
+	for id in cargo_b:
+		var cu = by_id[id]
+		var rel: Vector2 = cargo_rel[id]
+		var placed2 := false
+		for frac in [1.0, 0.75, 0.5, 0.25, 0.0]:
+			var cand: Vector2 = rel * float(frac)
+			if _point_in_polygon(cand, poly_b):
+				cu.pos = center_b + cand
+				placed2 = true
+				break
+		if not placed2:
+			cu.pos = center_b
+		_place_unit_in_bounds(cu, Vector2.ZERO)
+		cu.vesicle_id = new_id_b
+		cu.membrane_entry_grace = maxf(cu.membrane_entry_grace, ProtoConfig.MEMBRANE_ENTRY_COOLDOWN * 0.5)
+		vb.members.append(id)
+	va.cargo_count = cargo_a.size()
+	vb.cargo_count = cargo_b.size()
+	vesicles.erase(v)
+	vesicles.append(va)
+	vesicles.append(vb)
+	cell_divisions += 1
+	cell_max_generation = maxi(cell_max_generation, gen)
+	return true
 
 
 ## v0.13: mature colonies share energy towards a common energy ratio. Total
@@ -4480,6 +4782,7 @@ func _recount() -> void:
 	cell_qualified_count = 0
 	largest_cell_shells = 0
 	largest_cell_cargo = 0
+	cell_max_generation = 0
 	if vesicles_enabled:
 		for v in vesicles:
 			var shell_count: int = v.shell_ids.size()
@@ -4488,6 +4791,7 @@ func _recount() -> void:
 			cell_cargo_units += cargo_count
 			largest_cell_shells = maxi(largest_cell_shells, shell_count)
 			largest_cell_cargo = maxi(largest_cell_cargo, cargo_count)
+			cell_max_generation = maxi(cell_max_generation, v.generation)
 			if shell_count >= ProtoConfig.GOAL_CELL_MIN_SHELLS and cargo_count >= ProtoConfig.GOAL_CELL_MIN_CARGO:
 				cell_qualified_count += 1
 	mature_colonies = mature_keys.size()
@@ -4537,6 +4841,8 @@ func _goal_condition_met() -> bool:
 		return evolved_count >= ProtoConfig.GOAL_EVOLUTION_NEEDED
 	elif goal_mode == ProtoConfig.GoalMode.CELL:
 		return cell_qualified_count >= ProtoConfig.GOAL_CELL_NEEDED
+	elif goal_mode == ProtoConfig.GoalMode.DIVISION:
+		return cell_divisions >= ProtoConfig.GOAL_DIVISION_NEEDED
 	return active_count >= ProtoConfig.GOAL_ACTIVE_NEEDED
 
 
@@ -4595,6 +4901,7 @@ func snapshot() -> Array:
 		vesicles_enabled, vesicle_count, vesicled_units, _vesicle_snapshot_state(),
 		open_chain_count, _membrane_links_snapshot(),
 		cell_energy_total, cell_cargo_units, cell_qualified_count, largest_cell_shells, largest_cell_cargo,
+		cell_divisions, cell_max_generation,
 	])
 	return out
 
@@ -4602,7 +4909,7 @@ func snapshot() -> Array:
 func _vesicle_snapshot_state() -> Array:
 	var out: Array = []
 	for v in vesicles:
-		out.append([v.id, v.center.x, v.center.y, v.radius, v.colony_id, v.age, Array(v.members), Array(v.shell_ids), v.energy_pool, v.energy_capacity, v.cargo_count])
+		out.append([v.id, v.center.x, v.center.y, v.radius, v.colony_id, v.age, Array(v.members), Array(v.shell_ids), v.energy_pool, v.energy_capacity, v.cargo_count, v.lineage_id, v.parent_cell_id, v.generation, v.division_cooldown])
 	return out
 
 
