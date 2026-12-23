@@ -13,6 +13,7 @@ const ProtoWorld := preload("res://scripts/proto/proto_world.gd")
 
 signal edited
 signal limit_reached
+signal cell_picked(cell_id: int)
 
 var world: ProtoWorld = null
 var brush_kind: int = ProtoConfig.Kind.MOTE
@@ -20,6 +21,8 @@ var tool: int = ProtoConfig.Tool.SEED
 var show_nutrient: bool = true
 var show_medium: bool = true
 var show_signal: bool = true
+var inspect_mode: bool = false
+var selected_cell_id: int = 0
 
 var _scale: float = 1.0
 var _origin := Vector2.ZERO
@@ -67,6 +70,19 @@ func set_show_medium(enabled: bool) -> void:
 
 func set_show_signal(enabled: bool) -> void:
 	show_signal = enabled
+	queue_redraw()
+
+
+func set_inspect_mode(enabled: bool) -> void:
+	inspect_mode = enabled
+	_painting_left = false
+	_painting_right = false
+	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if enabled else Control.CURSOR_CROSS
+	queue_redraw()
+
+
+func set_selected_cell(cell_id: int) -> void:
+	selected_cell_id = cell_id
 	queue_redraw()
 
 
@@ -189,8 +205,9 @@ func _draw() -> void:
 				ProtoConfig.Kind.LIPID:
 					draw_circle(p, 2.8 * _scale, Color(core.r, core.g, core.b, 0.65))
 
-	# Brush preview at the pointer, matching the active tool.
-	if _hover_valid and rect.has_point(world_to_screen(_hover_world)):
+	# Brush preview at the pointer, matching the active tool (hidden while
+	# inspecting cells).
+	if not inspect_mode and _hover_valid and rect.has_point(world_to_screen(_hover_world)):
 		_draw_brush_preview(world_to_screen(_hover_world))
 
 
@@ -324,9 +341,12 @@ func _draw_vesicles(rect: Rect2) -> void:
 					draw_colored_polygon(PackedVector2Array([pts[tris[i]], pts[tris[i + 1]], pts[tris[i + 2]]]), fill)
 			else:
 				draw_colored_polygon(pts, fill)
+			if v.id == selected_cell_id:
+				var hi: Color = ProtoConfig.COLOR_CELL_SELECTED
+				draw_colored_polygon(pts, Color(hi.r, hi.g, hi.b, 0.10))
 			var outline := PackedVector2Array(pts)
 			outline.append(pts[0])
-			draw_polyline(outline, wall, 2.0, true)
+			draw_polyline(outline, ProtoConfig.COLOR_CELL_SELECTED if v.id == selected_cell_id else wall, 3.5 if v.id == selected_cell_id else 2.0, true)
 
 
 func _draw_brush_preview(hp: Vector2) -> void:
@@ -405,6 +425,14 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var button := event as InputEventMouseButton
 		if button.button_index != MOUSE_BUTTON_LEFT and button.button_index != MOUSE_BUTTON_RIGHT:
+			return
+		if inspect_mode:
+			if button.pressed and button.button_index == MOUSE_BUTTON_LEFT and world_rect().has_point(button.position):
+				var picked := world.cell_id_at(screen_to_world(button.position))
+				selected_cell_id = picked
+				cell_picked.emit(picked)
+				queue_redraw()
+			accept_event()
 			return
 		if button.pressed:
 			if not world_rect().has_point(button.position):

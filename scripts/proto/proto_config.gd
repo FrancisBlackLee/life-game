@@ -284,8 +284,8 @@ const MOTILITY_COST_BASE := 0.75
 const MOTILITY_COST_QUADRATIC := 0.25
 
 # --- Goals -----------------------------------------------------------------
-enum GoalMode { PETRI_DISH, OASIS, EVOLUTION }
-const GOAL_MODE_NAMES := ["培养皿挑战", "绿洲挑战", "演化挑战"]
+enum GoalMode { PETRI_DISH, OASIS, EVOLUTION, CELL }
+const GOAL_MODE_NAMES := ["培养皿挑战", "绿洲挑战", "演化挑战", "细胞挑战"]
 enum Goal { IN_PROGRESS, SUCCEEDED, EXTINCT, DORMANT }
 const GOAL_ACTIVE_NEEDED := 20
 const GOAL_HOLD_TIME := 5.0
@@ -295,6 +295,11 @@ const GOAL_EVOLUTION_GENERATION := 3
 const GOAL_EVOLUTION_NEEDED := 5
 ## v0.17 particle-conserving worlds replace the division goal with gene exchange.
 const GOAL_EVOLUTION_CONJUGATIONS := 5
+## v0.22 cell challenge: qualified cells need this many lipid shells and
+## this many non-lipid cargo units inside.
+const GOAL_CELL_NEEDED := 1
+const GOAL_CELL_MIN_SHELLS := 8
+const GOAL_CELL_MIN_CARGO := 3
 
 # --- Palette for UI --------------------------------------------------------
 const COLOR_BG := Color("0b141c")
@@ -437,7 +442,8 @@ const VESICLE_PADDING := 8.0
 const VESICLE_MAX_COUNT := 24
 const VESICLE_DISSOLVE_MIN_MEMBERS := 2
 const COLOR_VESICLE := Color("8df2ff")
-const COLOR_VESICLE_FILL := Color(0.35, 0.88, 1.0, 0.08)
+const COLOR_VESICLE_FILL := Color(0.35, 0.88, 1.0, 0.14)
+const COLOR_CELL_SELECTED := Color("ffe28a")
 
 # --- v0.15 Lipid-assembled membranes ----------------------------------------
 ## Free LIPID units link into degree<=2 chains when their surfaces are within
@@ -500,3 +506,24 @@ const MEMBRANE_EXIT_CLEARANCE := 8.0
 ## newly entered units on the next step.
 const MEMBRANE_EXIT_SPEED := 110.0
 const COLOR_MEMBRANE_CHAIN := Color("b8f4ff")
+
+
+# --- v0.22 Cell energy pool and selective permeability ----------------------
+## A cell's shared energy pool scales with its number of lipid shells.
+const CELL_ENERGY_CAPACITY_PER_SHELL := 24.0
+## Fraction of a shell's absorbed light gain diverted into the cell pool.
+const CELL_ENERGY_REDIRECT_SHARE := 0.15
+## Exponential decay rate of the shared pool (per second).
+const CELL_ENERGY_POOL_DECAY := 0.015
+## Per-second share of a low-energy member's capacity supplied from the pool.
+const CELL_ENERGY_POOL_SHARE_RATE := 0.35
+## Members below this energy ratio can draw from the cell pool.
+const CELL_POOL_LOW_RATIO := 0.25
+## Extra absorption multiplier for non-lipid units inside a cell.
+const CELL_INTERIOR_ABSORB_BONUS := 1.20
+## Per-kind membrane permeability scale (indexed by Kind). MOTE is the
+## neutral 1.0 baseline; LIPID is handled separately as the membrane itself.
+const KIND_MEMBRANE_PERMEABILITY := [1.0, 0.85, 0.6, 1.15, 0.45, 0.0]
+## Active-transport energy cost charged to the cell pool per crossing.
+const KIND_MEMBRANE_TRANSPORT_COST := [0.0, 1.5, 4.0, 0.0, 7.0, 0.0]
+const CTRL_INSPECT_TOOL_TIP := "开启后左键点击细胞查看膜粒、内腔单元、能量池与年龄；再点一次关闭"

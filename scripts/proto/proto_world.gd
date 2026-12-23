@@ -79,6 +79,10 @@ class Vesicle extends RefCounted:
 	var age: float = 0.0
 	var members: PackedInt32Array = PackedInt32Array()
 	var shell_ids: PackedInt32Array = PackedInt32Array()
+	# v0.22: shared energy pool, capacity and cached interior cargo count.
+	var energy_pool: float = 0.0
+	var energy_capacity: float = 0.0
+	var cargo_count: int = 0
 
 
 var width: float = ProtoConfig.WORLD_WIDTH
@@ -147,6 +151,12 @@ var quorum_units: int = 0
 var mature_colonies: int = 0
 var mature_units: int = 0
 var max_colony_age: float = 0.0
+# v0.22 cell statistics.
+var cell_energy_total: float = 0.0
+var cell_cargo_units: int = 0
+var cell_qualified_count: int = 0
+var largest_cell_shells: int = 0
+var largest_cell_cargo: int = 0
 
 # Environment: nutrient field on a coarse grid (values in [0, 1]).
 ## nutrient = dissolved free monomers (total). complex_nutrient = larger
@@ -430,7 +440,7 @@ func reset_evolution_stats() -> void:
 ## Switches the active goal mode. Resets goal state and timers but keeps
 ## units, time, step count and the nutrient field untouched.
 func set_goal_mode(mode: int) -> void:
-	goal_mode = clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.EVOLUTION)
+	goal_mode = clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.CELL)
 	goal_state = ProtoConfig.Goal.IN_PROGRESS
 	goal_timer = 0.0
 	dormant_timer = 0.0
@@ -463,6 +473,11 @@ func reset_vesicles() -> void:
 	_next_vesicle_id = 1
 	vesicle_count = 0
 	vesicled_units = 0
+	cell_energy_total = 0.0
+	cell_cargo_units = 0
+	cell_qualified_count = 0
+	largest_cell_shells = 0
+	largest_cell_cargo = 0
 	open_chain_count = 0
 	membrane_links.clear()
 	_ring_timers.clear()
@@ -900,6 +915,9 @@ func _cells_touching(va: Vesicle, vb: Vesicle, by_id: Dictionary) -> bool:
 
 func _absorb_merged_cell(va: Vesicle, vb: Vesicle, order: Array, by_id: Dictionary) -> void:
 	va.shell_ids = PackedInt32Array(order)
+	va.energy_pool = va.energy_pool + vb.energy_pool
+	va.energy_capacity = maxf(va.energy_capacity, vb.energy_capacity)
+	va.cargo_count = va.cargo_count + vb.cargo_count
 	va.age = maxf(va.age, vb.age)
 	va.colony_id = va.colony_id if va.colony_id == vb.colony_id else 0
 	for id in order:
@@ -1213,6 +1231,9 @@ func _close_lipid_ring(ordered_ids: Array, half_diag: float) -> bool:
 	v.colony_id = first.colony_id
 	v.age = 0.0
 	v.shell_ids = PackedInt32Array(ordered_ids)
+	v.energy_capacity = float(v.shell_ids.size()) * ProtoConfig.CELL_ENERGY_CAPACITY_PER_SHELL
+	v.energy_pool = 0.0
+	v.cargo_count = 0
 	for u in shells:
 		u.vesicle_id = v.id
 		u.energy = maxf(0.0, u.energy - ProtoConfig.MEMBRANE_CLOSE_COST_RATIO * u.capacity)
@@ -1564,6 +1585,9 @@ func _sync_vesicle_geometry() -> void:
 					unit.membrane_entry_grace = maxf(unit.membrane_entry_grace, ProtoConfig.MEMBRANE_ENTRY_COOLDOWN * 0.5)
 				members.append(unit.id)
 		v.members = members
+		v.cargo_count = maxi(0, v.members.size() - v.shell_ids.size())
+		v.energy_capacity = float(v.shell_ids.size()) * ProtoConfig.CELL_ENERGY_CAPACITY_PER_SHELL
+		v.energy_pool = clampf(v.energy_pool, 0.0, v.energy_capacity)
 		v.colony_id = by_id[v.shell_ids[0]].colony_id
 		alive.append(v)
 	vesicles = alive
@@ -1620,6 +1644,7 @@ func _sync_vesicle_geometry() -> void:
 		_place_unit_in_bounds(unit, Vector2.ZERO)
 		unit.vesicle_id = pv.id
 		pv.members.append(unit.id)
+		pv.cargo_count = maxi(0, pv.members.size() - pv.shell_ids.size())
 		unit.membrane_entry_grace = maxf(unit.membrane_entry_grace, ProtoConfig.MEMBRANE_ENTRY_COOLDOWN * 0.5)
 
 
@@ -1646,7 +1671,11 @@ func _apply_membrane_permeability(unit: Unit, by_id: Dictionary = {}) -> void:
 		return
 	if by_id.is_empty():
 		by_id = _unit_map()
-	var margin: float = ProtoConfig.MEMBRANE_PERMEATION_MARGIN
+	# v0.22 selective permeability: each kind gets its own reach and exit
+	# speed scale, and active transport can charge the cell's energy pool.
+	var perm_scale: float = maxf(0.15, float(ProtoConfig.KIND_MEMBRANE_PERMEABILITY[unit.kind]))
+	var margin: float = ProtoConfig.MEMBRANE_PERMEATION_MARGIN * perm_scale
+	var exit_speed_need: float = ProtoConfig.MEMBRANE_EXIT_SPEED / perm_scale
 	for v in vesicles:
 		var poly := _cell_polygon_local(v, by_id)
 		if poly.size() < 3:
@@ -1712,7 +1741,7 @@ func _apply_membrane_permeability(unit: Unit, by_id: Dictionary = {}) -> void:
 					_place_unit_in_bounds(unit, Vector2.ZERO)
 				continue
 			var speed := unit.vel.length()
-			var can_exit: bool = unit.membrane_entry_grace <= 0.0 and speed >= ProtoConfig.MEMBRANE_EXIT_SPEED
+			var can_exit: bool = unit.membrane_entry_grace <= 0.0 and speed >= exit_speed_need and _cell_try_pay_transport(v, unit.kind)
 			if can_exit:
 				var outside_target := best_cp + best_out * (unit.radius + margin + ProtoConfig.MEMBRANE_EXIT_CLEARANCE)
 				unit.pos = origin + outside_target
@@ -1737,6 +1766,8 @@ func _apply_membrane_permeability(unit: Unit, by_id: Dictionary = {}) -> void:
 			continue
 		var entry_reach: float = unit.radius + margin
 		if best_d > entry_reach:
+			continue
+		if not _cell_try_pay_transport(v, unit.kind):
 			continue
 		var target_local := best_cp - best_out * (unit.radius + ProtoConfig.MEMBRANE_ENTRY_INSET)
 		if not _point_in_polygon(target_local, poly):
@@ -3243,6 +3274,10 @@ func step() -> void:
 
 	# 4. Energy uptake, metabolism, leakage and nutrient consumption.
 	_consumption.fill(0.0)
+	var energy_cell_by_id := {}
+	if vesicles_enabled and not vesicles.is_empty():
+		for v in vesicles:
+			energy_cell_by_id[v.id] = v
 	for i in n:
 		var unit: Unit = units[i]
 		var cap := unit.capacity
@@ -3257,6 +3292,9 @@ func step() -> void:
 		var q_base := q if unit.nutrient_exponent == 1.0 else pow(q, unit.nutrient_exponent)
 		var q_eff := q_base * availability
 		var absorb_kind := unit.absorb_scale * eff
+		var cargo_cell = energy_cell_by_id.get(unit.vesicle_id) if unit.vesicle_id != 0 else null
+		if cargo_cell != null and unit.kind != ProtoConfig.Kind.LIPID:
+			absorb_kind *= ProtoConfig.CELL_INTERIOR_ABSORB_BONUS
 		var light_gain := 0.0
 		match unit.state:
 			ProtoConfig.State.REST:
@@ -3274,6 +3312,14 @@ func step() -> void:
 				unit.energy -= ProtoConfig.LEAK_CHARGED * met * mot_cost * cap * dt
 			ProtoConfig.State.SPENT:
 				pass
+		if light_gain > 0.0 and unit.kind == ProtoConfig.Kind.LIPID:
+			var shell_cell = energy_cell_by_id.get(unit.vesicle_id) if unit.vesicle_id != 0 else null
+			if shell_cell != null:
+				var pool_share := minf(light_gain * ProtoConfig.CELL_ENERGY_REDIRECT_SHARE, maxf(0.0, shell_cell.energy_capacity - shell_cell.energy_pool))
+				pool_share = minf(pool_share, maxf(0.0, unit.energy))
+				if pool_share > 0.0:
+					unit.energy -= pool_share
+					shell_cell.energy_pool = minf(shell_cell.energy_capacity, shell_cell.energy_pool + pool_share)
 		if light_gain > 0.0:
 			_consumption[cell] += light_gain / ProtoConfig.NUTRIENT_ENERGY_PER_CELL * nutrient_use_scale * unit.nutrient_use_kind_scale
 		unit.energy = clampf(unit.energy, 0.0, cap)
@@ -3289,6 +3335,7 @@ func step() -> void:
 	_regenerate_complex(dt)
 	_regenerate_nutrient(dt)
 	_apply_colony_sharing(dt)
+	_apply_cell_energy(dt)
 
 	# 5. State machine and state timers.
 	for i in n:
@@ -4105,6 +4152,100 @@ func _pair_less(a: Array, b: Array) -> bool:
 	return a[1] < b[1]
 
 
+func _cell_try_pay_transport(cell: Vesicle, kind: int) -> bool:
+	var cost: float = float(ProtoConfig.KIND_MEMBRANE_TRANSPORT_COST[kind])
+	if cost <= 0.0:
+		return true
+	if cell.energy_pool + 0.000001 < cost:
+		return false
+	cell.energy_pool = maxf(0.0, cell.energy_pool - cost)
+	return true
+
+
+## v0.22: shared cell energy pool. Shells redirect part of their light gain into
+## the pool at uptake, and the pool supplies starving members below the low
+## ratio threshold. Total energy is conserved during transfers; the pool decays
+## exponentially.
+func _apply_cell_energy(dt: float) -> void:
+	if vesicles.is_empty() or dt <= 0.0:
+		return
+	for v in vesicles:
+		var cap := float(v.shell_ids.size()) * ProtoConfig.CELL_ENERGY_CAPACITY_PER_SHELL
+		v.energy_capacity = cap
+		v.energy_pool = clampf(v.energy_pool, 0.0, cap)
+		if ProtoConfig.CELL_ENERGY_POOL_DECAY > 0.0:
+			v.energy_pool *= exp(-ProtoConfig.CELL_ENERGY_POOL_DECAY * dt)
+	var by_id := _unit_map()
+	for v in vesicles:
+		if v.energy_pool <= 0.0001:
+			continue
+		for id in v.members:
+			if v.energy_pool <= 0.0001:
+				break
+			var member = by_id.get(id)
+			if member == null:
+				continue
+			var ratio: float = float(member.energy) / float(member.capacity)
+			if ratio >= ProtoConfig.CELL_POOL_LOW_RATIO:
+				continue
+			var deficit: float = (ProtoConfig.CELL_POOL_LOW_RATIO - ratio) * float(member.capacity)
+			var share: float = minf(float(v.energy_pool), minf(deficit, float(member.capacity) * ProtoConfig.CELL_ENERGY_POOL_SHARE_RATE * dt))
+			if share > 0.0:
+				v.energy_pool -= share
+				member.energy = float(member.energy) + share
+
+
+## Returns the id of the cell whose flexible polygon contains [param pos], or 0.
+func cell_id_at(pos: Vector2) -> int:
+	if vesicles.is_empty():
+		return 0
+	var by_id := _unit_map()
+	for v in vesicles:
+		var first = by_id.get(v.shell_ids[0])
+		if first == null:
+			continue
+		var poly := _cell_polygon_local(v, by_id)
+		if poly.size() < 3:
+			continue
+		var local_p: Vector2 = _delta(first.pos, pos) if wrap else (pos - first.pos)
+		if _point_in_polygon(local_p, poly):
+			return v.id
+	return 0
+
+
+## UI/test helper describing a cell by id (empty dictionary if it is gone).
+func cell_info(cell_id: int) -> Dictionary:
+	for v in vesicles:
+		if v.id != cell_id:
+			continue
+		var by_id := _unit_map()
+		var cargo_counts: Array = [0, 0, 0, 0, 0, 0]
+		var cargo := 0
+		for id in v.members:
+			if v.shell_ids.has(id):
+				continue
+			var unit = by_id.get(id)
+			if unit == null or unit.kind == ProtoConfig.Kind.LIPID:
+				continue
+			cargo += 1
+			cargo_counts[unit.kind] = int(cargo_counts[unit.kind]) + 1
+		var shells: int = v.shell_ids.size()
+		return {
+			"id": v.id,
+			"center": v.center,
+			"radius": v.radius,
+			"shells": shells,
+			"cargo": cargo,
+			"cargo_counts": cargo_counts,
+			"energy_pool": v.energy_pool,
+			"energy_capacity": v.energy_capacity,
+			"age": v.age,
+			"colony_id": v.colony_id,
+			"qualified": shells >= ProtoConfig.GOAL_CELL_MIN_SHELLS and cargo >= ProtoConfig.GOAL_CELL_MIN_CARGO,
+		}
+	return {}
+
+
 ## v0.13: mature colonies share energy towards a common energy ratio. Total
 ## energy is conserved; only the distribution inside the colony changes.
 func _apply_colony_sharing(dt: float) -> void:
@@ -4334,6 +4475,21 @@ func _recount() -> void:
 			quorum_units += 1
 	aggregate_count = agg_keys.size()
 	vesicle_count = vesicles.size() if vesicles_enabled else 0
+	cell_energy_total = 0.0
+	cell_cargo_units = 0
+	cell_qualified_count = 0
+	largest_cell_shells = 0
+	largest_cell_cargo = 0
+	if vesicles_enabled:
+		for v in vesicles:
+			var shell_count: int = v.shell_ids.size()
+			var cargo_count: int = maxi(0, v.members.size() - shell_count)
+			cell_energy_total += v.energy_pool
+			cell_cargo_units += cargo_count
+			largest_cell_shells = maxi(largest_cell_shells, shell_count)
+			largest_cell_cargo = maxi(largest_cell_cargo, cargo_count)
+			if shell_count >= ProtoConfig.GOAL_CELL_MIN_SHELLS and cargo_count >= ProtoConfig.GOAL_CELL_MIN_CARGO:
+				cell_qualified_count += 1
 	mature_colonies = mature_keys.size()
 	living_lineages = lineage_counts.size()
 	mean_genes = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
@@ -4379,6 +4535,8 @@ func _goal_condition_met() -> bool:
 		if particle_conservation:
 			return conjugations >= ProtoConfig.GOAL_EVOLUTION_CONJUGATIONS
 		return evolved_count >= ProtoConfig.GOAL_EVOLUTION_NEEDED
+	elif goal_mode == ProtoConfig.GoalMode.CELL:
+		return cell_qualified_count >= ProtoConfig.GOAL_CELL_NEEDED
 	return active_count >= ProtoConfig.GOAL_ACTIVE_NEEDED
 
 
@@ -4436,6 +4594,7 @@ func snapshot() -> Array:
 		complex_regrowth_enabled, complex_regrow_rate, mature_colonies, mature_units, max_colony_age,
 		vesicles_enabled, vesicle_count, vesicled_units, _vesicle_snapshot_state(),
 		open_chain_count, _membrane_links_snapshot(),
+		cell_energy_total, cell_cargo_units, cell_qualified_count, largest_cell_shells, largest_cell_cargo,
 	])
 	return out
 
@@ -4443,7 +4602,7 @@ func snapshot() -> Array:
 func _vesicle_snapshot_state() -> Array:
 	var out: Array = []
 	for v in vesicles:
-		out.append([v.id, v.center.x, v.center.y, v.radius, v.colony_id, v.age, Array(v.members), Array(v.shell_ids)])
+		out.append([v.id, v.center.x, v.center.y, v.radius, v.colony_id, v.age, Array(v.members), Array(v.shell_ids), v.energy_pool, v.energy_capacity, v.cargo_count])
 	return out
 
 

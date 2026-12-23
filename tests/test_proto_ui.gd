@@ -91,6 +91,7 @@ func _run() -> void:
 	await _test_v15_lipid_vesicles_ui(main)
 	await _test_v14_layout(main)
 	await _test_v017_conservation_ui(main)
+	await _test_v022_cell_ui(main)
 
 	main.queue_free()
 	await process_frame
@@ -135,7 +136,7 @@ func _test_initial_state(main) -> void:
 	_check(_near(main._world.nutrient_regrow_rate, 0.04) and _near(main._world.nutrient_use_scale, 1.0), "world nutrient parameter defaults")
 	_check(_near(main._nutrient_regrow_slider.value, 0.04) and main._nutrient_regrow_value.text == "0.04/s", "nutrient regrow slider default")
 	_check(_near(main._nutrient_use_slider.value, 1.0) and main._nutrient_use_value.text == "1.00×", "nutrient use slider default")
-	_check(main._goal_mode_option.item_count == 3 and main._goal_mode_option.selected == ProtoConfig.GoalMode.PETRI_DISH, "goal mode option defaults to Petri Dish")
+	_check(main._goal_mode_option.item_count == 4 and main._goal_mode_option.selected == ProtoConfig.GoalMode.PETRI_DISH, "goal mode option defaults to Petri Dish")
 	_check(main._goal_mode_option.get_item_text(2) == "演化挑战", "goal mode option includes Evolution Challenge")
 	_check(main._world.goal_mode == ProtoConfig.GoalMode.PETRI_DISH, "world goal mode defaults to Petri Dish")
 	_check(main._nutrient_label.text == "养分  100%", "nutrient stat label starts at 100 percent")
@@ -1571,6 +1572,68 @@ func _test_v017_conservation_ui(main) -> void:
 		main._world.step()
 	main._refresh_view()
 	_check(main._world.goal_state == ProtoConfig.Goal.SUCCEEDED and main._goal_status_label.text == "演化形成 ✓ · 可继续自由观察", "conservation evolution goal succeeds after conjugations")
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.PETRI_DISH)
+	main._clear()
+
+
+func _test_v022_cell_ui(main) -> void:
+	var view = main._view
+	var world = main._world
+	main._clear()
+	_quiet_eco(main)
+	world.vesicles_enabled = true
+	world.reset_vesicles()
+	world.reset_membranes()
+	world.brownian_enabled = false
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.CELL)
+	_check(main._goal_mode_option.item_count == 4 and main._goal_mode_option.get_item_text(3) == "细胞挑战", "v0.22 goal selector includes the cell challenge")
+	_check(main._goal_mode_option.selected == ProtoConfig.GoalMode.CELL and world.goal_mode == ProtoConfig.GoalMode.CELL, "v0.22 cell challenge can be selected in the UI")
+	_check(main._goal_status_label.text == "等待播种 · 达标细胞 0/1", "v0.22 cell challenge waiting prompt")
+	_check(main._goal_progress.tooltip_text.contains("细胞挑战"), "v0.22 cell challenge tooltip explains the target")
+	var center := Vector2(world.width * 0.5, world.height * 0.5)
+	for i in 8:
+		var angle: float = -PI * 0.5 + TAU * float(i) / 8.0
+		world.spawn_unit(ProtoConfig.Kind.LIPID, center + Vector2(cos(angle), sin(angle)) * 32.0, 0.6, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 3:
+		world.spawn_unit(ProtoConfig.Kind.MOTE, center + Vector2(-6.0 + 6.0 * i, 0.0), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 240:
+		world.step()
+		if not world.vesicles.is_empty():
+			break
+	main._refresh_view()
+	_check(world.vesicles.size() == 1 and world.cell_qualified_count == 1, "v0.22 precondition: qualified cell exists in UI world")
+	_check(main._cell_label.text == "内腔  3 · 池能 0 · 达标 1", "v0.22 cell stats label shows lumen, pool and qualified count")
+	_check(main._goal_status_label.text.begins_with("达标细胞 1/1"), "v0.22 cell challenge progress shows qualified cells")
+	_check(main._inspect_button.toggle_mode and main._inspect_button.tooltip_text.contains("细胞"), "v0.22 inspector toggle is present with a tooltip")
+	_check(main._inspector_panel.visible == false and main._inspector_panel.get_parent() == view, "v0.22 inspector overlay starts hidden inside the view")
+	main._inspect_button.button_pressed = true
+	_check(main._inspect_mode and view.inspect_mode, "v0.22 toggling the inspector enables inspect mode")
+	_check(main._inspector_panel.visible == false, "v0.22 inspector waits for a cell click")
+	var cell = world.vesicles[0]
+	var click_pos: Vector2 = view.world_to_screen(center)
+	view._gui_input(_button(click_pos, MOUSE_BUTTON_LEFT, true))
+	view._gui_input(_button(click_pos, MOUSE_BUTTON_LEFT, false))
+	main._refresh_view()
+	_check(main._selected_cell_id == cell.id and view.selected_cell_id == cell.id, "v0.22 clicking a cell selects it in inspect mode")
+	_check(main._inspector_panel.visible and main._inspector_title.text.contains("细胞 #%d" % cell.id), "v0.22 inspector panel shows the selected cell")
+	_check(main._inspector_body.text.contains("内腔 3 个单元") and main._inspector_body.text.contains("胞质能"), "v0.22 inspector body lists cargo and energy pool")
+	var count_before: int = world.unit_count()
+	var empty_pos: Vector2 = view.world_to_screen(Vector2(40.0, 40.0))
+	view._gui_input(_button(empty_pos, MOUSE_BUTTON_LEFT, true))
+	view._gui_input(_button(empty_pos, MOUSE_BUTTON_LEFT, false))
+	main._refresh_view()
+	_check(world.unit_count() == count_before, "v0.22 inspect-mode click does not paint units")
+	_check(main._selected_cell_id == 0 and not main._inspector_panel.visible, "v0.22 clicking empty space clears the inspector selection")
+	view._gui_input(_button(click_pos, MOUSE_BUTTON_LEFT, true))
+	view._gui_input(_button(click_pos, MOUSE_BUTTON_LEFT, false))
+	main._refresh_view()
+	world.goal_timer = ProtoConfig.GOAL_HOLD_TIME - 0.1
+	for i in 10:
+		world.step()
+	main._refresh_view()
+	_check(world.goal_state == ProtoConfig.Goal.SUCCEEDED and main._goal_status_label.text == "细胞形成 ✓ · 可继续自由观察", "v0.22 cell challenge reports success in the UI")
+	main._inspect_button.button_pressed = false
+	_check(not main._inspect_mode and not view.inspect_mode and main._selected_cell_id == 0 and not main._inspector_panel.visible, "v0.22 toggling the inspector off clears selection")
 	_select_goal_via_ui(main, ProtoConfig.GoalMode.PETRI_DISH)
 	main._clear()
 

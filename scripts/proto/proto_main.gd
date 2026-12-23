@@ -40,7 +40,11 @@ var _params_button: Button
 var _evolution_button: Button
 var _nutrient_label: Label
 var _membrane_label: Label
+var _cell_label: Label
 var _signal_label: Label
+var _inspect_button: Button
+var _inspect_mode: bool = false
+var _selected_cell_id: int = 0
 var _max_generation_label: Label
 var _native_label: Label
 var _lineage_label: Label
@@ -85,6 +89,11 @@ var _evolution_history_label: Label
 var _evolution_genes_label: Label
 var _evolution_dominant_label: Label
 var _evolution_molecules_label: Label
+
+# Cell inspector overlay (child of the dish view).
+var _inspector_panel: PanelContainer
+var _inspector_title: Label
+var _inspector_body: Label
 
 # Goal bar.
 var _goal_mode_option: OptionButton
@@ -148,6 +157,9 @@ func _build_ui() -> void:
 	stage.add_child(_view)
 	_view.edited.connect(_on_view_edited)
 	_view.limit_reached.connect(_on_limit_reached)
+	_view.cell_picked.connect(_on_cell_picked)
+	_inspector_panel = _build_inspector_panel()
+	_view.add_child(_inspector_panel)
 
 	_params_panel = _build_params_panel()
 	_params_panel.visible = false
@@ -240,6 +252,11 @@ func _build_toolbar() -> PanelContainer:
 	_membrane_label.add_theme_color_override("font_color", ProtoConfig.COLOR_MEMBRANE)
 	_membrane_label.tooltip_text = "被细胞膜完全围住的封闭区室数量、处于区室内的存活单元数量，以及由膜粒环闭合形成的可移动细胞数量"
 	stats_flow.add_child(_membrane_label)
+
+	_cell_label = _make_stat_label(176)
+	_cell_label.add_theme_color_override("font_color", ProtoConfig.COLOR_ACCENT)
+	_cell_label.tooltip_text = "细胞内腔中的非膜粒单元总数、全部细胞共享能量池的总储量与达标细胞数量"
+	stats_flow.add_child(_cell_label)
 
 	_signal_label = _make_stat_label(112)
 	_signal_label.add_theme_color_override("font_color", ProtoConfig.COLOR_SIGNAL_HIGH)
@@ -357,6 +374,12 @@ func _build_toolbar() -> PanelContainer:
 	_params_button.tooltip_text = "展开或收起画布右侧的环境、能量与介质参数"
 	_params_button.toggled.connect(_on_params_toggled)
 	row2.add_child(_params_button)
+
+	_inspect_button = _make_button("细胞检查")
+	_inspect_button.toggle_mode = true
+	_inspect_button.tooltip_text = ProtoConfig.CTRL_INSPECT_TOOL_TIP
+	_inspect_button.toggled.connect(_on_inspect_toggled)
+	row2.add_child(_inspect_button)
 
 	return panel
 
@@ -491,6 +514,32 @@ func _build_evolution_panel() -> PanelContainer:
 	_evolution_molecules_label.add_theme_font_size_override("font_size", 13)
 	flow.add_child(_evolution_molecules_label)
 
+	return panel
+
+
+func _build_inspector_panel() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _box(Color(0.05, 0.09, 0.13, 0.94), ProtoConfig.COLOR_VESICLE, 1, 8, 12, 8))
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.custom_minimum_size = Vector2(300, 0)
+	panel.position = Vector2(12, 12)
+	panel.visible = false
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 4)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(box)
+	_inspector_title = _make_caption("")
+	_inspector_title.add_theme_color_override("font_color", ProtoConfig.COLOR_ACCENT)
+	_inspector_title.add_theme_font_size_override("font_size", 14)
+	_inspector_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(_inspector_title)
+	_inspector_body = _make_caption("")
+	_inspector_body.add_theme_color_override("font_color", ProtoConfig.COLOR_TEXT)
+	_inspector_body.add_theme_font_size_override("font_size", 13)
+	_inspector_body.custom_minimum_size = Vector2(276, 0)
+	_inspector_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_inspector_body.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(_inspector_body)
 	return panel
 
 
@@ -761,7 +810,7 @@ func _select_tool(tool: int) -> void:
 
 
 func _select_goal_mode(mode: int) -> void:
-	var selected_mode := clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.EVOLUTION)
+	var selected_mode := clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.CELL)
 	_world.set_goal_mode(selected_mode)
 	_goal_mode_option.select(selected_mode)
 	_update_goal_display()
@@ -788,9 +837,11 @@ func _update_stats() -> void:
 		_native_label.text = "内核  GDScript"
 		_native_label.add_theme_color_override("font_color", ProtoConfig.COLOR_WARN)
 	_membrane_label.text = "区室  %d · 膜内 %d · 细胞 %d" % [_world.compartment_count, _world.enclosed_units, _world.vesicle_count]
+	_cell_label.text = "内腔  %d · 池能 %.0f · 达标 %d" % [_world.cell_cargo_units, _world.cell_energy_total, _world.cell_qualified_count]
 	_signal_label.text = "信号  %d%% · 感应 %d" % [int(roundf(_world.average_signal() * 100.0)), _world.quorum_units]
 	_update_evolution_display()
 	_update_goal_display()
+	_refresh_inspector()
 
 
 func _update_evolution_display() -> void:
@@ -832,6 +883,10 @@ func _update_goal_display() -> void:
 	var progress := 0.0
 	var is_oasis: bool = _world.goal_mode == ProtoConfig.GoalMode.OASIS
 	var is_evolution: bool = _world.goal_mode == ProtoConfig.GoalMode.EVOLUTION
+	var is_cell: bool = _world.goal_mode == ProtoConfig.GoalMode.CELL
+	var cell_need: int = ProtoConfig.GOAL_CELL_NEEDED
+	var cell_shells: int = ProtoConfig.GOAL_CELL_MIN_SHELLS
+	var cell_cargo: int = ProtoConfig.GOAL_CELL_MIN_CARGO
 	var conserved: bool = _world.particle_conservation
 	var evo_need: int = ProtoConfig.GOAL_EVOLUTION_CONJUGATIONS if conserved else ProtoConfig.GOAL_EVOLUTION_NEEDED
 	var evo_gen: int = ProtoConfig.GOAL_EVOLUTION_GENERATION
@@ -843,6 +898,8 @@ func _update_goal_display() -> void:
 			_goal_progress.tooltip_text = "演化挑战进度（粒子数量守恒下，至少完成 %d 次接合并保持 %.0f 秒）" % [evo_need, hold]
 		else:
 			_goal_progress.tooltip_text = "演化挑战进度（至少 %d 个单元达到第 %d 代并保持 %.0f 秒）" % [evo_need, evo_gen, hold]
+	elif is_cell:
+		_goal_progress.tooltip_text = "细胞挑战进度（至少 %d 个具有 ≥%d 膜粒且内腔 ≥%d 个非膜粒单元的细胞并保持 %.0f 秒）" % [cell_need, cell_shells, cell_cargo, hold]
 	else:
 		_goal_progress.tooltip_text = "维持群落稳定的进度（需要 %d 个活跃单元并保持 %.0f 秒）" % [needed, hold]
 	match _world.goal_state:
@@ -854,6 +911,8 @@ func _update_goal_display() -> void:
 						text = "等待播种 · 接合≥%d %d/%d" % [evo_need, 0, evo_need]
 					else:
 						text = "等待播种 · 世代≥%d %d/%d" % [evo_gen, 0, evo_need]
+				elif is_cell:
+					text = "等待播种 · 达标细胞 0/%d" % cell_need
 				else:
 					text = "等待播种 · 活跃 0/%d" % needed
 				color = ProtoConfig.COLOR_DIM
@@ -865,6 +924,8 @@ func _update_goal_display() -> void:
 						text = "接合≥%d %d/%d · 休眠倒计时 %.1f/%.1f s" % [evo_need, evo_count, evo_need, _world.dormant_timer, dormant]
 					else:
 						text = "世代≥%d %d/%d · 休眠倒计时 %.1f/%.1f s" % [evo_gen, evo_count, evo_need, _world.dormant_timer, dormant]
+				elif is_cell:
+					text = "达标细胞 %d/%d · 休眠倒计时 %.1f/%.1f s" % [_world.cell_qualified_count, cell_need, _world.dormant_timer, dormant]
 				else:
 					text = "活跃 0/%d · 休眠倒计时 %.1f/%.1f s" % [needed, _world.dormant_timer, dormant]
 				color = ProtoConfig.COLOR_WARN
@@ -879,6 +940,11 @@ func _update_goal_display() -> void:
 					text = "接合≥%d %d/%d · 连续维持 %.1f/%.1f s" % [evo_need, evo_count, evo_need, _world.goal_timer, hold]
 				else:
 					text = "世代≥%d %d/%d · 连续维持 %.1f/%.1f s" % [evo_gen, evo_count, evo_need, _world.goal_timer, hold]
+			elif is_cell:
+				text = "达标细胞 %d/%d · 最大膜粒 %d/%d · 最大内腔 %d/%d · 连续维持 %.1f/%.1f s" % [
+					_world.cell_qualified_count, cell_need, _world.largest_cell_shells, cell_shells,
+					_world.largest_cell_cargo, cell_cargo, _world.goal_timer, hold,
+				]
 			else:
 				text = "活跃 %d/%d · 连续维持 %.1f/%.1f s" % [_world.active_count, needed, _world.goal_timer, hold]
 		ProtoConfig.Goal.SUCCEEDED:
@@ -886,6 +952,8 @@ func _update_goal_display() -> void:
 				text = "绿洲达成 ✓ · 可继续自由观察"
 			elif is_evolution:
 				text = "演化形成 ✓ · 可继续自由观察"
+			elif is_cell:
+				text = "细胞形成 ✓ · 可继续自由观察"
 			else:
 				text = "群落稳定 ✓ · 可继续自由观察"
 			color = ProtoConfig.COLOR_GOOD
@@ -915,6 +983,44 @@ func _clear_notice() -> void:
 
 func _on_view_edited() -> void:
 	_update_stats()
+
+
+func _on_inspect_toggled(enabled: bool) -> void:
+	_inspect_mode = enabled
+	_view.set_inspect_mode(enabled)
+	if not enabled:
+		_selected_cell_id = 0
+		_view.set_selected_cell(0)
+	_refresh_inspector()
+
+
+func _on_cell_picked(cell_id: int) -> void:
+	if not _inspect_mode:
+		return
+	_selected_cell_id = cell_id
+	_view.set_selected_cell(cell_id)
+	_refresh_inspector()
+
+
+func _refresh_inspector() -> void:
+	if not _inspect_mode or _selected_cell_id == 0:
+		_inspector_panel.visible = false
+		return
+	var info: Dictionary = _world.cell_info(_selected_cell_id)
+	if info.is_empty():
+		_selected_cell_id = 0
+		_view.set_selected_cell(0)
+		_inspector_panel.visible = false
+		return
+	var counts: Array = info["cargo_counts"]
+	var center: Vector2 = info["center"]
+	_inspector_title.text = "细胞 #%d · %d 膜粒%s" % [info["id"], info["shells"], " · 达标" if info["qualified"] else ""]
+	_inspector_body.text = "内腔 %d 个单元（球粒 %d · 杆体 %d · 片体 %d · 孢子 %d · 晶粒 %d）\n胞质能 %.1f / %.1f · 年龄 %.1f s · 谱系 #%d\n中心 (%.0f, %.0f) · 包围半径 %.0f" % [
+		info["cargo"], counts[ProtoConfig.Kind.MOTE], counts[ProtoConfig.Kind.ROD], counts[ProtoConfig.Kind.PLATE], counts[ProtoConfig.Kind.SPORE], counts[ProtoConfig.Kind.CRYSTAL],
+		info["energy_pool"], info["energy_capacity"], info["age"], info["colony_id"],
+		center.x, center.y, info["radius"],
+	]
+	_inspector_panel.visible = true
 
 
 func _on_limit_reached() -> void:
