@@ -104,6 +104,7 @@ func _run() -> void:
 	_test_v022_cell_energy_and_inspector()
 	_test_v024_cell_division()
 	_test_v0241_division_preset()
+	_test_v025_cell_interactions()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -1325,7 +1326,7 @@ func _test_snapshot_environment() -> void:
 	var snap: Array = w.snapshot()
 	_check(snap.size() == 21, "snapshot has one entry per unit plus environment metadata")
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 53, "snapshot metadata has fifty-three fields")
+	_check(meta.size() == 55, "snapshot metadata has fifty-five fields")
 	_check(meta[0] == w.goal_mode, "snapshot stores goal_mode")
 	_check(meta[1] == w.quadrant_active, "snapshot stores quadrant_active")
 	_check(meta[2].size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "snapshot stores the full nutrient field")
@@ -2186,7 +2187,7 @@ func _test_v05_medium_snapshot_and_reset() -> void:
 		w.step()
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 53, "snapshot metadata has fifty-three fields")
+	_check(meta.size() == 55, "snapshot metadata has fifty-five fields")
 	_check(meta[11] == w.medium_mass, "snapshot stores a copy of medium mass")
 	_check(meta[12] == Array(w.medium_velocity), "snapshot stores medium velocity")
 	_check(_near(meta[13], w.medium_drag) and _near(meta[14], w.medium_stiffness) and _near(meta[15], w.nutrient_diffusion), "snapshot stores medium parameters")
@@ -2245,7 +2246,7 @@ func _test_v05_medium_extreme_parameters() -> void:
 			units_ok = false
 	_check(units_ok, "extreme parameters keep units finite and in bounds")
 	var snap: Array = w.snapshot()
-	_check(snap[snap.size() - 1].size() == 53, "extreme world snapshot keeps fifty-three metadata fields")
+	_check(snap[snap.size() - 1].size() == 55, "extreme world snapshot keeps fifty-five metadata fields")
 
 
 func _test_v04_exchange_matrix() -> void:
@@ -2587,7 +2588,7 @@ func _test_v06_snapshot_and_reset() -> void:
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
 	_check(entry.size() == 27, "unit snapshot entry has twenty-seven fields")
-	_check(meta.size() == 53, "snapshot metadata has fifty-three fields")
+	_check(meta.size() == 55, "snapshot metadata has fifty-five fields")
 	_check(typeof(entry[20]) == TYPE_ARRAY and entry[20].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[20][0]), 0.12), "snapshot stores a copy of gut channels")
 	_check(typeof(entry[21]) == TYPE_ARRAY and entry[21].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[21][2]), 0.07), "snapshot stores a copy of waste channels")
 	_check(int(entry[22]) == u.aggregate_size, "snapshot stores aggregate size")
@@ -2827,7 +2828,7 @@ func _test_v07_membrane_stats_and_snapshot() -> void:
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
 	_check(snap[0].size() == 27, "membrane snapshot keeps unit entries at twenty-seven fields")
-	_check(meta.size() == 53, "membrane snapshot metadata has fifty-three fields")
+	_check(meta.size() == 55, "membrane snapshot metadata has fifty-five fields")
 	_check(meta[24] == w.membrane_inside and _near(float(meta[25]), w.membrane_permeability) and int(meta[26]) == 1 and int(meta[27]) == 1 and int(meta[28]) == 2, "snapshot metadata includes membrane mask, permeability, compartments, enclosed units and cell count")
 	_check(_near(float(meta[29]), w.taxis_strength), "snapshot metadata includes taxis strength")
 
@@ -3156,7 +3157,7 @@ func _test_v08_sensing_and_steering() -> void:
 	var snap_world: ProtoWorld = _taxis_world()
 	snap_world.taxis_strength = 1.75
 	var snap_meta: Array = snap_world.snapshot()
-	_check(snap_meta[snap_meta.size() - 1].size() == 53, "taxis snapshot metadata has fifty-three fields")
+	_check(snap_meta[snap_meta.size() - 1].size() == 55, "taxis snapshot metadata has fifty-five fields")
 	_check(_near(float(snap_meta[snap_meta.size() - 1][29]), 1.75), "snapshot stores taxis_strength")
 	var d1: ProtoWorld = _taxis_world()
 	var d2: ProtoWorld = _taxis_world()
@@ -3417,7 +3418,7 @@ func _test_v013_snapshot_and_reset() -> void:
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
 	_check(entry.size() == 27, "v0.13 unit snapshot has twenty-seven fields")
-	_check(meta.size() == 53, "v0.13 snapshot metadata has fifty-three fields")
+	_check(meta.size() == 55, "v0.13 snapshot metadata has fifty-five fields")
 	_check(meta[35] == true and _near(float(meta[36]), ProtoConfig.COMPLEX_REGROW_DEFAULT), "v0.13 snapshot records complex renewal flag and rate")
 	_check(meta[37] == w.mature_colonies and meta[38] == w.mature_units and _near(float(meta[39]), w.max_colony_age), "v0.13 snapshot records colony statistics")
 	_check(entry[24] == w.units[0].colony_id and _near(float(entry[25]), w.units[0].colony_age), "v0.13 unit snapshot appends colony id and age")
@@ -3432,7 +3433,7 @@ func _test_v013_snapshot_and_reset() -> void:
 	_check(w.mature_colonies == 0 and w._next_colony_id == 1, "v0.13 clear resets colony ids and statistics")
 	var legacy: ProtoWorld = ProtoWorld.new(false, false, false, false, false)
 	var legacy_meta: Array = legacy.snapshot()[0]
-	_check(legacy_meta.size() == 53 and legacy_meta[35] == false, "v0.13 snapshot records disabled complex renewal")
+	_check(legacy_meta.size() == 55 and legacy_meta[35] == false, "v0.13 snapshot records disabled complex renewal")
 
 
 func _test_v010_signal_field() -> void:
@@ -3585,11 +3586,11 @@ func _test_v010_signal_field() -> void:
 		s2.step()
 	_check(s1.snapshot() == s2.snapshot(), "signal field simulation is deterministic for the same seed")
 	var meta: Array = s1.snapshot()[s1.snapshot().size() - 1]
-	_check(meta.size() == 53, "signal snapshot metadata has fifty-three fields")
+	_check(meta.size() == 55, "signal snapshot metadata has fifty-five fields")
 	_check(meta[30] == s1.signal_field, "snapshot stores the signal field")
 	_check(_near(float(meta[31]), 0.11) and _near(float(meta[32]), 0.35) and _near(float(meta[33]), 1.4) and meta[34] == true, "snapshot stores signal parameters and enabled flag")
 	var disabled_meta: Array = ProtoWorld.new(false, false, false, false, false).snapshot()[0]
-	_check(disabled_meta.size() == 53 and disabled_meta[34] == false, "disabled signal world snapshot records enabled=false")
+	_check(disabled_meta.size() == 55 and disabled_meta[34] == false, "disabled signal world snapshot records enabled=false")
 	var ex: ProtoWorld = ProtoWorld.new(false, true, false, false, false)
 	ex.seed_random(17, 20)
 	ex.signal_diffusion = ProtoConfig.SIGNAL_DIFFUSION_MAX
@@ -3602,7 +3603,7 @@ func _test_v010_signal_field() -> void:
 			_check(false, "extreme signal parameters stay finite and bounded")
 			break
 	_check(ex.quorum_units >= 0 and ex.quorum_units <= ex.unit_count(), "quorum count bounds hold under extreme signal parameters")
-	_check(ex.snapshot()[ex.snapshot().size() - 1].size() == 53, "extreme signal snapshot keeps fifty-three metadata fields")
+	_check(ex.snapshot()[ex.snapshot().size() - 1].size() == 55, "extreme signal snapshot keeps fifty-five metadata fields")
 
 
 func _signal_pair_loss(level: float) -> float:
@@ -3908,7 +3909,7 @@ func _test_v012_threading() -> void:
 	_check(t1.membrane_cell_count > 0 and t1.membrane_cell_count == t2.membrane_cell_count, "threaded determinism test exercises membrane paths")
 	_check(t1.complex_parts.size() > 0 and t1.complex_parts == t2.complex_parts, "threaded determinism covers complex nutrient transport")
 	var meta: Array = snap1[snap1.size() - 1]
-	_check(meta.size() == 53, "threading settings stay out of the 53-field snapshot metadata")
+	_check(meta.size() == 55, "threading settings stay out of the 55-field snapshot metadata")
 	t1.set_threading(true, 3)
 	t1.clear()
 	t1.seed_random(7, 10)
@@ -4000,6 +4001,7 @@ func _vesicle_world(enabled: bool = true, wrap_enabled: bool = false) -> ProtoWo
 	w.complex_nutrient.fill(0.0)
 	w.complex_parts.fill(0.0)
 	w.free_parts.fill(0.0)
+	w.cell_interactions_enabled = false
 	return w
 
 
@@ -4275,10 +4277,10 @@ func _test_v015_lipid_membranes() -> void:
 			break
 	var snap: Array = rw2.snapshot()
 	_check(snap[0].size() == 27, "v0.15 snapshot unit entries still have twenty-seven fields")
-	_check(snap[snap.size() - 1].size() == 53, "v0.15 snapshot metadata has fifty-three fields")
+	_check(snap[snap.size() - 1].size() == 55, "v0.15 snapshot metadata has fifty-five fields")
 	var meta: Array = snap[snap.size() - 1]
 	_check(meta[40] == true and meta[41] == 1 and meta[42] == 6 and meta[43].size() == 1, "snapshot metadata keeps vesicle scalars and geometry")
-	_check(meta[43][0].size() == 15 and meta[43][0][7].size() == 6, "vesicle snapshot includes shell ids and lineage fields")
+	_check(meta[43][0].size() == 16 and meta[43][0][7].size() == 6, "vesicle snapshot includes shell ids and lineage fields")
 	_check(meta[44] == 0 and meta[45] is Array, "snapshot appends open chain count and membrane links")
 	rw2.seed_random(123, 40)
 	_check(rw2.vesicles.is_empty() and rw2.membrane_links.is_empty() and rw2._ring_timers.is_empty(), "seed_random clears vesicles, links and ring timers")
@@ -4946,6 +4948,208 @@ func _test_v024_cell_division() -> void:
 	_check(sw.unit_count() == units_before and sw.vesicles.size() == 2, "v0.24 daughter cells stay stable and particles conserved during the cooldown")
 	_check(sw.snapshot() == sw.snapshot(), "v0.24 cell division and lineage state stay deterministic")
 
+
+func _close_test_cell(w: ProtoWorld, center: Vector2, count: int, ring_radius: float, cargo_count: int = 0) -> bool:
+	_spawn_lipid_ring(w, center, count, ring_radius, 0.6)
+	for i in cargo_count:
+		w.spawn_unit(ProtoConfig.Kind.MOTE, center + Vector2(-8.0 + 5.0 * i, 0.0), 0.5, ProtoConfig.State.REST, 0.0, PackedFloat32Array(), 0.0)
+	for i in 300:
+		w.step()
+		if not w.vesicles.is_empty():
+			return true
+	return false
+
+
+func _unit_index(w: ProtoWorld, unit_id: int) -> int:
+	for i in w.units.size():
+		if w.units[i].id == unit_id:
+			return i
+	return -1
+
+
+func _move_cell_units(w: ProtoWorld, v, delta: Vector2) -> void:
+	var by_id: Dictionary = w._unit_map()
+	for id in v.members:
+		var u = by_id.get(id)
+		if u != null:
+			u.pos += delta
+			u.vel = Vector2.ZERO
+	v.center += delta
+
+
+func _test_v025_cell_interactions() -> void:
+	_check(ProtoConfig.CELL_MARKER_COUNT == 4 and ProtoConfig.CELL_MARKER_NAMES.size() == 4, "v0.25 defines four cell surface marker identities")
+	_check(ProtoConfig.CELL_RECOGNITION_RANGE > 0.0 and ProtoConfig.CELL_RECOGNITION_ACCEL > 0.0 and ProtoConfig.CELL_REJECTION_ACCEL > 0.0, "v0.25 configures marker recognition range and accelerations")
+	_check(ProtoConfig.CELL_ENGULF_MIN_SHELLS > 0 and ProtoConfig.CELL_ENGULF_SIZE_RATIO > 1.0 and ProtoConfig.CELL_ENGULF_COOLDOWN > 0.0, "v0.25 configures engulfment size gates and cooldown")
+	_check(ProtoConfig.CELL_CHEMOTAXIS_ACCEL > 0.0, "v0.25 configures shared cell chemotaxis")
+
+	# Markers and snapshot fields.
+	var mw: ProtoWorld = _vesicle_world()
+	mw.cell_interactions_enabled = true
+	_check(_close_test_cell(mw, Vector2(640, 400), 6, 24.0, 2), "v0.25 precondition: marker test cell closes")
+	if mw.vesicles.is_empty():
+		return
+	var cell = mw.vesicles[0]
+	_check(cell.marker == posmod(cell.id - 1, ProtoConfig.CELL_MARKER_COUNT), "v0.25 freshly closed cell gets a deterministic marker identity")
+	var info: Dictionary = mw.cell_info(cell.id)
+	_check(int(info.get("marker", -1)) == cell.marker, "v0.25 cell_info exposes the surface marker")
+	var snap: Array = mw.snapshot()
+	var meta: Array = snap[snap.size() - 1]
+	_check(meta.size() == 55 and meta[53] == mw.cell_fusions and meta[54] == mw.cell_engulfments, "v0.25 snapshot metadata appends fusion and engulfment counters after cell lineage stats")
+	_check(meta[43].size() == 1 and meta[43][0].size() == 16 and int(meta[43][0][15]) == cell.marker, "v0.25 snapshot cell entries append the marker field")
+
+	# Same-marker cells fuse into one larger cell.
+	var fw: ProtoWorld = _vesicle_world()
+	fw.cell_interactions_enabled = true
+	_check(_close_test_cell(fw, Vector2(540, 400), 6, 24.0, 0), "v0.25 precondition: first fusion cell closes")
+	if fw.vesicles.size() != 1:
+		return
+	_spawn_lipid_ring(fw, Vector2(760, 400), 6, 24.0, 0.6)
+	for i in 300:
+		if fw.vesicles.size() >= 2:
+			break
+		fw.step()
+	_check(fw.vesicles.size() == 2, "v0.25 precondition: second fusion cell closes")
+	if fw.vesicles.size() != 2:
+		return
+	var fa = fw.vesicles[0]
+	var fb = fw.vesicles[1]
+	fa.marker = 0
+	fb.marker = 0
+	_move_cell_units(fw, fb, Vector2(-200, 0))
+	var by_id: Dictionary = fw._unit_map()
+	_check(fw._cells_touching(fa, fb, by_id), "v0.25 precondition: moved same-marker cells touch")
+	fw._fuse_touching_cells(by_id)
+	_check(fw.vesicles.size() == 1 and fw.vesicles[0].shell_ids.size() == 12, "v0.25 same-marker touching cells fuse and keep all twelve shells")
+	_check(fw.cell_fusions == 1 and fw.cell_engulfments == 0 and fw.vesicles[0].marker == 0, "v0.25 same-marker fusion counts as fusion and preserves the marker")
+
+	# Different-marker cells of similar size do not fuse.
+	var dw: ProtoWorld = _vesicle_world()
+	dw.cell_interactions_enabled = true
+	_check(_close_test_cell(dw, Vector2(540, 400), 6, 24.0, 0), "v0.25 precondition: first rejection cell closes")
+	if dw.vesicles.size() != 1:
+		return
+	_spawn_lipid_ring(dw, Vector2(760, 400), 6, 24.0, 0.6)
+	for i in 300:
+		if dw.vesicles.size() >= 2:
+			break
+		dw.step()
+	if dw.vesicles.size() != 2:
+		_check(false, "v0.25 precondition: second rejection cell closes")
+		return
+	var da = dw.vesicles[0]
+	var db = dw.vesicles[1]
+	da.marker = 0
+	db.marker = 1
+	_move_cell_units(dw, db, Vector2(-200, 0))
+	var dby: Dictionary = dw._unit_map()
+	dw._fuse_touching_cells(dby)
+	_check(dw.vesicles.size() == 2 and dw.cell_fusions == 0 and dw.cell_engulfments == 0, "v0.25 different-marker cells of similar size do not fuse or engulf")
+
+	# Larger cell engulfs a much smaller different-marker cell.
+	var ew: ProtoWorld = _vesicle_world()
+	ew.cell_interactions_enabled = true
+	_check(_close_test_cell(ew, Vector2(620, 400), 10, 40.0, 0), "v0.25 precondition: large engulfment cell closes")
+	if ew.vesicles.size() != 1:
+		return
+	_spawn_lipid_ring(ew, Vector2(800, 400), 5, 20.0, 0.6)
+	for i in 300:
+		if ew.vesicles.size() >= 2:
+			break
+		ew.step()
+	if ew.vesicles.size() != 2:
+		_check(false, "v0.25 precondition: small engulfment cell closes")
+		return
+	var large = ew.vesicles[0]
+	var small = ew.vesicles[1]
+	if large.shell_ids.size() < small.shell_ids.size():
+		var tmp = large
+		large = small
+		small = tmp
+	large.marker = 0
+	small.marker = 1
+	_move_cell_units(ew, small, large.center - small.center)
+	var eby: Dictionary = ew._unit_map()
+	_check(ew._cells_touching(large, small, eby), "v0.25 precondition: moved different-marker cells touch")
+	ew._fuse_touching_cells(eby)
+	_check(ew.vesicles.size() == 1 and ew.vesicles[0].shell_ids.size() == 15, "v0.25 larger cell engulfs smaller different-marker cell and keeps all shells")
+	_check(ew.cell_engulfments == 1 and ew.cell_fusions == 0, "v0.25 engulfment increments the engulfment counter only")
+	_check(ew.vesicles[0].marker == large.marker and ew.vesicles[0].division_cooldown >= ProtoConfig.CELL_ENGULF_COOLDOWN, "v0.25 engulfing cell keeps its marker and receives an engulfment cooldown")
+
+	# Recognition: same marker attracts, different marker repels, cooldown pauses sensing.
+	var rw: ProtoWorld = _vesicle_world()
+	rw.cell_interactions_enabled = true
+	_spawn_lipid_ring(rw, Vector2(500, 400), 6, 24.0, 0.6)
+	_spawn_lipid_ring(rw, Vector2(620, 400), 6, 24.0, 0.6)
+	for i in 300:
+		if rw.vesicles.size() >= 2:
+			break
+		rw.step()
+	if rw.vesicles.size() != 2:
+		_check(false, "v0.25 precondition: recognition test cells close")
+		return
+	var ra = rw.vesicles[0]
+	var rb = rw.vesicles[1]
+	ra.marker = 0
+	rb.marker = 0
+	ra.division_cooldown = 0.0
+	rb.division_cooldown = 0.0
+	var accel: Array = []
+	for i in rw.units.size():
+		accel.append(Vector2.ZERO)
+	var ia: int = _unit_index(rw, ra.shell_ids[0])
+	var ib: int = _unit_index(rw, rb.shell_ids[0])
+	var ab: Vector2 = (rb.center - ra.center).normalized()
+	rw._apply_cell_recognition(accel)
+	_check(ia >= 0 and ib >= 0 and accel[ia].dot(ab) > 0.0 and accel[ib].dot(ab) < 0.0, "v0.25 same-marker cells attract each other")
+	for i in rw.units.size():
+		accel[i] = Vector2.ZERO
+	rb.marker = 1
+	rw._apply_cell_recognition(accel)
+	_check(accel[ia].dot(ab) < 0.0 and accel[ib].dot(ab) > 0.0, "v0.25 different-marker cells repel each other")
+	for i in rw.units.size():
+		accel[i] = Vector2.ZERO
+	ra.division_cooldown = 1.0
+	rw._apply_cell_recognition(accel)
+	_check(accel[ia].length_squared() == 0.0 and accel[ib].length_squared() == 0.0, "v0.25 division cooldown stops cell recognition")
+
+	# Shared cell chemotaxis follows the nutrient gradient only when taxis is positive.
+	var cw: ProtoWorld = _vesicle_world()
+	cw.cell_interactions_enabled = true
+	_check(_close_test_cell(cw, Vector2(640, 400), 6, 24.0, 0), "v0.25 precondition: chemotaxis cell closes")
+	if cw.vesicles.is_empty():
+		return
+	var cv = cw.vesicles[0]
+	cw.nutrient.fill(0.0)
+	cw.set_nutrient_at(cv.center + Vector2(32, 0), 1.0)
+	cw.taxis_strength = 1.0
+	var caccel: Array = []
+	for i in cw.units.size():
+		caccel.append(Vector2.ZERO)
+	var ci: int = _unit_index(cw, cv.members[0])
+	cw._apply_cell_chemotaxis(caccel)
+	_check(ci >= 0 and caccel[ci].x > 0.0, "v0.25 cell members drift along the nutrient gradient")
+	for i in cw.units.size():
+		caccel[i] = Vector2.ZERO
+	cw.taxis_strength = 0.0
+	cw._apply_cell_chemotaxis(caccel)
+	_check(caccel[ci].length_squared() == 0.0, "v0.25 zero taxis strength disables cell chemotaxis")
+
+	# Division passes marker identity to both daughters.
+	var sw: ProtoWorld = _vesicle_world()
+	sw.cell_interactions_enabled = false
+	_check(_close_test_cell(sw, Vector2(640, 400), 10, 40.0, 4), "v0.25 precondition: marker inheritance cell closes")
+	if sw.vesicles.is_empty():
+		return
+	var sparent = sw.vesicles[0]
+	sparent.marker = 2
+	sparent.age = ProtoConfig.CELL_DIVISION_MIN_AGE + 1.0
+	sparent.division_cooldown = 0.0
+	sparent.energy_pool = sparent.energy_capacity * 0.8
+	sw._apply_cell_divisions()
+	_check(sw.vesicles.size() == 2 and sw.vesicles[0].marker == 2 and sw.vesicles[1].marker == 2, "v0.25 daughter cells inherit the parent marker")
+	sw._recount()
+	_check(sw.snapshot() == sw.snapshot(), "v0.25 cell interaction state stays deterministic")
 
 
 func _sum_float_array(values: PackedFloat32Array) -> float:

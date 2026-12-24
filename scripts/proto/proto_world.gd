@@ -88,6 +88,8 @@ class Vesicle extends RefCounted:
 	var parent_cell_id: int = 0
 	var generation: int = 0
 	var division_cooldown: float = 0.0
+	# v0.25 surface recognition marker (0 .. CELL_MARKER_COUNT - 1).
+	var marker: int = 0
 
 
 var width: float = ProtoConfig.WORLD_WIDTH
@@ -165,6 +167,9 @@ var largest_cell_cargo: int = 0
 ## v0.24 cumulative cell-division stats and current highest cell generation.
 var cell_divisions: int = 0
 var cell_max_generation: int = 0
+## v0.25 cumulative cell fusion and engulfment events.
+var cell_fusions: int = 0
+var cell_engulfments: int = 0
 
 # Environment: nutrient field on a coarse grid (values in [0, 1]).
 ## nutrient = dissolved free monomers (total). complex_nutrient = larger
@@ -193,6 +198,10 @@ var membrane_inside := PackedByteArray()
 ## of this mask and the rasterized polygons of all mobile cell membranes.
 var painted_membrane_inside := PackedByteArray()
 var vesicles_enabled: bool = ProtoConfig.VESICLES_ENABLED_DEFAULT
+## v0.25 cell-cell recognition, selective fusion/engulfment and chemotaxis.
+## Disabled by legacy deterministic physics tests so they keep their original
+## behavior; ordinary runs use it enabled.
+var cell_interactions_enabled: bool = true
 var vesicles: Array = []
 var vesicle_count: int = 0
 var vesicled_units: int = 0
@@ -445,6 +454,8 @@ func reset_evolution_stats() -> void:
 	_colony_ages = {}
 	cell_divisions = 0
 	cell_max_generation = 0
+	cell_fusions = 0
+	cell_engulfments = 0
 
 
 ## Switches the active goal mode. Resets goal state and timers but keeps
@@ -490,6 +501,8 @@ func reset_vesicles() -> void:
 	largest_cell_cargo = 0
 	cell_divisions = 0
 	cell_max_generation = 0
+	cell_fusions = 0
+	cell_engulfments = 0
 	open_chain_count = 0
 	membrane_links.clear()
 	_ring_timers.clear()
@@ -925,22 +938,30 @@ func _cells_touching(va: Vesicle, vb: Vesicle, by_id: Dictionary) -> bool:
 	return false
 
 
-func _absorb_merged_cell(va: Vesicle, vb: Vesicle, order: Array, by_id: Dictionary) -> void:
-	va.shell_ids = PackedInt32Array(order)
-	va.energy_pool = va.energy_pool + vb.energy_pool
-	va.energy_capacity = maxf(va.energy_capacity, vb.energy_capacity)
-	va.cargo_count = va.cargo_count + vb.cargo_count
-	va.age = maxf(va.age, vb.age)
-	va.colony_id = va.colony_id if va.colony_id == vb.colony_id else 0
-	if va.lineage_id != vb.lineage_id:
-		va.lineage_id = 0
-	va.parent_cell_id = 0
-	va.generation = maxi(va.generation, vb.generation)
+func _absorb_merged_cell(target: Vesicle, absorbed: Vesicle, order: Array, by_id: Dictionary, engulfed: bool = false) -> void:
+	target.shell_ids = PackedInt32Array(order)
+	target.energy_pool = target.energy_pool + absorbed.energy_pool
+	target.energy_capacity = maxf(target.energy_capacity, absorbed.energy_capacity)
+	target.cargo_count = target.cargo_count + absorbed.cargo_count
+	target.age = maxf(target.age, absorbed.age)
+	target.colony_id = target.colony_id if target.colony_id == absorbed.colony_id else 0
+	if engulfed:
+		cell_engulfments += 1
+		target.parent_cell_id = 0
+		target.generation = maxi(target.generation, absorbed.generation)
+		target.division_cooldown = maxf(maxf(target.division_cooldown, absorbed.division_cooldown), ProtoConfig.CELL_ENGULF_COOLDOWN)
+	else:
+		cell_fusions += 1
+		if target.lineage_id != absorbed.lineage_id:
+			target.lineage_id = 0
+		target.parent_cell_id = 0
+		target.generation = maxi(target.generation, absorbed.generation)
+		target.division_cooldown = maxf(target.division_cooldown, absorbed.division_cooldown)
 	for id in order:
 		if by_id.has(id):
-			by_id[id].vesicle_id = va.id
-	_release_vesicle_units(vb.id)
-	vesicles.erase(vb)
+			by_id[id].vesicle_id = target.id
+	_release_vesicle_units(absorbed.id)
+	vesicles.erase(absorbed)
 
 
 func _fuse_touching_cells(by_id: Dictionary) -> void:
@@ -959,10 +980,28 @@ func _fuse_touching_cells(by_id: Dictionary) -> void:
 					continue
 				if not _cells_touching(va, vb, by_id):
 					continue
+				var target: Vesicle = va
+				var absorbed: Vesicle = vb
+				var engulfed := false
+				if cell_interactions_enabled and va.marker != vb.marker:
+					var n_a: int = va.shell_ids.size()
+					var n_b: int = vb.shell_ids.size()
+					var a_can: bool = n_a >= ProtoConfig.CELL_ENGULF_MIN_SHELLS and float(n_a) >= float(n_b) * ProtoConfig.CELL_ENGULF_SIZE_RATIO
+					var b_can: bool = n_b >= ProtoConfig.CELL_ENGULF_MIN_SHELLS and float(n_b) >= float(n_a) * ProtoConfig.CELL_ENGULF_SIZE_RATIO
+					if a_can and not b_can:
+						target = va
+						absorbed = vb
+						engulfed = true
+					elif b_can and not a_can:
+						target = vb
+						absorbed = va
+						engulfed = true
+					else:
+						continue
 				var order := _merge_cell_orders(va, vb, by_id)
 				if order.is_empty():
 					continue
-				_absorb_merged_cell(va, vb, order, by_id)
+				_absorb_merged_cell(target, absorbed, order, by_id, engulfed)
 				merged = true
 				break
 
@@ -1256,12 +1295,77 @@ func _close_lipid_ring(ordered_ids: Array, half_diag: float) -> bool:
 	v.parent_cell_id = 0
 	v.generation = 0
 	v.division_cooldown = 0.0
+	v.marker = posmod(v.id - 1, ProtoConfig.CELL_MARKER_COUNT)
 	for u in shells:
 		u.vesicle_id = v.id
 		u.energy = maxf(0.0, u.energy - ProtoConfig.MEMBRANE_CLOSE_COST_RATIO * u.capacity)
 		v.members.append(u.id)
 	vesicles.append(v)
 	return true
+
+
+## v0.25: cells sense each other's surface markers. Same-marker cells attract,
+## different-marker cells repel, unless a cell is busy with division cooldown.
+func _apply_cell_recognition(accel: Array) -> void:
+	if not vesicles_enabled or not cell_interactions_enabled or vesicles.size() < 2:
+		return
+	var max_range: float = ProtoConfig.CELL_RECOGNITION_RANGE
+	if max_range <= 0.0:
+		return
+	var index_by_id := {}
+	for i in units.size():
+		index_by_id[units[i].id] = i
+	for i in vesicles.size():
+		var va: Vesicle = vesicles[i]
+		if va.division_cooldown > 0.0:
+			continue
+		for j in range(i + 1, vesicles.size()):
+			var vb: Vesicle = vesicles[j]
+			if vb.division_cooldown > 0.0:
+				continue
+			var offset := _delta(va.center, vb.center)
+			var dist := offset.length()
+			if dist <= 0.001 or dist >= max_range:
+				continue
+			var t := 1.0 - dist / max_range
+			var dir := offset / dist
+			var strength := 0.0
+			if va.marker == vb.marker:
+				strength = ProtoConfig.CELL_RECOGNITION_ACCEL * t
+			else:
+				strength = -ProtoConfig.CELL_REJECTION_ACCEL * t
+			if strength == 0.0:
+				continue
+			var push := dir * strength
+			for id in va.members:
+				var ia = index_by_id.get(id)
+				if ia != null:
+					accel[ia] += push
+			for id in vb.members:
+				var ib = index_by_id.get(id)
+				if ib != null:
+					accel[ib] -= push
+
+
+## v0.25: cell members share a gentle drift along the nutrient gradient.
+func _apply_cell_chemotaxis(accel: Array) -> void:
+	if not vesicles_enabled or not cell_interactions_enabled or vesicles.is_empty():
+		return
+	var strength: float = ProtoConfig.CELL_CHEMOTAXIS_ACCEL * minf(1.0, maxf(0.0, taxis_strength))
+	if strength <= 0.0:
+		return
+	var index_by_id := {}
+	for i in units.size():
+		index_by_id[units[i].id] = i
+	for v in vesicles:
+		var grad := resource_gradient_at(v.center)
+		if grad.length_squared() < 0.000001:
+			continue
+		var push := grad.normalized() * strength
+		for id in v.members:
+			var idx = index_by_id.get(id)
+			if idx != null:
+				accel[idx] += push
 
 
 func _apply_lipid_cohesion(accel: Array) -> void:
@@ -3112,6 +3216,8 @@ func step() -> void:
 	_compute_aggregate_sizes(n, agg_parent, dt)
 	_update_vesicles(dt)
 	_apply_lipid_cohesion(accel)
+	_apply_cell_recognition(accel)
+	_apply_cell_chemotaxis(accel)
 
 	# 3. Integrate motion: LJ + pressure acceleration, medium drag, speed cap.
 	var heading_blend := 1.0 - exp(-ProtoConfig.HEADING_TURN_RATE * dt)
@@ -4272,6 +4378,7 @@ func cell_info(cell_id: int) -> Dictionary:
 			"parent_cell_id": v.parent_cell_id,
 			"generation": v.generation,
 			"division_cooldown": v.division_cooldown,
+			"marker": v.marker,
 		}
 	return {}
 
@@ -4487,6 +4594,7 @@ func _split_cell(v: Vesicle, shells: Array, cargo_ids: Array, by_id: Dictionary)
 	va.parent_cell_id = old_id
 	va.generation = gen
 	va.division_cooldown = ProtoConfig.CELL_DIVISION_COOLDOWN
+	va.marker = v.marker
 	var vb := Vesicle.new()
 	vb.id = new_id_b
 	vb.center = center_b
@@ -4500,6 +4608,7 @@ func _split_cell(v: Vesicle, shells: Array, cargo_ids: Array, by_id: Dictionary)
 	vb.parent_cell_id = old_id
 	vb.generation = gen
 	vb.division_cooldown = ProtoConfig.CELL_DIVISION_COOLDOWN
+	vb.marker = v.marker
 	for id in arc_a_ids:
 		by_id[id].vesicle_id = new_id_a
 		va.members.append(id)
@@ -4902,6 +5011,7 @@ func snapshot() -> Array:
 		open_chain_count, _membrane_links_snapshot(),
 		cell_energy_total, cell_cargo_units, cell_qualified_count, largest_cell_shells, largest_cell_cargo,
 		cell_divisions, cell_max_generation,
+		cell_fusions, cell_engulfments,
 	])
 	return out
 
@@ -4909,7 +5019,7 @@ func snapshot() -> Array:
 func _vesicle_snapshot_state() -> Array:
 	var out: Array = []
 	for v in vesicles:
-		out.append([v.id, v.center.x, v.center.y, v.radius, v.colony_id, v.age, Array(v.members), Array(v.shell_ids), v.energy_pool, v.energy_capacity, v.cargo_count, v.lineage_id, v.parent_cell_id, v.generation, v.division_cooldown])
+		out.append([v.id, v.center.x, v.center.y, v.radius, v.colony_id, v.age, Array(v.members), Array(v.shell_ids), v.energy_pool, v.energy_capacity, v.cargo_count, v.lineage_id, v.parent_cell_id, v.generation, v.division_cooldown, v.marker])
 	return out
 
 

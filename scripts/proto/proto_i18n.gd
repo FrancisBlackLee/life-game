@@ -121,7 +121,7 @@ const TEXTS := {
 		"tip.kind.2": "片体（储能箱）：移动慢、代谢低、耐贫养、死亡归还 +30%%；与同形态强吸引，与晶粒/杆体等中等或弱吸引，与孢子弱吸引；受介质阻力与压力影响。快捷键 %d",
 		"tip.kind.3": "孢子（速生者）：移动快、吸光强、代谢高、寿命短、繁殖冷却短；与杆体/球粒强吸引，与同形态较强吸引，与片体弱吸引，与晶粒仅短程排斥；受介质阻力与压力影响。快捷键 %d",
 		"tip.kind.4": "晶粒（回收者）：移动最慢、代谢低、寿命长、死亡归还 +50%%；与同形态、片体吸引，与球粒、杆体、孢子仅短程排斥；受介质阻力与压力影响。快捷键 %d",
-		"tip.kind.5": "膜粒（成膜者）：受介质阻力与压力影响，与其他膜粒吸引并连接成开放膜链；稳定围成环后会闭合成可移动细胞，膜可吸收新膜粒长大，其他单元可穿过膜进出，两个相邻细胞会融合成更大的细胞。快捷键 %d",
+		"tip.kind.5": "膜粒（成膜者）：受介质阻力与压力影响，与其他膜粒吸引并连接成开放膜链；稳定围成环后会闭合成可移动细胞，膜可吸收新膜粒长大，其他单元可穿过膜进出，同标记的相邻细胞会融合成更大的细胞，异标记的大细胞可吞噬小细胞。快捷键 %d",
 		"tip.tool.0": "向光标位置播种当前形态（左键拖动连续播种）",
 		"tip.tool.1": "左键拖动增加养分：半径 %.0f px 内每格 +%.2f",
 		"tip.tool.2": "左键拖动消耗养分：半径 %.0f px 内每格 -%.2f",
@@ -182,7 +182,7 @@ const TEXTS := {
 		"goal.dormant_fail": "失败：系统休眠（连续 %.0f 秒无活跃单元）· 按「随机播种」重来",
 		"inspector.title": "细胞 #%d · %d 膜粒%s",
 		"inspector.qualified": " · 达标",
-		"inspector.body": "内腔 %d 个单元（球粒 %d · 杆体 %d · 片体 %d · 孢子 %d · 晶粒 %d）\n胞质能 %.1f / %.1f · 年龄 %.1f s · 谱系 #%d\n世代 %d · 细胞谱系 #%d · 分裂冷却 %.1f s\n中心 (%.0f, %.0f) · 包围半径 %.0f",
+		"inspector.body": "内腔 %d 个单元（球粒 %d · 杆体 %d · 片体 %d · 孢子 %d · 晶粒 %d）\n胞质能 %.1f / %.1f · 年龄 %.1f s · 谱系 #%d\n世代 %d · 细胞谱系 #%d · 分裂冷却 %.1f s\n中心 (%.0f, %.0f) · 包围半径 %.0f\n表面标记 %s · 融合 %d · 吞噬 %d",
 	},
 	"en": {
 		"window.title": "Life Game · Proto-Life",
@@ -213,7 +213,7 @@ const TEXTS := {
 		"tip.kind.2": "Plate (energy reserve): slow, low metabolism, tolerates poor nutrients, death return +30%%; strongly attracts other Plates, moderately or weakly attracts Crystals/Rods, and weakly attracts Spores; affected by medium drag and pressure. Hotkey %d",
 		"tip.kind.3": "Spore (rapid grower): fast, strong absorption, high metabolism, short lifespan and short division cooldown; strongly attracts Rods/Motes, fairly strongly attracts other Spores, weakly attracts Plates, and only short-range repels Crystals; affected by medium drag and pressure. Hotkey %d",
 		"tip.kind.4": "Crystal (recycler): slowest, low metabolism, long lifespan, death return +50%%; attracts other Crystals and Plates, and only short-range repels Motes, Rods and Spores; affected by medium drag and pressure. Hotkey %d",
-		"tip.kind.5": "Lipid (membrane former): affected by medium drag and pressure; attracts other lipids and links into open membrane chains; a stable ring closes into a mobile cell, the membrane can absorb new lipids to grow, other units can cross the membrane, and two adjacent cells can fuse into a larger cell. Hotkey %d",
+		"tip.kind.5": "Lipid (membrane former): affected by medium drag and pressure; attracts other lipids and links into open membrane chains; a stable ring closes into a mobile cell, the membrane can absorb new lipids to grow, other units can cross the membrane, adjacent cells with the same surface marker fuse into a larger cell, and a much larger cell can engulf a smaller cell with a different marker. Hotkey %d",
 		"tip.tool.0": "Seed the selected kind at the cursor (drag left mouse button to seed continuously)",
 		"tip.tool.1": "Drag to add nutrients: radius %.0f px, +%.2f per cell",
 		"tip.tool.2": "Drag to deplete nutrients: radius %.0f px, -%.2f per cell",
@@ -274,7 +274,7 @@ const TEXTS := {
 		"goal.dormant_fail": "Failed: system dormant (no active units for %.0f s) · Use \"Random\" to restart",
 		"inspector.title": "Cell #%d · %d lipids%s",
 		"inspector.qualified": " · Qualified",
-		"inspector.body": "Lumen %d units (Mote %d · Rod %d · Plate %d · Spore %d · Crystal %d)\nCytoplasmic energy %.1f / %.1f · Age %.1f s · Lineage #%d\nGeneration %d · Cell lineage #%d · Division cooldown %.1f s\nCenter (%.0f, %.0f) · Enclosing radius %.0f",
+		"inspector.body": "Lumen %d units (Mote %d · Rod %d · Plate %d · Spore %d · Crystal %d)\nCytoplasmic energy %.1f / %.1f · Age %.1f s · Lineage #%d\nGeneration %d · Cell lineage #%d · Division cooldown %.1f s\nCenter (%.0f, %.0f) · Enclosing radius %.0f\nMarker %s · Fusions %d · Engulfments %d",
 	},
 }
 

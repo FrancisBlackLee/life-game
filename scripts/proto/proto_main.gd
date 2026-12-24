@@ -1166,12 +1166,15 @@ func _refresh_inspector() -> void:
 	var counts: Array = info["cargo_counts"]
 	var center: Vector2 = info["center"]
 	var qualified: String = _t("inspector.qualified") if info["qualified"] else ""
+	var marker_names: Array = ProtoConfig.CELL_MARKER_NAMES
+	var marker_name: String = str(marker_names[posmod(int(info.get("marker", 0)), marker_names.size())])
 	_inspector_title.text = _tf("inspector.title", [info["id"], info["shells"], qualified])
 	_inspector_body.text = _tf("inspector.body", [
 		info["cargo"], counts[ProtoConfig.Kind.MOTE], counts[ProtoConfig.Kind.ROD], counts[ProtoConfig.Kind.PLATE], counts[ProtoConfig.Kind.SPORE], counts[ProtoConfig.Kind.CRYSTAL],
 		info["energy_pool"], info["energy_capacity"], info["age"], info["colony_id"],
 		info["generation"], info["lineage_id"], info["division_cooldown"],
 		center.x, center.y, info["radius"],
+		marker_name, _world.cell_fusions, _world.cell_engulfments,
 	])
 	_inspector_panel.visible = true
 

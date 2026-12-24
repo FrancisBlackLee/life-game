@@ -547,4 +547,27 @@ const CELL_DIVISION_COST_RATIO := 0.10
 const CELL_DIVISION_SEPARATION := 36.0
 ## Rest centre spacing between adjacent lipids on a daughter ring.
 const CELL_RING_SPACING := 24.0
+
+
+# --- v0.25 Cell recognition, selective fusion, engulfment & chemotaxis ------
+## Every cell inherits one of this many surface markers (A..D). Cells with the
+## same marker fuse; cells with different markers only merge when a much larger
+## cell engulfs a smaller one.
+const CELL_MARKER_COUNT := 4
+const CELL_MARKER_NAMES := ["A", "B", "C", "D"]
+const COLOR_CELL_MARKERS := [Color("67e8c5"), Color("f4b860"), Color("b39df7"), Color("f07c8a")]
+## Radius (px) inside which cell centres sense each other's surface markers.
+const CELL_RECOGNITION_RANGE := 150.0
+## Acceleration towards a same-marker neighbour / away from a different-marker
+## neighbour (scaled linearly down to the edge of recognition range).
+const CELL_RECOGNITION_ACCEL := 16.0
+const CELL_REJECTION_ACCEL := 24.0
+## An engulfing cell needs at least this many shells and this size ratio over
+## the smaller cell; after engulfment it cannot fuse or divide briefly.
+const CELL_ENGULF_SIZE_RATIO := 1.75
+const CELL_ENGULF_MIN_SHELLS := 8
+const CELL_ENGULF_COOLDOWN := 4.0
+## Shared acceleration towards the local nutrient gradient, scaled by the UI
+## taxis strength (0 disables cell chemotaxis).
+const CELL_CHEMOTAXIS_ACCEL := 8.0
 const CTRL_INSPECT_TOOL_TIP := "开启后左键点击细胞查看膜粒、内腔单元、能量池与年龄；再点一次关闭"

@@ -322,9 +322,11 @@ func _draw_vesicles(rect: Rect2) -> void:
 	if by_id.is_empty():
 		for unit in world.units:
 			by_id[unit.id] = unit
-	var fill: Color = ProtoConfig.COLOR_VESICLE_FILL
-	var wall: Color = ProtoConfig.COLOR_VESICLE
 	for v in world.vesicles:
+		var wall: Color = ProtoConfig.COLOR_VESICLE
+		if not ProtoConfig.COLOR_CELL_MARKERS.is_empty():
+			wall = ProtoConfig.COLOR_CELL_MARKERS[posmod(v.marker, ProtoConfig.COLOR_CELL_MARKERS.size())]
+		var fill := Color(wall.r, wall.g, wall.b, 0.14)
 		# v0.18: fill the actual flexible membrane polygon formed by its lipid
 		# shell particles, never a fixed circle around the cell.
 		var pts := PackedVector2Array()

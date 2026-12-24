@@ -95,6 +95,7 @@ func _run() -> void:
 	await _test_v023_language_ui(main)
 	await _test_v024_cell_division_ui(main)
 	await _test_v0241_division_preset_ui(main)
+	await _test_v025_cell_interactions_ui(main)
 
 	main.queue_free()
 	await process_frame
@@ -1865,6 +1866,48 @@ func _test_v0241_division_preset_ui(main) -> void:
 	main._clear()
 	await process_frame
 
+
+
+func _test_v025_cell_interactions_ui(main) -> void:
+	var world = main._world
+	main._clear()
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.PETRI_DISH)
+	_quiet_eco(main)
+	world.metabolism_scale = 0.0
+	world.medium_stiffness = 0.0
+	world.medium_drag = 0.0
+	world.nutrient_diffusion = 0.0
+	world.vesicles_enabled = true
+	world.cell_interactions_enabled = true
+	world.reset_vesicles()
+	main._refresh_view()
+	_quiet_eco(main)
+	world.vesicles_enabled = true
+	world.cell_interactions_enabled = true
+	world.reset_vesicles()
+	_spawn_ui_lipid_ring(world, Vector2(640, 400), 8, 28.0, 0.6)
+	_run_ui_lipid_ring(world, 180)
+	_check(world.vesicles.size() == 1, "v0.25 UI precondition: eight-shell cell closes")
+	if world.vesicles.is_empty():
+		return
+	var cell = world.vesicles[0]
+	main._inspect_button.button_pressed = true
+	main._on_cell_picked(cell.id)
+	main._refresh_view()
+	await process_frame
+	var zh_body: String = main._inspector_body.text
+	_check(zh_body.contains("表面标记 A") and zh_body.contains("融合 0 · 吞噬 0"), "v0.25 inspector shows surface marker and interaction counters in Chinese")
+	main._lang_button.pressed.emit()
+	main._refresh_view()
+	await process_frame
+	var en_body: String = main._inspector_body.text
+	_check(main._language == "en" and en_body.contains("Marker A") and en_body.contains("Fusions 0") and en_body.contains("Engulfments 0"), "v0.25 inspector translates marker and interaction counters in English")
+	main._lang_button.pressed.emit()
+	main._inspect_button.button_pressed = false
+	main._on_cell_picked(0)
+	main._clear()
+	world.cell_interactions_enabled = true
+	await process_frame
 
 
 func _run_ui_lipid_ring(world, frames: int = 120) -> void:
