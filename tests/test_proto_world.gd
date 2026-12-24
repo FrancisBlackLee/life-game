@@ -103,6 +103,7 @@ func _run() -> void:
 	_test_v021_tuning_cache_and_native_memory()
 	_test_v022_cell_energy_and_inspector()
 	_test_v024_cell_division()
+	_test_v0241_division_preset()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -5024,3 +5025,24 @@ func _test_v016_native_parity() -> void:
 	_check(worst_pos < 0.05, "native and fallback unit positions stay within 0.05 px over sixty steps")
 	_check(worst_energy < 0.001, "native and fallback unit energies stay within 0.001")
 	_check(worst_state == 0.0, "native and fallback agree on unit ids, kinds and states")
+
+
+func _test_v0241_division_preset() -> void:
+	_check(ProtoConfig.DIVISION_PRESET_SEED == 7, "v0.24.1 division preset uses seed 7")
+	_check(ProtoConfig.DIVISION_PRESET_UNITS == 300 and ProtoConfig.DIVISION_PRESET_UNITS > ProtoConfig.SEED_UNIT_COUNT, "v0.24.1 division preset seeds more units than the default 80")
+	var a: ProtoWorld = ProtoWorld.new()
+	var b: ProtoWorld = ProtoWorld.new()
+	a.set_goal_mode(ProtoConfig.GoalMode.DIVISION)
+	b.set_goal_mode(ProtoConfig.GoalMode.DIVISION)
+	a.seed_random(ProtoConfig.DIVISION_PRESET_SEED, ProtoConfig.DIVISION_PRESET_UNITS)
+	b.seed_random(ProtoConfig.DIVISION_PRESET_SEED, ProtoConfig.DIVISION_PRESET_UNITS)
+	_check(a.unit_count() == ProtoConfig.DIVISION_PRESET_UNITS, "v0.24.1 preset seeds 300 units")
+	_check(a.goal_mode == ProtoConfig.GoalMode.DIVISION, "v0.24.1 preset seeding preserves the Division Challenge mode")
+	_check(a.goal_state == ProtoConfig.Goal.IN_PROGRESS and a.goal_timer == 0.0 and a.time == 0.0, "v0.24.1 preset starts paused at a fresh goal state")
+	_check(a.snapshot() == b.snapshot(), "v0.24.1 preset seeding is deterministic for the same seed and count")
+	var c: ProtoWorld = ProtoWorld.new()
+	c.set_goal_mode(ProtoConfig.GoalMode.EVOLUTION)
+	c.seed_random(ProtoConfig.DIVISION_PRESET_SEED, ProtoConfig.DIVISION_PRESET_UNITS)
+	_check(c.goal_mode == ProtoConfig.GoalMode.EVOLUTION and c.unit_count() == ProtoConfig.DIVISION_PRESET_UNITS, "v0.24.1 explicit count keeps the selected mode")
+	c.seed_random(ProtoConfig.DIVISION_PRESET_SEED)
+	_check(c.unit_count() == ProtoConfig.SEED_UNIT_COUNT, "v0.24.1 default seed_random count remains 80")

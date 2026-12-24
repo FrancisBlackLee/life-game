@@ -94,6 +94,7 @@ func _run() -> void:
 	await _test_v022_cell_ui(main)
 	await _test_v023_language_ui(main)
 	await _test_v024_cell_division_ui(main)
+	await _test_v0241_division_preset_ui(main)
 
 	main.queue_free()
 	await process_frame
@@ -1809,6 +1810,60 @@ func _test_v024_cell_division_ui(main) -> void:
 	main._inspect_button.button_pressed = false
 	_select_goal_via_ui(main, ProtoConfig.GoalMode.PETRI_DISH)
 	main._clear()
+
+
+func _test_v0241_division_preset_ui(main) -> void:
+	var world = main._world
+	main._clear()
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.PETRI_DISH)
+	main._refresh_view()
+	await process_frame
+	_check(not main._division_preset_button.visible, "v0.24.1 division preset button is hidden outside Division Challenge")
+	_check(main._random_button.tooltip_text == "清空并随机播下 80 个单元，然后暂停", "v0.24.1 random tooltip names 80 units in other modes")
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.DIVISION)
+	main._refresh_view()
+	await process_frame
+	_check(main._division_preset_button.visible and main._division_preset_button.text == "分裂预设", "v0.24.1 division preset button appears in Division Challenge")
+	_check(main._division_preset_button.tooltip_text == "载入分裂预设：种子 7、300 单元（暂停，按开始运行）", "v0.24.1 division preset tooltip explains seed 7 and 300 units")
+	_check(main._random_button.tooltip_text == "清空并随机播下 300 个单元，然后暂停", "v0.24.1 random tooltip names 300 units in Division Challenge")
+	_check(_all_controls_fit(main._goal_bar_panel, main._goal_bar_panel.get_global_rect(), "goalbar-zh") == 0, "v0.24.1 division preset control fits the Chinese goal bar")
+	_click_random(main)
+	_check(world.goal_mode == ProtoConfig.GoalMode.DIVISION and world.unit_count() == ProtoConfig.DIVISION_PRESET_UNITS and not main._running, "v0.24.1 random seeding uses 300 units and pauses in Division Challenge")
+	_check(world.time == 0.0 and world.goal_state == ProtoConfig.Goal.IN_PROGRESS, "v0.24.1 division random seeding resets the challenge clock")
+	main._division_preset_button.pressed.emit()
+	main._refresh_view()
+	await process_frame
+	_check(world.goal_mode == ProtoConfig.GoalMode.DIVISION and world.unit_count() == ProtoConfig.DIVISION_PRESET_UNITS, "v0.24.1 preset loads 300 units in Division Challenge")
+	_check(world.time == 0.0 and world.goal_timer == 0.0 and world.goal_state == ProtoConfig.Goal.IN_PROGRESS and not main._running, "v0.24.1 preset loads paused at a fresh goal state")
+	_check(main._notice_label.text == "分裂预设已载入 · 种子 7 · 300 单元", "v0.24.1 preset confirmation notice is shown")
+	_check(main._goal_status_label.text.begins_with("分裂 0/1"), "v0.24.1 division preset starts with progress 0/1")
+	main._lang_button.pressed.emit()
+	main._refresh_view()
+	await process_frame
+	_check(main._language == "en", "v0.24.1 language switches to English with preset active")
+	_check(main._division_preset_button.text == "Division preset" and not _has_cjk(main._division_preset_button.text), "v0.24.1 division preset button translates to English")
+	_check(main._division_preset_button.tooltip_text == "Load the Division Challenge preset: seed 7 · 300 units, paused (press Start to run)" and not _has_cjk(main._division_preset_button.tooltip_text), "v0.24.1 division preset tooltip translates to English")
+	_check(main._random_button.tooltip_text == "Clear and randomly seed 300 units, then pause" and not _has_cjk(main._random_button.tooltip_text), "v0.24.1 English random tooltip uses 300 units in Division Challenge")
+	_check(main._notice_label.text == "Division preset loaded · Seed 7 · 300 units", "v0.24.1 preset notice translates to English")
+	_check(main._goal_status_label.text.begins_with("Divisions 0/1"), "v0.24.1 division goal prompt translates to English")
+	for win_size in [Vector2i(1080, 700), Vector2i(1280, 800)]:
+		root.size = win_size
+		for i in 4:
+			await process_frame
+		var goal_rect: Rect2 = main._goal_bar_panel.get_global_rect()
+		_check(goal_rect.end.x <= main.size.x + 0.5, "v0.24.1 goal bar fits the viewport at %dx%d" % [win_size.x, win_size.y])
+		_check(_all_controls_fit(main._goal_bar_panel, goal_rect, "goalbar@%dx%d" % [win_size.x, win_size.y]) == 0, "v0.24.1 goal bar controls fit at %dx%d with the preset button" % [win_size.x, win_size.y])
+	root.size = Vector2i(1280, 800)
+	main._lang_button.pressed.emit()
+	main._refresh_view()
+	await process_frame
+	_check(main._language == "zh" and main._division_preset_button.text == "分裂预设", "v0.24.1 division preset button restores to Chinese")
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.PETRI_DISH)
+	main._refresh_view()
+	await process_frame
+	_check(not main._division_preset_button.visible and main._random_button.tooltip_text == "清空并随机播下 80 个单元，然后暂停", "v0.24.1 leaving Division Challenge hides preset and restores 80-unit random tooltip")
+	main._clear()
+	await process_frame
 
 
 

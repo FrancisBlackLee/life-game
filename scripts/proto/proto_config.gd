@@ -145,6 +145,11 @@ const EXCHANGE_MATRIX := [
 
 # --- Seeding / brush -------------------------------------------------------
 const SEED_UNIT_COUNT := 80
+## v0.24.1 Division Challenge preset: 300 units with seed 7 reliably
+## reaches the division milestone during the balance probe, while 80 units
+## almost never do. The preset keeps the challenge immediately playable.
+const DIVISION_PRESET_SEED := 7
+const DIVISION_PRESET_UNITS := 300
 const SEED_MIN_ENERGY := 0.2
 const SEED_MAX_ENERGY := 0.45
 const PLANT_ENERGY := 0.35

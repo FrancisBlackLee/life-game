@@ -103,6 +103,7 @@ var _inspector_body: Label
 # Goal bar.
 var _goal_bar_panel: PanelContainer
 var _goal_mode_option: OptionButton
+var _division_preset_button: Button
 var _goal_status_label: Label
 var _goal_progress: ProgressBar
 var _notice_label: Label
@@ -210,6 +211,7 @@ func _build_toolbar() -> PanelContainer:
 
 	_random_button = _make_button("随机播种")
 	_random_button.tooltip_text = "清空并随机播下 80 个单元，然后暂停"
+	_random_button.set_meta("tr_skip_tip", true)
 	_random_button.pressed.connect(_randomize)
 	row1.add_child(_random_button)
 
@@ -602,6 +604,14 @@ func _build_goal_bar() -> PanelContainer:
 	_goal_mode_option.item_selected.connect(_on_goal_mode_selected)
 	row.add_child(_goal_mode_option)
 
+	_division_preset_button = _make_button("分裂预设")
+	_division_preset_button.tooltip_text = "载入分裂预设：种子 7、300 单元（暂停，按开始运行）"
+	_division_preset_button.focus_mode = Control.FOCUS_NONE
+	_division_preset_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_division_preset_button.visible = false
+	_division_preset_button.pressed.connect(_load_division_preset)
+	row.add_child(_division_preset_button)
+
 	_goal_status_label = _make_caption("")
 	_goal_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_goal_status_label.clip_text = true
@@ -893,8 +903,17 @@ func _step_once() -> void:
 
 func _randomize() -> void:
 	_set_running(false)
-	_world.seed_random(_rng.randi())
+	var count: int = ProtoConfig.DIVISION_PRESET_UNITS if _world.goal_mode == ProtoConfig.GoalMode.DIVISION else ProtoConfig.SEED_UNIT_COUNT
+	_world.seed_random(_rng.randi(), count)
 	_clear_notice()
+	_refresh_view()
+
+
+func _load_division_preset() -> void:
+	_set_running(false)
+	_select_goal_mode(ProtoConfig.GoalMode.DIVISION)
+	_world.seed_random(ProtoConfig.DIVISION_PRESET_SEED, ProtoConfig.DIVISION_PRESET_UNITS)
+	_show_notice_key("notice.division_preset", [ProtoConfig.DIVISION_PRESET_SEED, ProtoConfig.DIVISION_PRESET_UNITS])
 	_refresh_view()
 
 
@@ -998,6 +1017,9 @@ func _update_goal_display() -> void:
 	var is_evolution: bool = _world.goal_mode == ProtoConfig.GoalMode.EVOLUTION
 	var is_cell: bool = _world.goal_mode == ProtoConfig.GoalMode.CELL
 	var is_division: bool = _world.goal_mode == ProtoConfig.GoalMode.DIVISION
+	_division_preset_button.visible = is_division
+	var random_units: int = ProtoConfig.DIVISION_PRESET_UNITS if is_division else ProtoConfig.SEED_UNIT_COUNT
+	_random_button.tooltip_text = _tf("tip.random", [random_units])
 	var division_need: int = ProtoConfig.GOAL_DIVISION_NEEDED
 	var cell_need: int = ProtoConfig.GOAL_CELL_NEEDED
 	var cell_shells: int = ProtoConfig.GOAL_CELL_MIN_SHELLS
