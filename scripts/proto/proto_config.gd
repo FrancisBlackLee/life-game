@@ -289,8 +289,8 @@ const MOTILITY_COST_BASE := 0.75
 const MOTILITY_COST_QUADRATIC := 0.25
 
 # --- Goals -----------------------------------------------------------------
-enum GoalMode { PETRI_DISH, OASIS, EVOLUTION, CELL, DIVISION }
-const GOAL_MODE_NAMES := ["培养皿挑战", "绿洲挑战", "演化挑战", "细胞挑战", "分裂挑战"]
+enum GoalMode { PETRI_DISH, OASIS, EVOLUTION, CELL, DIVISION, COLONY }
+const GOAL_MODE_NAMES := ["培养皿挑战", "绿洲挑战", "演化挑战", "细胞挑战", "分裂挑战", "细胞群挑战"]
 enum Goal { IN_PROGRESS, SUCCEEDED, EXTINCT, DORMANT }
 const GOAL_ACTIVE_NEEDED := 20
 const GOAL_HOLD_TIME := 5.0
@@ -307,6 +307,10 @@ const GOAL_CELL_MIN_SHELLS := 8
 const GOAL_CELL_MIN_CARGO := 3
 ## v0.24 division challenge: cumulative cell divisions required.
 const GOAL_DIVISION_NEEDED := 1
+## v0.26 colony challenge: at least one colony with >=2 cells and >=2 roles.
+const GOAL_COLONY_NEEDED := 1
+const GOAL_COLONY_MIN_CELLS := 2
+const GOAL_COLONY_MIN_ROLES := 2
 
 # --- Palette for UI --------------------------------------------------------
 const COLOR_BG := Color("0b141c")
@@ -570,4 +574,36 @@ const CELL_ENGULF_COOLDOWN := 4.0
 ## Shared acceleration towards the local nutrient gradient, scaled by the UI
 ## taxis strength (0 disables cell chemotaxis).
 const CELL_CHEMOTAXIS_ACCEL := 8.0
+
+
+# --- v0.26 multicellular colonies and division of labor ----------------------
+## Clonal cells (same cell lineage_id and marker) within this centre distance
+## adhere into a colony instead of fusing back together. Two unrelated cells
+## with the same marker still fuse; a colony needs >= 2 cells.
+const CELL_COLONY_RANGE := 180.0
+## Per-second fraction of the smaller cell capacity that a richer colony cell
+## may transfer to a poorer one (total colony pool energy stays conserved).
+const CELL_COLONY_ENERGY_SHARE_RATE := 0.20
+## Extra pheromone emission per second released at each member cell centre of
+## a colony (cooperative signalling, gated by signal_enabled).
+const CELL_COLONY_SIGNAL_EMISSION := 0.04
+## Environment-driven phenotype roles, refreshed every interval and inherited
+## by daughters: 0 absorber, 1 mover, 2 protector.
+const CELL_ROLE_ABSORBER := 0
+const CELL_ROLE_MOVER := 1
+const CELL_ROLE_PROTECTOR := 2
+const CELL_ROLE_COUNT := 3
+const CELL_ROLE_UPDATE_INTERVAL := 2.0
+const CELL_ROLE_SIGNAL_THRESHOLD := 0.15
+const CELL_ROLE_GRADIENT_THRESHOLD := 0.03
+const CELL_ROLE_LOW_RESOURCE := 0.35
+const CELL_ROLE_CROWD_RADIUS := 90.0
+const CELL_ROLE_CROWD_COUNT := 3
+## Absorber members gain +25% light uptake; mover cells get 1.5x cell
+## chemotaxis; protector cells halve pool decay and resist engulfment by 1.25x.
+const CELL_ROLE_ABSORBER_UPTAKE_SCALE := 1.25
+const CELL_ROLE_MOVER_TAXIS_SCALE := 1.5
+const CELL_ROLE_PROTECTOR_DECAY_SCALE := 0.5
+const CELL_ROLE_PROTECTOR_ENGULF_RESIST := 1.25
+const COLOR_CELL_ROLES := [Color("7dd3fc"), Color("fbbf24"), Color("c084fc")]
 const CTRL_INSPECT_TOOL_TIP := "开启后左键点击细胞查看膜粒、内腔单元、能量池与年龄；再点一次关闭"

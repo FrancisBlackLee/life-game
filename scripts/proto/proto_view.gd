@@ -322,6 +322,20 @@ func _draw_vesicles(rect: Rect2) -> void:
 	if by_id.is_empty():
 		for unit in world.units:
 			by_id[unit.id] = unit
+	# v0.26: draw clonal colony links between member cell centres.
+	for i in world.vesicles.size():
+		var ca = world.vesicles[i]
+		if ca.cell_colony_id <= 0:
+			continue
+		for j in range(i + 1, world.vesicles.size()):
+			var cb = world.vesicles[j]
+			if cb.cell_colony_id != ca.cell_colony_id:
+				continue
+			var off: Vector2 = world._delta(ca.center, cb.center) if world.wrap else (cb.center - ca.center)
+			if off.length() > ProtoConfig.CELL_COLONY_RANGE:
+				continue
+			var lc: Color = ProtoConfig.COLOR_CELL_MARKERS[posmod(ca.marker, ProtoConfig.COLOR_CELL_MARKERS.size())] if not ProtoConfig.COLOR_CELL_MARKERS.is_empty() else ProtoConfig.COLOR_VESICLE
+			draw_line(world_to_screen(ca.center), world_to_screen(cb.center), Color(lc.r, lc.g, lc.b, 0.38), maxf(1.5, 2.5 * _scale), true)
 	for v in world.vesicles:
 		var wall: Color = ProtoConfig.COLOR_VESICLE
 		if not ProtoConfig.COLOR_CELL_MARKERS.is_empty():
@@ -349,6 +363,10 @@ func _draw_vesicles(rect: Rect2) -> void:
 			var outline := PackedVector2Array(pts)
 			outline.append(pts[0])
 			draw_polyline(outline, ProtoConfig.COLOR_CELL_SELECTED if v.id == selected_cell_id else wall, 3.5 if v.id == selected_cell_id else 2.0, true)
+		if not ProtoConfig.COLOR_CELL_ROLES.is_empty():
+			var rc: Color = ProtoConfig.COLOR_CELL_ROLES[posmod(v.role, ProtoConfig.COLOR_CELL_ROLES.size())]
+			draw_circle(center_screen, maxf(3.0, 6.0 * _scale), Color(rc.r, rc.g, rc.b, 0.92))
+			draw_arc(center_screen, maxf(4.5, 9.0 * _scale), 0.0, TAU, 16, Color(rc.r, rc.g, rc.b, 0.45), maxf(1.0, 1.5 * _scale), true)
 
 
 func _draw_brush_preview(hp: Vector2) -> void:

@@ -90,6 +90,11 @@ class Vesicle extends RefCounted:
 	var division_cooldown: float = 0.0
 	# v0.25 surface recognition marker (0 .. CELL_MARKER_COUNT - 1).
 	var marker: int = 0
+	# v0.26 clonal colony membership and environment-driven phenotype role.
+	var cell_colony_id: int = 0
+	var cell_colony_age: float = 0.0
+	var role: int = ProtoConfig.CELL_ROLE_ABSORBER
+	var role_timer: float = 0.0
 
 
 var width: float = ProtoConfig.WORLD_WIDTH
@@ -170,6 +175,11 @@ var cell_max_generation: int = 0
 ## v0.25 cumulative cell fusion and engulfment events.
 var cell_fusions: int = 0
 var cell_engulfments: int = 0
+## v0.26 clonal colony statistics and cumulative shared pool energy.
+var cell_colony_count: int = 0
+var largest_cell_colony: int = 0
+var cell_colony_qualified_count: int = 0
+var cell_colony_energy_shared: float = 0.0
 
 # Environment: nutrient field on a coarse grid (values in [0, 1]).
 ## nutrient = dissolved free monomers (total). complex_nutrient = larger
@@ -206,6 +216,9 @@ var vesicles: Array = []
 var vesicle_count: int = 0
 var vesicled_units: int = 0
 var _next_vesicle_id: int = 1
+## v0.26 persistent clonal cell-colony ids and ages.
+var _next_cell_colony_id: int = 1
+var _cell_colony_ages: Dictionary = {}
 ## v0.15: open lipid chains and ring-closing timers.
 var open_chain_count: int = 0
 var membrane_links: Array = []
@@ -456,12 +469,18 @@ func reset_evolution_stats() -> void:
 	cell_max_generation = 0
 	cell_fusions = 0
 	cell_engulfments = 0
+	cell_colony_count = 0
+	largest_cell_colony = 0
+	cell_colony_qualified_count = 0
+	cell_colony_energy_shared = 0.0
+	_next_cell_colony_id = 1
+	_cell_colony_ages = {}
 
 
 ## Switches the active goal mode. Resets goal state and timers but keeps
 ## units, time, step count and the nutrient field untouched.
 func set_goal_mode(mode: int) -> void:
-	goal_mode = clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.DIVISION)
+	goal_mode = clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.COLONY)
 	goal_state = ProtoConfig.Goal.IN_PROGRESS
 	goal_timer = 0.0
 	dormant_timer = 0.0
@@ -503,6 +522,12 @@ func reset_vesicles() -> void:
 	cell_max_generation = 0
 	cell_fusions = 0
 	cell_engulfments = 0
+	cell_colony_count = 0
+	largest_cell_colony = 0
+	cell_colony_qualified_count = 0
+	cell_colony_energy_shared = 0.0
+	_next_cell_colony_id = 1
+	_cell_colony_ages = {}
 	open_chain_count = 0
 	membrane_links.clear()
 	_ring_timers.clear()
@@ -945,6 +970,9 @@ func _absorb_merged_cell(target: Vesicle, absorbed: Vesicle, order: Array, by_id
 	target.cargo_count = target.cargo_count + absorbed.cargo_count
 	target.age = maxf(target.age, absorbed.age)
 	target.colony_id = target.colony_id if target.colony_id == absorbed.colony_id else 0
+	if target.cell_colony_id != absorbed.cell_colony_id:
+		target.cell_colony_id = 0
+		target.cell_colony_age = 0.0
 	if engulfed:
 		cell_engulfments += 1
 		target.parent_cell_id = 0
@@ -980,14 +1008,22 @@ func _fuse_touching_cells(by_id: Dictionary) -> void:
 					continue
 				if not _cells_touching(va, vb, by_id):
 					continue
+				if cell_interactions_enabled and va.marker == vb.marker and va.lineage_id > 0 and va.lineage_id == vb.lineage_id:
+					# v0.26: clonal relatives stick together as a colony rather than
+					# re-fusing into one cell.
+					continue
 				var target: Vesicle = va
 				var absorbed: Vesicle = vb
 				var engulfed := false
 				if cell_interactions_enabled and va.marker != vb.marker:
 					var n_a: int = va.shell_ids.size()
 					var n_b: int = vb.shell_ids.size()
-					var a_can: bool = n_a >= ProtoConfig.CELL_ENGULF_MIN_SHELLS and float(n_a) >= float(n_b) * ProtoConfig.CELL_ENGULF_SIZE_RATIO
-					var b_can: bool = n_b >= ProtoConfig.CELL_ENGULF_MIN_SHELLS and float(n_b) >= float(n_a) * ProtoConfig.CELL_ENGULF_SIZE_RATIO
+					var ratio: float = ProtoConfig.CELL_ENGULF_SIZE_RATIO
+					# A protector cargo/cell resists being engulfed.
+					var a_need: float = float(n_b) * ratio * (ProtoConfig.CELL_ROLE_PROTECTOR_ENGULF_RESIST if vb.role == ProtoConfig.CELL_ROLE_PROTECTOR else 1.0)
+					var b_need: float = float(n_a) * ratio * (ProtoConfig.CELL_ROLE_PROTECTOR_ENGULF_RESIST if va.role == ProtoConfig.CELL_ROLE_PROTECTOR else 1.0)
+					var a_can: bool = n_a >= ProtoConfig.CELL_ENGULF_MIN_SHELLS and float(n_a) >= a_need
+					var b_can: bool = n_b >= ProtoConfig.CELL_ENGULF_MIN_SHELLS and float(n_b) >= b_need
 					if a_can and not b_can:
 						target = va
 						absorbed = vb
@@ -1004,6 +1040,129 @@ func _fuse_touching_cells(by_id: Dictionary) -> void:
 				_absorb_merged_cell(target, absorbed, order, by_id, engulfed)
 				merged = true
 				break
+
+
+## v0.26: clonal relatives (same lineage and marker) close together adhere as
+## a multi-cell colony. This is deliberately separated from fusion: unrelated
+## cells of the same marker still fuse, while relatives keep their own membranes.
+func _update_cell_colonies(dt: float) -> void:
+	if not vesicles_enabled or not cell_interactions_enabled:
+		for v in vesicles:
+			v.cell_colony_id = 0
+			v.cell_colony_age = 0.0
+		_cell_colony_ages.clear()
+		return
+	var n: int = vesicles.size()
+	var parent: Array = []
+	parent.resize(n)
+	for i in n:
+		parent[i] = i
+	var max_range: float = ProtoConfig.CELL_COLONY_RANGE
+	if max_range > 0.0 and n >= 2:
+		for i in n:
+			var va: Vesicle = vesicles[i]
+			if va.lineage_id <= 0:
+				continue
+			for j in range(i + 1, n):
+				var vb: Vesicle = vesicles[j]
+				if vb.lineage_id != va.lineage_id or vb.marker != va.marker:
+					continue
+				var offset := _delta(va.center, vb.center) if wrap else (vb.center - va.center)
+				if offset.length() > max_range:
+					continue
+				var ri: int = int(parent[i])
+				while int(parent[ri]) != ri:
+					ri = int(parent[ri])
+				var rj: int = int(parent[j])
+				while int(parent[rj]) != rj:
+					rj = int(parent[rj])
+				if ri != rj:
+					if ri < rj:
+						parent[rj] = ri
+					else:
+						parent[ri] = rj
+	var groups: Dictionary = {}
+	var roots: Array = []
+	for i in n:
+		var root: int = i
+		while int(parent[root]) != root:
+			root = int(parent[root])
+		if not groups.has(root):
+			groups[root] = []
+			roots.append(root)
+		groups[root].append(i)
+	roots.sort()
+	var active_ids: Dictionary = {}
+	for root in roots:
+		var members: Array = groups[root]
+		if members.size() < 2:
+			for idx in members:
+				vesicles[idx].cell_colony_id = 0
+				vesicles[idx].cell_colony_age = 0.0
+			continue
+		var chosen: int = 0
+		var best_age: float = 0.0
+		for idx in members:
+			var v: Vesicle = vesicles[idx]
+			if v.cell_colony_id > 0:
+				if chosen == 0 or v.cell_colony_id < chosen:
+					chosen = v.cell_colony_id
+					best_age = maxf(v.cell_colony_age, float(_cell_colony_ages.get(chosen, 0.0)))
+		if chosen == 0:
+			chosen = _next_cell_colony_id
+			_next_cell_colony_id += 1
+		else:
+			best_age += dt
+		for idx in members:
+			var v: Vesicle = vesicles[idx]
+			v.cell_colony_id = chosen
+			v.cell_colony_age = best_age
+		active_ids[chosen] = true
+		_cell_colony_ages[chosen] = best_age
+	for cid in _cell_colony_ages.keys():
+		if not active_ids.has(cid):
+			_cell_colony_ages.erase(cid)
+
+
+## Environment-driven phenotype role for one cell (deterministic).
+func _cell_role_for_environment(v: Vesicle) -> int:
+	var idx := cell_index_at(v.center)
+	var resource: float = 0.0
+	if idx >= 0 and idx < nutrient.size():
+		resource = nutrient[idx]
+		if complex_nutrient.size() == nutrient.size():
+			resource += complex_nutrient[idx]
+	var grad_len: float = resource_gradient_at(v.center).length()
+	var signal_value: float = 0.0
+	if signal_enabled and idx >= 0 and idx < signal_field.size():
+		signal_value = signal_field[idx]
+	var crowd: int = 0
+	for other in vesicles:
+		if other.id == v.id:
+			continue
+		var offset: Vector2 = _delta(v.center, other.center) if wrap else (other.center - v.center)
+		if offset.length() <= ProtoConfig.CELL_ROLE_CROWD_RADIUS:
+			crowd += 1
+	if signal_value >= ProtoConfig.CELL_ROLE_SIGNAL_THRESHOLD or crowd >= ProtoConfig.CELL_ROLE_CROWD_COUNT:
+		return ProtoConfig.CELL_ROLE_PROTECTOR
+	if resource <= ProtoConfig.CELL_ROLE_LOW_RESOURCE and grad_len >= ProtoConfig.CELL_ROLE_GRADIENT_THRESHOLD:
+		return ProtoConfig.CELL_ROLE_MOVER
+	return ProtoConfig.CELL_ROLE_ABSORBER
+
+
+func _update_cell_roles(dt: float) -> void:
+	if not vesicles_enabled or vesicles.is_empty():
+		return
+	if not cell_interactions_enabled:
+		for v in vesicles:
+			v.role = ProtoConfig.CELL_ROLE_ABSORBER
+			v.role_timer = 0.0
+		return
+	for v in vesicles:
+		v.role_timer += dt
+		if v.role_timer >= ProtoConfig.CELL_ROLE_UPDATE_INTERVAL:
+			v.role_timer = fmod(v.role_timer, maxf(0.001, ProtoConfig.CELL_ROLE_UPDATE_INTERVAL))
+			v.role = _cell_role_for_environment(v)
 
 
 func _update_membrane_chains(dt: float) -> void:
@@ -1361,7 +1520,8 @@ func _apply_cell_chemotaxis(accel: Array) -> void:
 		var grad := resource_gradient_at(v.center)
 		if grad.length_squared() < 0.000001:
 			continue
-		var push := grad.normalized() * strength
+		var role_scale: float = ProtoConfig.CELL_ROLE_MOVER_TAXIS_SCALE if v.role == ProtoConfig.CELL_ROLE_MOVER else 1.0
+		var push := grad.normalized() * strength * role_scale
 		for id in v.members:
 			var idx = index_by_id.get(id)
 			if idx != null:
@@ -1787,6 +1947,7 @@ func _update_vesicles(dt: float) -> void:
 	_update_membrane_chains(dt)
 	_sync_vesicle_geometry()
 	_refresh_membranes()
+	_update_cell_roles(dt)
 
 
 ## v0.18: non-lipid units can pass through a cell membrane. When a unit is
@@ -2936,6 +3097,13 @@ func _emit_signal(dt: float) -> void:
 		var idx := cell_index_at(unit.pos)
 		var amount: float = scale * float(ProtoConfig.SIGNAL_STATE_EMISSION[unit.state]) * float(ProtoConfig.KIND_SIGNAL_EMISSION[unit.kind])
 		signal_field[idx] = minf(ProtoConfig.SIGNAL_MAX, signal_field[idx] + amount)
+	if cell_interactions_enabled and ProtoConfig.CELL_COLONY_SIGNAL_EMISSION > 0.0:
+		var bonus: float = ProtoConfig.CELL_COLONY_SIGNAL_EMISSION * dt
+		for v in vesicles:
+			if v.cell_colony_id <= 0:
+				continue
+			var idx := cell_index_at(v.center)
+			signal_field[idx] = minf(ProtoConfig.SIGNAL_MAX, signal_field[idx] + bonus)
 
 
 ## Advances the signal field: upwind advection by medium flow (blocked by
@@ -3424,6 +3592,8 @@ func step() -> void:
 		var cargo_cell = energy_cell_by_id.get(unit.vesicle_id) if unit.vesicle_id != 0 else null
 		if cargo_cell != null and unit.kind != ProtoConfig.Kind.LIPID:
 			absorb_kind *= ProtoConfig.CELL_INTERIOR_ABSORB_BONUS
+		if cell_interactions_enabled and cargo_cell != null and cargo_cell.role == ProtoConfig.CELL_ROLE_ABSORBER:
+			absorb_kind *= ProtoConfig.CELL_ROLE_ABSORBER_UPTAKE_SCALE
 		var light_gain := 0.0
 		match unit.state:
 			ProtoConfig.State.REST:
@@ -3533,6 +3703,7 @@ func step() -> void:
 		_apply_divisions()
 	_sync_vesicle_geometry()
 	_refresh_membranes()
+	_update_cell_colonies(dt)
 	_update_medium_fields()
 
 	# 9. Statistics and goal tracking.
@@ -4306,7 +4477,44 @@ func _apply_cell_energy(dt: float) -> void:
 		v.energy_capacity = cap
 		v.energy_pool = clampf(v.energy_pool, 0.0, cap)
 		if ProtoConfig.CELL_ENERGY_POOL_DECAY > 0.0:
-			v.energy_pool *= exp(-ProtoConfig.CELL_ENERGY_POOL_DECAY * dt)
+			var decay_scale: float = ProtoConfig.CELL_ROLE_PROTECTOR_DECAY_SCALE if cell_interactions_enabled and v.role == ProtoConfig.CELL_ROLE_PROTECTOR else 1.0
+			v.energy_pool *= exp(-ProtoConfig.CELL_ENERGY_POOL_DECAY * decay_scale * dt)
+	if cell_interactions_enabled and ProtoConfig.CELL_COLONY_ENERGY_SHARE_RATE > 0.0:
+		var colony_groups: Dictionary = {}
+		var colony_order: Array = []
+		for v in vesicles:
+			if v.cell_colony_id <= 0:
+				continue
+			if not colony_groups.has(v.cell_colony_id):
+				colony_groups[v.cell_colony_id] = []
+				colony_order.append(v.cell_colony_id)
+			colony_groups[v.cell_colony_id].append(v)
+		for cid in colony_order:
+			var cells: Array = colony_groups[cid]
+			if cells.size() < 2:
+				continue
+			var rich: Vesicle = cells[0]
+			var poor: Vesicle = cells[0]
+			var rich_ratio: float = rich.energy_pool / maxf(1.0, rich.energy_capacity)
+			var poor_ratio: float = poor.energy_pool / maxf(1.0, poor.energy_capacity)
+			for cell in cells:
+				var ratio: float = cell.energy_pool / maxf(1.0, cell.energy_capacity)
+				if ratio > rich_ratio + 0.000001 or (absf(ratio - rich_ratio) <= 0.000001 and cell.id < rich.id):
+					rich = cell
+					rich_ratio = ratio
+				if ratio < poor_ratio - 0.000001 or (absf(ratio - poor_ratio) <= 0.000001 and cell.id < poor.id):
+					poor = cell
+					poor_ratio = ratio
+			if rich.id == poor.id or rich_ratio - poor_ratio <= 0.0001:
+				continue
+			var equalize: float = (rich.energy_pool - poor.energy_pool) * 0.5
+			var headroom: float = maxf(0.0, poor.energy_capacity - poor.energy_pool)
+			var rate_limit: float = ProtoConfig.CELL_COLONY_ENERGY_SHARE_RATE * dt * minf(rich.energy_capacity, poor.energy_capacity)
+			var transfer: float = minf(minf(equalize, headroom), rate_limit)
+			if transfer > 0.0:
+				rich.energy_pool -= transfer
+				poor.energy_pool += transfer
+				cell_colony_energy_shared += transfer
 	var by_id := _unit_map()
 	for v in vesicles:
 		if v.energy_pool <= 0.0001:
@@ -4379,6 +4587,9 @@ func cell_info(cell_id: int) -> Dictionary:
 			"generation": v.generation,
 			"division_cooldown": v.division_cooldown,
 			"marker": v.marker,
+			"cell_colony_id": v.cell_colony_id,
+			"cell_colony_age": v.cell_colony_age,
+			"role": v.role,
 		}
 	return {}
 
@@ -4595,6 +4806,10 @@ func _split_cell(v: Vesicle, shells: Array, cargo_ids: Array, by_id: Dictionary)
 	va.generation = gen
 	va.division_cooldown = ProtoConfig.CELL_DIVISION_COOLDOWN
 	va.marker = v.marker
+	va.role = v.role
+	va.role_timer = 0.0
+	va.cell_colony_id = v.cell_colony_id
+	va.cell_colony_age = v.cell_colony_age
 	var vb := Vesicle.new()
 	vb.id = new_id_b
 	vb.center = center_b
@@ -4609,6 +4824,10 @@ func _split_cell(v: Vesicle, shells: Array, cargo_ids: Array, by_id: Dictionary)
 	vb.generation = gen
 	vb.division_cooldown = ProtoConfig.CELL_DIVISION_COOLDOWN
 	vb.marker = v.marker
+	vb.role = v.role
+	vb.role_timer = 0.0
+	vb.cell_colony_id = v.cell_colony_id
+	vb.cell_colony_age = v.cell_colony_age
 	for id in arc_a_ids:
 		by_id[id].vesicle_id = new_id_a
 		va.members.append(id)
@@ -4892,7 +5111,11 @@ func _recount() -> void:
 	largest_cell_shells = 0
 	largest_cell_cargo = 0
 	cell_max_generation = 0
+	cell_colony_count = 0
+	largest_cell_colony = 0
+	cell_colony_qualified_count = 0
 	if vesicles_enabled:
+		var colony_stats: Dictionary = {}
 		for v in vesicles:
 			var shell_count: int = v.shell_ids.size()
 			var cargo_count: int = maxi(0, v.members.size() - shell_count)
@@ -4903,6 +5126,19 @@ func _recount() -> void:
 			cell_max_generation = maxi(cell_max_generation, v.generation)
 			if shell_count >= ProtoConfig.GOAL_CELL_MIN_SHELLS and cargo_count >= ProtoConfig.GOAL_CELL_MIN_CARGO:
 				cell_qualified_count += 1
+			if v.cell_colony_id > 0:
+				if not colony_stats.has(v.cell_colony_id):
+					colony_stats[v.cell_colony_id] = [0, {}]
+				var stats: Array = colony_stats[v.cell_colony_id]
+				stats[0] = int(stats[0]) + 1
+				stats[1][v.role] = true
+		cell_colony_count = colony_stats.size()
+		for cid in colony_stats.keys():
+			var stats: Array = colony_stats[cid]
+			var size: int = int(stats[0])
+			largest_cell_colony = maxi(largest_cell_colony, size)
+			if size >= ProtoConfig.GOAL_COLONY_MIN_CELLS and stats[1].size() >= ProtoConfig.GOAL_COLONY_MIN_ROLES:
+				cell_colony_qualified_count += 1
 	mature_colonies = mature_keys.size()
 	living_lineages = lineage_counts.size()
 	mean_genes = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
@@ -4952,6 +5188,8 @@ func _goal_condition_met() -> bool:
 		return cell_qualified_count >= ProtoConfig.GOAL_CELL_NEEDED
 	elif goal_mode == ProtoConfig.GoalMode.DIVISION:
 		return cell_divisions >= ProtoConfig.GOAL_DIVISION_NEEDED
+	elif goal_mode == ProtoConfig.GoalMode.COLONY:
+		return cell_colony_qualified_count >= ProtoConfig.GOAL_COLONY_NEEDED
 	return active_count >= ProtoConfig.GOAL_ACTIVE_NEEDED
 
 
@@ -5012,6 +5250,7 @@ func snapshot() -> Array:
 		cell_energy_total, cell_cargo_units, cell_qualified_count, largest_cell_shells, largest_cell_cargo,
 		cell_divisions, cell_max_generation,
 		cell_fusions, cell_engulfments,
+		cell_colony_count, largest_cell_colony, cell_colony_qualified_count, cell_colony_energy_shared,
 	])
 	return out
 
@@ -5019,7 +5258,7 @@ func snapshot() -> Array:
 func _vesicle_snapshot_state() -> Array:
 	var out: Array = []
 	for v in vesicles:
-		out.append([v.id, v.center.x, v.center.y, v.radius, v.colony_id, v.age, Array(v.members), Array(v.shell_ids), v.energy_pool, v.energy_capacity, v.cargo_count, v.lineage_id, v.parent_cell_id, v.generation, v.division_cooldown, v.marker])
+		out.append([v.id, v.center.x, v.center.y, v.radius, v.colony_id, v.age, Array(v.members), Array(v.shell_ids), v.energy_pool, v.energy_capacity, v.cargo_count, v.lineage_id, v.parent_cell_id, v.generation, v.division_cooldown, v.marker, v.cell_colony_id, v.cell_colony_age, v.role])
 	return out
 
 

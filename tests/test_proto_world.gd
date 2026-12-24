@@ -105,6 +105,7 @@ func _run() -> void:
 	_test_v024_cell_division()
 	_test_v0241_division_preset()
 	_test_v025_cell_interactions()
+	_test_v026_colonies_and_roles()
 	if _failures > 0:
 		printerr("Proto-World: %d of %d checks failed." % [_failures, _checks])
 		quit(1)
@@ -1221,7 +1222,7 @@ func _test_goal_modes_and_oasis() -> void:
 	s.set_goal_mode(ProtoConfig.GoalMode.PETRI_DISH)
 	_check(s.goal_mode == ProtoConfig.GoalMode.PETRI_DISH and s.goal_state == ProtoConfig.Goal.IN_PROGRESS, "sets mode back to PETRI_DISH")
 	s.set_goal_mode(99)
-	_check(s.goal_mode == ProtoConfig.GoalMode.DIVISION, "goal mode is clamped to valid values")
+	_check(s.goal_mode == ProtoConfig.GoalMode.COLONY, "goal mode is clamped to valid values")
 
 	# Oasis: all four quadrants need at least 5 active units.
 	var o := _oasis_world()
@@ -1326,7 +1327,7 @@ func _test_snapshot_environment() -> void:
 	var snap: Array = w.snapshot()
 	_check(snap.size() == 21, "snapshot has one entry per unit plus environment metadata")
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 55, "snapshot metadata has fifty-five fields")
+	_check(meta.size() == 59, "snapshot metadata has fifty-nine fields")
 	_check(meta[0] == w.goal_mode, "snapshot stores goal_mode")
 	_check(meta[1] == w.quadrant_active, "snapshot stores quadrant_active")
 	_check(meta[2].size() == ProtoConfig.ENV_COLS * ProtoConfig.ENV_ROWS, "snapshot stores the full nutrient field")
@@ -2187,7 +2188,7 @@ func _test_v05_medium_snapshot_and_reset() -> void:
 		w.step()
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 55, "snapshot metadata has fifty-five fields")
+	_check(meta.size() == 59, "snapshot metadata has fifty-nine fields")
 	_check(meta[11] == w.medium_mass, "snapshot stores a copy of medium mass")
 	_check(meta[12] == Array(w.medium_velocity), "snapshot stores medium velocity")
 	_check(_near(meta[13], w.medium_drag) and _near(meta[14], w.medium_stiffness) and _near(meta[15], w.nutrient_diffusion), "snapshot stores medium parameters")
@@ -2246,7 +2247,7 @@ func _test_v05_medium_extreme_parameters() -> void:
 			units_ok = false
 	_check(units_ok, "extreme parameters keep units finite and in bounds")
 	var snap: Array = w.snapshot()
-	_check(snap[snap.size() - 1].size() == 55, "extreme world snapshot keeps fifty-five metadata fields")
+	_check(snap[snap.size() - 1].size() == 59, "extreme world snapshot keeps fifty-nine metadata fields")
 
 
 func _test_v04_exchange_matrix() -> void:
@@ -2588,7 +2589,7 @@ func _test_v06_snapshot_and_reset() -> void:
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
 	_check(entry.size() == 27, "unit snapshot entry has twenty-seven fields")
-	_check(meta.size() == 55, "snapshot metadata has fifty-five fields")
+	_check(meta.size() == 59, "snapshot metadata has fifty-nine fields")
 	_check(typeof(entry[20]) == TYPE_ARRAY and entry[20].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[20][0]), 0.12), "snapshot stores a copy of gut channels")
 	_check(typeof(entry[21]) == TYPE_ARRAY and entry[21].size() == ProtoConfig.MOLECULE_COUNT and _near(float(entry[21][2]), 0.07), "snapshot stores a copy of waste channels")
 	_check(int(entry[22]) == u.aggregate_size, "snapshot stores aggregate size")
@@ -2828,7 +2829,7 @@ func _test_v07_membrane_stats_and_snapshot() -> void:
 	var snap: Array = w.snapshot()
 	var meta: Array = snap[snap.size() - 1]
 	_check(snap[0].size() == 27, "membrane snapshot keeps unit entries at twenty-seven fields")
-	_check(meta.size() == 55, "membrane snapshot metadata has fifty-five fields")
+	_check(meta.size() == 59, "membrane snapshot metadata has fifty-nine fields")
 	_check(meta[24] == w.membrane_inside and _near(float(meta[25]), w.membrane_permeability) and int(meta[26]) == 1 and int(meta[27]) == 1 and int(meta[28]) == 2, "snapshot metadata includes membrane mask, permeability, compartments, enclosed units and cell count")
 	_check(_near(float(meta[29]), w.taxis_strength), "snapshot metadata includes taxis strength")
 
@@ -3157,7 +3158,7 @@ func _test_v08_sensing_and_steering() -> void:
 	var snap_world: ProtoWorld = _taxis_world()
 	snap_world.taxis_strength = 1.75
 	var snap_meta: Array = snap_world.snapshot()
-	_check(snap_meta[snap_meta.size() - 1].size() == 55, "taxis snapshot metadata has fifty-five fields")
+	_check(snap_meta[snap_meta.size() - 1].size() == 59, "taxis snapshot metadata has fifty-nine fields")
 	_check(_near(float(snap_meta[snap_meta.size() - 1][29]), 1.75), "snapshot stores taxis_strength")
 	var d1: ProtoWorld = _taxis_world()
 	var d2: ProtoWorld = _taxis_world()
@@ -3418,7 +3419,7 @@ func _test_v013_snapshot_and_reset() -> void:
 	var entry: Array = snap[0]
 	var meta: Array = snap[snap.size() - 1]
 	_check(entry.size() == 27, "v0.13 unit snapshot has twenty-seven fields")
-	_check(meta.size() == 55, "v0.13 snapshot metadata has fifty-five fields")
+	_check(meta.size() == 59, "v0.13 snapshot metadata has fifty-nine fields")
 	_check(meta[35] == true and _near(float(meta[36]), ProtoConfig.COMPLEX_REGROW_DEFAULT), "v0.13 snapshot records complex renewal flag and rate")
 	_check(meta[37] == w.mature_colonies and meta[38] == w.mature_units and _near(float(meta[39]), w.max_colony_age), "v0.13 snapshot records colony statistics")
 	_check(entry[24] == w.units[0].colony_id and _near(float(entry[25]), w.units[0].colony_age), "v0.13 unit snapshot appends colony id and age")
@@ -3433,7 +3434,7 @@ func _test_v013_snapshot_and_reset() -> void:
 	_check(w.mature_colonies == 0 and w._next_colony_id == 1, "v0.13 clear resets colony ids and statistics")
 	var legacy: ProtoWorld = ProtoWorld.new(false, false, false, false, false)
 	var legacy_meta: Array = legacy.snapshot()[0]
-	_check(legacy_meta.size() == 55 and legacy_meta[35] == false, "v0.13 snapshot records disabled complex renewal")
+	_check(legacy_meta.size() == 59 and legacy_meta[35] == false, "v0.13 snapshot records disabled complex renewal")
 
 
 func _test_v010_signal_field() -> void:
@@ -3586,11 +3587,11 @@ func _test_v010_signal_field() -> void:
 		s2.step()
 	_check(s1.snapshot() == s2.snapshot(), "signal field simulation is deterministic for the same seed")
 	var meta: Array = s1.snapshot()[s1.snapshot().size() - 1]
-	_check(meta.size() == 55, "signal snapshot metadata has fifty-five fields")
+	_check(meta.size() == 59, "signal snapshot metadata has fifty-nine fields")
 	_check(meta[30] == s1.signal_field, "snapshot stores the signal field")
 	_check(_near(float(meta[31]), 0.11) and _near(float(meta[32]), 0.35) and _near(float(meta[33]), 1.4) and meta[34] == true, "snapshot stores signal parameters and enabled flag")
 	var disabled_meta: Array = ProtoWorld.new(false, false, false, false, false).snapshot()[0]
-	_check(disabled_meta.size() == 55 and disabled_meta[34] == false, "disabled signal world snapshot records enabled=false")
+	_check(disabled_meta.size() == 59 and disabled_meta[34] == false, "disabled signal world snapshot records enabled=false")
 	var ex: ProtoWorld = ProtoWorld.new(false, true, false, false, false)
 	ex.seed_random(17, 20)
 	ex.signal_diffusion = ProtoConfig.SIGNAL_DIFFUSION_MAX
@@ -3603,7 +3604,7 @@ func _test_v010_signal_field() -> void:
 			_check(false, "extreme signal parameters stay finite and bounded")
 			break
 	_check(ex.quorum_units >= 0 and ex.quorum_units <= ex.unit_count(), "quorum count bounds hold under extreme signal parameters")
-	_check(ex.snapshot()[ex.snapshot().size() - 1].size() == 55, "extreme signal snapshot keeps fifty-five metadata fields")
+	_check(ex.snapshot()[ex.snapshot().size() - 1].size() == 59, "extreme signal snapshot keeps fifty-nine metadata fields")
 
 
 func _signal_pair_loss(level: float) -> float:
@@ -3909,7 +3910,7 @@ func _test_v012_threading() -> void:
 	_check(t1.membrane_cell_count > 0 and t1.membrane_cell_count == t2.membrane_cell_count, "threaded determinism test exercises membrane paths")
 	_check(t1.complex_parts.size() > 0 and t1.complex_parts == t2.complex_parts, "threaded determinism covers complex nutrient transport")
 	var meta: Array = snap1[snap1.size() - 1]
-	_check(meta.size() == 55, "threading settings stay out of the 55-field snapshot metadata")
+	_check(meta.size() == 59, "threading settings stay out of the 59-field snapshot metadata")
 	t1.set_threading(true, 3)
 	t1.clear()
 	t1.seed_random(7, 10)
@@ -4277,10 +4278,10 @@ func _test_v015_lipid_membranes() -> void:
 			break
 	var snap: Array = rw2.snapshot()
 	_check(snap[0].size() == 27, "v0.15 snapshot unit entries still have twenty-seven fields")
-	_check(snap[snap.size() - 1].size() == 55, "v0.15 snapshot metadata has fifty-five fields")
+	_check(snap[snap.size() - 1].size() == 59, "v0.15 snapshot metadata has fifty-nine fields")
 	var meta: Array = snap[snap.size() - 1]
 	_check(meta[40] == true and meta[41] == 1 and meta[42] == 6 and meta[43].size() == 1, "snapshot metadata keeps vesicle scalars and geometry")
-	_check(meta[43][0].size() == 16 and meta[43][0][7].size() == 6, "vesicle snapshot includes shell ids and lineage fields")
+	_check(meta[43][0].size() == 19 and meta[43][0][7].size() == 6, "vesicle snapshot includes shell ids, lineage, marker and colony fields")
 	_check(meta[44] == 0 and meta[45] is Array, "snapshot appends open chain count and membrane links")
 	rw2.seed_random(123, 40)
 	_check(rw2.vesicles.is_empty() and rw2.membrane_links.is_empty() and rw2._ring_timers.is_empty(), "seed_random clears vesicles, links and ring timers")
@@ -4831,7 +4832,7 @@ func _test_v022_cell_energy_and_inspector() -> void:
 
 
 func _test_v024_cell_division() -> void:
-	_check(ProtoConfig.GoalMode.DIVISION == 4 and ProtoConfig.GOAL_MODE_NAMES.size() == 5 and ProtoConfig.GOAL_MODE_NAMES[4] == "分裂挑战", "v0.24 adds the Division Challenge goal mode")
+	_check(ProtoConfig.GoalMode.DIVISION == 4 and ProtoConfig.GoalMode.COLONY == 5 and ProtoConfig.GOAL_MODE_NAMES.size() == 6 and ProtoConfig.GOAL_MODE_NAMES[4] == "分裂挑战" and ProtoConfig.GOAL_MODE_NAMES[5] == "细胞群挑战", "v0.26 adds the Colony Challenge goal mode after Division Challenge")
 	_check(ProtoConfig.GOAL_DIVISION_NEEDED >= 1, "v0.24 division goal requires at least one cell division")
 	_check(ProtoConfig.CELL_DIVISION_MIN_SHELLS >= 10 and ProtoConfig.CELL_DIVISION_MIN_CARGO >= 2 and ProtoConfig.CELL_DIVISION_MIN_AGE > 0.0, "v0.24 configures cell division thresholds")
 	_check(ProtoConfig.CELL_DIVISION_ENERGY_RATIO > 0.0 and ProtoConfig.CELL_DIVISION_COOLDOWN > 0.0 and ProtoConfig.CELL_DIVISION_COST_RATIO > 0.0, "v0.24 configures division energy and cooldown")
@@ -4995,8 +4996,8 @@ func _test_v025_cell_interactions() -> void:
 	_check(int(info.get("marker", -1)) == cell.marker, "v0.25 cell_info exposes the surface marker")
 	var snap: Array = mw.snapshot()
 	var meta: Array = snap[snap.size() - 1]
-	_check(meta.size() == 55 and meta[53] == mw.cell_fusions and meta[54] == mw.cell_engulfments, "v0.25 snapshot metadata appends fusion and engulfment counters after cell lineage stats")
-	_check(meta[43].size() == 1 and meta[43][0].size() == 16 and int(meta[43][0][15]) == cell.marker, "v0.25 snapshot cell entries append the marker field")
+	_check(meta.size() == 59 and meta[53] == mw.cell_fusions and meta[54] == mw.cell_engulfments and meta[55] == mw.cell_colony_count and meta[56] == mw.largest_cell_colony and meta[57] == mw.cell_colony_qualified_count and meta[58] == mw.cell_colony_energy_shared, "v0.25 snapshot metadata appends fusion, engulfment and colony fields after cell lineage stats")
+	_check(meta[43].size() == 1 and meta[43][0].size() == 19 and int(meta[43][0][15]) == cell.marker and int(meta[43][0][16]) == cell.cell_colony_id and _near(float(meta[43][0][17]), cell.cell_colony_age) and int(meta[43][0][18]) == cell.role, "v0.26 snapshot cell entries append colony id, colony age and role after the marker")
 
 	# Same-marker cells fuse into one larger cell.
 	var fw: ProtoWorld = _vesicle_world()
@@ -5250,3 +5251,89 @@ func _test_v0241_division_preset() -> void:
 	_check(c.goal_mode == ProtoConfig.GoalMode.EVOLUTION and c.unit_count() == ProtoConfig.DIVISION_PRESET_UNITS, "v0.24.1 explicit count keeps the selected mode")
 	c.seed_random(ProtoConfig.DIVISION_PRESET_SEED)
 	_check(c.unit_count() == ProtoConfig.SEED_UNIT_COUNT, "v0.24.1 default seed_random count remains 80")
+
+
+func _test_v026_colonies_and_roles() -> void:
+	_check(ProtoConfig.GoalMode.COLONY == 5 and ProtoConfig.GOAL_MODE_NAMES.size() == 6 and ProtoConfig.GOAL_MODE_NAMES[5] == "细胞群挑战", "v0.26 adds the Colony Challenge goal mode")
+	_check(ProtoConfig.GOAL_COLONY_MIN_CELLS == 2 and ProtoConfig.GOAL_COLONY_MIN_ROLES == 2 and ProtoConfig.CELL_COLONY_RANGE > 0.0 and ProtoConfig.CELL_COLONY_ENERGY_SHARE_RATE > 0.0 and ProtoConfig.CELL_COLONY_SIGNAL_EMISSION > 0.0, "v0.26 configures colony quorum, roles, range, energy sharing and signal emission")
+	_check(ProtoConfig.CELL_ROLE_COUNT == 3 and ProtoConfig.CELL_ROLE_ABSORBER != ProtoConfig.CELL_ROLE_MOVER and ProtoConfig.CELL_ROLE_MOVER != ProtoConfig.CELL_ROLE_PROTECTOR and ProtoConfig.CELL_ROLE_PROTECTOR != ProtoConfig.CELL_ROLE_ABSORBER, "v0.26 defines three distinct cell roles")
+	_check(ProtoConfig.CELL_ROLE_ABSORBER_UPTAKE_SCALE > 1.0 and ProtoConfig.CELL_ROLE_MOVER_TAXIS_SCALE > 1.0 and ProtoConfig.CELL_ROLE_PROTECTOR_DECAY_SCALE < 1.0 and ProtoConfig.CELL_ROLE_PROTECTOR_ENGULF_RESIST > 1.0, "v0.26 role constants affect uptake, taxis, decay and engulf resistance")
+	_check(ProtoConfig.COLOR_CELL_ROLES.size() == ProtoConfig.CELL_ROLE_COUNT, "v0.26 supplies one display colour per cell role")
+
+	var cw: ProtoWorld = _vesicle_world()
+	cw.cell_interactions_enabled = false
+	_check(_close_test_cell(cw, Vector2(560, 400), 6, 24.0, 2), "v0.26 precondition: first test cell closes")
+	_spawn_lipid_ring(cw, Vector2(800, 400), 6, 24.0, 0.6)
+	for i in 300:
+		cw.step()
+		if cw.vesicles.size() >= 2:
+			break
+	_check(cw.vesicles.size() == 2, "v0.26 precondition: second test cell closes")
+	if cw.vesicles.size() < 2:
+		return
+	var c1 = cw.vesicles[0]
+	var c2 = cw.vesicles[1]
+	_move_cell_units(cw, c2, Vector2(-120, 0))
+	cw._sync_vesicle_geometry()
+	cw.cell_interactions_enabled = true
+	c1.lineage_id = 77
+	c2.lineage_id = 77
+	c1.marker = 0
+	c2.marker = 0
+	c1.cell_colony_id = 0
+	c2.cell_colony_id = 0
+
+	# Environment-driven roles.
+	cw.signal_enabled = true
+	cw.signal_field.fill(0.0)
+	cw.signal_field[cw.cell_index_at(c1.center)] = 0.5
+	_check(cw._cell_role_for_environment(c1) == ProtoConfig.CELL_ROLE_PROTECTOR, "v0.26 high local signal turns a cell into a protector")
+	cw.signal_field.fill(0.0)
+	cw.signal_enabled = false
+	cw.nutrient.fill(0.0)
+	cw.complex_nutrient.fill(0.0)
+	var cell_w: float = cw.width / float(ProtoConfig.ENV_COLS)
+	cw.nutrient[cw.cell_index_at(c1.center)] = 0.1
+	cw.nutrient[cw.cell_index_at(c1.center + Vector2(cell_w, 0.0))] = 0.8
+	_check(cw.resource_gradient_at(c1.center).length() >= ProtoConfig.CELL_ROLE_GRADIENT_THRESHOLD and cw._cell_role_for_environment(c1) == ProtoConfig.CELL_ROLE_MOVER, "v0.26 scarce resource with a gradient turns a cell into a mover")
+	cw.nutrient.fill(0.5)
+	cw.complex_nutrient.fill(0.0)
+	_check(cw._cell_role_for_environment(c1) == ProtoConfig.CELL_ROLE_ABSORBER, "v0.26 uniform resource turns a cell into an absorber")
+	c1.role_timer = 0.0
+	c2.role_timer = 0.0
+	cw._update_cell_roles(ProtoConfig.CELL_ROLE_UPDATE_INTERVAL + 0.1)
+	_check(c1.role == ProtoConfig.CELL_ROLE_ABSORBER and c2.role == ProtoConfig.CELL_ROLE_ABSORBER, "v0.26 periodic role update assigns absorber roles in a uniform environment")
+
+	# Clonal colony formation, role diversity and Colony Challenge.
+	cw._update_cell_colonies(0.0)
+	cw._update_cell_colonies(3.0)
+	_check(c1.cell_colony_id > 0 and c1.cell_colony_id == c2.cell_colony_id and c1.cell_colony_age >= 3.0 and c2.cell_colony_age >= 3.0, "v0.26 nearby same-lineage cells form a colony with an accumulating age")
+	cw._recount()
+	_check(cw.cell_colony_count == 1 and cw.largest_cell_colony == 2 and cw.cell_colony_qualified_count == 0, "v0.26 a two-cell colony without role diversity is not qualified")
+	c2.role = ProtoConfig.CELL_ROLE_MOVER
+	cw._recount()
+	_check(cw.cell_colony_qualified_count == 1, "v0.26 a two-cell colony with two roles qualifies")
+	var info: Dictionary = cw.cell_info(c1.id)
+	_check(int(info.get("cell_colony_id", -1)) == c1.cell_colony_id and int(info.get("role", -1)) == c1.role and _near(float(info.get("cell_colony_age", -1.0)), c1.cell_colony_age), "v0.26 cell_info exposes role and colony fields")
+	cw.set_goal_mode(ProtoConfig.GoalMode.COLONY)
+	_check(cw._goal_condition_met(), "v0.26 Colony Challenge condition is met by a qualified colony")
+	cw._update_goal(ProtoConfig.GOAL_HOLD_TIME + 0.1)
+	_check(cw.goal_state == ProtoConfig.Goal.SUCCEEDED, "v0.26 Colony Challenge reaches success after the hold time")
+
+	# Colony energy sharing conserves pool energy (minus decay).
+	c1.role = ProtoConfig.CELL_ROLE_ABSORBER
+	c2.role = ProtoConfig.CELL_ROLE_ABSORBER
+	for u in cw.units:
+		u.energy = u.capacity
+	c1.energy_pool = c1.energy_capacity * 0.8
+	c2.energy_pool = 0.0
+	var pool_before: float = c1.energy_pool + c2.energy_pool
+	cw.cell_colony_energy_shared = 0.0
+	cw._apply_cell_energy(1.0)
+	_check(cw.cell_colony_energy_shared > 0.0 and c2.energy_pool > 0.0 and c1.energy_pool < c1.energy_capacity * 0.8 and c1.energy_pool + c2.energy_pool <= pool_before + 0.001, "v0.26 colony energy sharing moves pool energy from rich to poor cells conservatively")
+
+	var snap: Array = cw.snapshot()
+	var meta: Array = snap[snap.size() - 1]
+	_check(meta.size() == 59 and meta[55] == cw.cell_colony_count and meta[56] == cw.largest_cell_colony and meta[57] == cw.cell_colony_qualified_count and _near(float(meta[58]), cw.cell_colony_energy_shared), "v0.26 snapshot metadata appends four colony fields")
+	_check(meta[43].size() == 2 and meta[43][0].size() == 19 and int(meta[43][0][16]) == c1.cell_colony_id and _near(float(meta[43][0][17]), c1.cell_colony_age) and int(meta[43][0][18]) == c1.role, "v0.26 snapshot cell entries append colony id, colony age and role")
+	_check(cw.snapshot() == snap, "v0.26 colony state is deterministic")

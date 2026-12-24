@@ -96,6 +96,7 @@ func _run() -> void:
 	await _test_v024_cell_division_ui(main)
 	await _test_v0241_division_preset_ui(main)
 	await _test_v025_cell_interactions_ui(main)
+	await _test_v026_colonies_and_roles_ui(main)
 
 	main.queue_free()
 	await process_frame
@@ -140,7 +141,7 @@ func _test_initial_state(main) -> void:
 	_check(_near(main._world.nutrient_regrow_rate, 0.04) and _near(main._world.nutrient_use_scale, 1.0), "world nutrient parameter defaults")
 	_check(_near(main._nutrient_regrow_slider.value, 0.04) and main._nutrient_regrow_value.text == "0.04/s", "nutrient regrow slider default")
 	_check(_near(main._nutrient_use_slider.value, 1.0) and main._nutrient_use_value.text == "1.00×", "nutrient use slider default")
-	_check(main._goal_mode_option.item_count == 5 and main._goal_mode_option.selected == ProtoConfig.GoalMode.PETRI_DISH, "goal mode option defaults to Petri Dish")
+	_check(main._goal_mode_option.item_count == 6 and main._goal_mode_option.selected == ProtoConfig.GoalMode.PETRI_DISH, "goal mode option defaults to Petri Dish")
 	_check(main._goal_mode_option.get_item_text(2) == "演化挑战", "goal mode option includes Evolution Challenge")
 	_check(main._world.goal_mode == ProtoConfig.GoalMode.PETRI_DISH, "world goal mode defaults to Petri Dish")
 	_check(main._nutrient_label.text == "养分  100%", "nutrient stat label starts at 100 percent")
@@ -1590,7 +1591,7 @@ func _test_v022_cell_ui(main) -> void:
 	world.reset_membranes()
 	world.brownian_enabled = false
 	_select_goal_via_ui(main, ProtoConfig.GoalMode.CELL)
-	_check(main._goal_mode_option.item_count == 5 and main._goal_mode_option.get_item_text(3) == "细胞挑战" and main._goal_mode_option.get_item_text(4) == "分裂挑战", "v0.22 goal selector includes the cell and division challenges")
+	_check(main._goal_mode_option.item_count == 6 and main._goal_mode_option.get_item_text(3) == "细胞挑战" and main._goal_mode_option.get_item_text(4) == "分裂挑战", "v0.22 goal selector includes the cell and division challenges")
 	_check(main._goal_mode_option.selected == ProtoConfig.GoalMode.CELL and world.goal_mode == ProtoConfig.GoalMode.CELL, "v0.22 cell challenge can be selected in the UI")
 	_check(main._goal_status_label.text == "等待播种 · 达标细胞 0/1", "v0.22 cell challenge waiting prompt")
 	_check(main._goal_progress.tooltip_text.contains("细胞挑战"), "v0.22 cell challenge tooltip explains the target")
@@ -1606,7 +1607,7 @@ func _test_v022_cell_ui(main) -> void:
 			break
 	main._refresh_view()
 	_check(world.vesicles.size() == 1 and world.cell_qualified_count == 1, "v0.22 precondition: qualified cell exists in UI world")
-	_check(main._cell_label.text == "内腔  3 · 池能 0 · 达标 1 · 分裂 0", "v0.22 cell stats label shows lumen, pool, qualified and division count")
+	_check(main._cell_label.text == "内腔  3 · 池能 0 · 达标 1 · 分裂 0 · 细胞群 0", "v0.22 cell stats label shows lumen, pool, qualified and division count")
 	_check(main._goal_status_label.text.begins_with("达标细胞 1/1"), "v0.22 cell challenge progress shows qualified cells")
 	_check(main._inspect_button.toggle_mode and main._inspect_button.tooltip_text.contains("细胞"), "v0.22 inspector toggle is present with a tooltip")
 	_check(main._inspector_panel.visible == false and main._inspector_panel.get_parent() == view, "v0.22 inspector overlay starts hidden inside the view")
@@ -1691,7 +1692,7 @@ func _test_v023_language_ui(main) -> void:
 	_check(main._language == "en" and main._lang_button.text == "中文", "v0.23 toggle switches to English and button label becomes 中文")
 	_check(main._play_button.text == "Start" and main._tool_buttons[0].text == "Seed" and main._tool_buttons[3].text == "Feed", "v0.23 buttons translate to English")
 	_check(main._kind_buttons[0].text == "Mote" and main._kind_buttons[5].text == "Lipid" and main._membrane_label.text.begins_with("Compartments") and main._cell_label.text.begins_with("Lumen"), "v0.23 kinds and stats translate to English")
-	_check(main._goal_mode_option.item_count == 5 and main._goal_mode_option.get_item_text(3) == "Cell Challenge" and main._goal_mode_option.get_item_text(4) == "Division Challenge" and main._goal_mode_option.selected == ProtoConfig.GoalMode.CELL, "v0.23 goal selector items translate and keep selection")
+	_check(main._goal_mode_option.item_count == 6 and main._goal_mode_option.get_item_text(3) == "Cell Challenge" and main._goal_mode_option.get_item_text(4) == "Division Challenge" and main._goal_mode_option.selected == ProtoConfig.GoalMode.CELL, "v0.23 goal selector items translate and keep selection")
 	_check(main._goal_status_label.text.contains("Qualified cells 1/1") and main._goal_status_label.text.contains("Max shells 8/8") and main._goal_status_label.text.contains("Max cargo 3/3"), "v0.23 goal progress translates to English with same numbers")
 	_check(main._goal_progress.tooltip_text.contains("Cell Challenge progress"), "v0.23 goal tooltip translates to English")
 	_check(main._evolution_history_label.text.begins_with("Particle conservation") and main._evolution_genes_label.text.begins_with("Mean genes:"), "v0.23 evolution rows translate to English")
@@ -1760,7 +1761,7 @@ func _test_v024_cell_division_ui(main) -> void:
 	world.reset_membranes()
 	world.brownian_enabled = false
 	_select_goal_via_ui(main, ProtoConfig.GoalMode.DIVISION)
-	_check(main._goal_mode_option.item_count == 5 and main._goal_mode_option.get_item_text(4) == "分裂挑战", "v0.24 goal selector includes the division challenge")
+	_check(main._goal_mode_option.item_count == 6 and main._goal_mode_option.get_item_text(4) == "分裂挑战", "v0.24 goal selector includes the division challenge")
 	_check(main._goal_mode_option.selected == ProtoConfig.GoalMode.DIVISION and world.goal_mode == ProtoConfig.GoalMode.DIVISION, "v0.24 division challenge can be selected in the UI")
 	_check(main._goal_status_label.text == "等待播种 · 分裂 0/1", "v0.24 division challenge waiting prompt")
 	_check(main._goal_progress.tooltip_text.contains("分裂挑战"), "v0.24 division challenge tooltip explains the target")
@@ -1800,7 +1801,7 @@ func _test_v024_cell_division_ui(main) -> void:
 	var daughter_title: String = main._inspector_title.text
 	var daughter_body: String = main._inspector_body.text
 	main._lang_button.pressed.emit()
-	_check(main._language == "en" and main._goal_mode_option.item_count == 5 and main._goal_mode_option.get_item_text(4) == "Division Challenge", "v0.24 English goal selector includes Division Challenge")
+	_check(main._language == "en" and main._goal_mode_option.item_count == 6 and main._goal_mode_option.get_item_text(4) == "Division Challenge", "v0.24 English goal selector includes Division Challenge")
 	_check(main._goal_status_label.text == "Cell division complete ✓ · Continue observing freely", "v0.24 division challenge success text translates to English")
 	_check(main._cell_label.text.contains("Divisions 1") and main._inspector_body.text.contains("Generation 1") and main._inspector_body.text.contains("Cell lineage"), "v0.24 divisions and daughter lineage translate to English")
 	for i in main._goal_mode_option.item_count:
@@ -2017,3 +2018,85 @@ func _test_v14_layout(main) -> void:
 	root.size = Vector2i(1280, 800)
 	for i in 4:
 		await process_frame
+
+
+func _test_v026_colonies_and_roles_ui(main) -> void:
+	var world = main._world
+	main._clear()
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.COLONY)
+	_quiet_eco(main)
+	world.metabolism_scale = 0.0
+	world.medium_stiffness = 0.0
+	world.medium_drag = 0.0
+	world.nutrient_diffusion = 0.0
+	world.vesicles_enabled = true
+	world.cell_interactions_enabled = false
+	world.reset_vesicles()
+	main._refresh_view()
+	_check(main._goal_mode_option.item_count == 6 and main._goal_mode_option.get_item_text(5) == "细胞群挑战", "v0.26 Chinese goal selector includes Colony Challenge")
+	_check(main._goal_mode_option.selected == ProtoConfig.GoalMode.COLONY and world.goal_mode == ProtoConfig.GoalMode.COLONY, "v0.26 Colony Challenge can be selected in the UI")
+	_check(main._goal_status_label.text == "等待播种 · 达标细胞群 0/1", "v0.26 Colony Challenge waiting prompt")
+	_check(main._goal_progress.tooltip_text.contains("细胞群挑战"), "v0.26 Colony Challenge tooltip explains the target")
+
+	_spawn_ui_lipid_ring(world, Vector2(520, 400), 6, 24.0, 0.6)
+	_run_ui_lipid_ring(world, 180)
+	_spawn_ui_lipid_ring(world, Vector2(800, 400), 6, 24.0, 0.6)
+	for i in 180:
+		world.step()
+		if world.vesicles.size() >= 2:
+			break
+	_check(world.vesicles.size() == 2, "v0.26 UI precondition: two cells close")
+	if world.vesicles.size() < 2:
+		return
+	var c1 = world.vesicles[0]
+	var c2 = world.vesicles[1]
+	var by_id: Dictionary = world._unit_map()
+	for id in c2.members:
+		if by_id.has(id):
+			by_id[id].pos += Vector2(-120.0, 0.0)
+			by_id[id].vel = Vector2.ZERO
+	world._sync_vesicle_geometry()
+	c1.lineage_id = 55
+	c2.lineage_id = 55
+	c1.marker = 0
+	c2.marker = 0
+	c1.cell_colony_id = 0
+	c2.cell_colony_id = 0
+	world.cell_interactions_enabled = true
+	world._update_cell_colonies(0.0)
+	world._update_cell_colonies(3.0)
+	c1.role = ProtoConfig.CELL_ROLE_ABSORBER
+	c2.role = ProtoConfig.CELL_ROLE_MOVER
+	world._recount()
+	main._refresh_view()
+	_check(world.cell_colony_count == 1 and world.cell_colony_qualified_count == 1, "v0.26 UI precondition: a role-diverse clonal colony qualifies")
+	_check(main._cell_label.text.contains("细胞群 1"), "v0.26 cell stats label includes colony count")
+	_check(main._goal_status_label.text.begins_with("达标细胞群 1/1"), "v0.26 colony challenge progress shows qualified colonies")
+	world.goal_timer = ProtoConfig.GOAL_HOLD_TIME - 0.1
+	world._update_goal(0.2)
+	main._refresh_view()
+	_check(world.goal_state == ProtoConfig.Goal.SUCCEEDED and main._goal_status_label.text == "细胞群形成 ✓ · 可继续自由观察", "v0.26 colony challenge reports success in the UI")
+	main._inspect_button.button_pressed = true
+	main._on_cell_picked(c1.id)
+	main._refresh_view()
+	await process_frame
+	var zh_body: String = main._inspector_body.text
+	_check(zh_body.contains("分工角色 吸收者") and zh_body.contains("细胞群 #") and zh_body.contains("群龄"), "v0.26 inspector shows role and colony age in Chinese")
+	main._lang_button.pressed.emit()
+	main._refresh_view()
+	await process_frame
+	var en_body: String = main._inspector_body.text
+	_check(main._language == "en" and main._goal_mode_option.item_count == 6 and main._goal_mode_option.get_item_text(5) == "Colony Challenge", "v0.26 English goal selector includes Colony Challenge")
+	_check(main._goal_status_label.text == "Colony formed ✓ · Continue observing freely", "v0.26 colony challenge success text translates to English")
+	_check(main._goal_progress.tooltip_text.contains("Colony Challenge progress"), "v0.26 colony challenge tooltip translates to English")
+	_check(main._cell_label.text.contains("Colonies 1"), "v0.26 cell stats label translates colony count to English")
+	_check(en_body.contains("Role Absorber") and en_body.contains("Colony #") and en_body.contains("Colony age"), "v0.26 inspector translates role and colony info to English")
+	for i in main._goal_mode_option.item_count:
+		_check(not _has_cjk(main._goal_mode_option.get_item_text(i)), "v0.26 English colony goal option has no Chinese")
+	main._lang_button.pressed.emit()
+	main._inspect_button.button_pressed = false
+	main._on_cell_picked(0)
+	_select_goal_via_ui(main, ProtoConfig.GoalMode.PETRI_DISH)
+	main._clear()
+	world.cell_interactions_enabled = true
+	await process_frame

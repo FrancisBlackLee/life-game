@@ -266,7 +266,7 @@ func _build_toolbar() -> PanelContainer:
 
 	_cell_label = _make_stat_label(176)
 	_cell_label.add_theme_color_override("font_color", ProtoConfig.COLOR_ACCENT)
-	_cell_label.tooltip_text = "细胞内腔中的非膜粒单元总数、全部细胞共享能量池的总储量、达标细胞数量与累计细胞分裂次数"
+	_cell_label.tooltip_text = "细胞内腔中的非膜粒单元总数、全部细胞共享能量池的总储量、达标细胞数量、累计细胞分裂次数与细胞群数量"
 	stats_flow.add_child(_cell_label)
 
 	_signal_label = _make_stat_label(112)
@@ -289,7 +289,7 @@ func _build_toolbar() -> PanelContainer:
 		"片体（储能箱）：移动慢、代谢低、耐贫养、死亡归还 +30%%；与同形态强吸引，与晶粒/杆体等中等或弱吸引，与孢子弱吸引；受介质阻力与压力影响。快捷键 %d",
 		"孢子（速生者）：移动快、吸光强、代谢高、寿命短、繁殖冷却短；与杆体/球粒强吸引，与同形态较强吸引，与片体弱吸引，与晶粒仅短程排斥；受介质阻力与压力影响。快捷键 %d",
 		"晶粒（回收者）：移动最慢、代谢低、寿命长、死亡归还 +50%%；与同形态、片体吸引，与球粒、杆体、孢子仅短程排斥；受介质阻力与压力影响。快捷键 %d",
-		"膜粒（成膜者）：受介质阻力与压力影响，与其他膜粒吸引并连接成开放膜链；稳定围成环后会闭合成可移动细胞，膜可吸收新膜粒长大，其他单元可穿过膜进出，两个相邻细胞会融合成更大的细胞。快捷键 %d",
+		"膜粒（成膜者）：受介质阻力与压力影响，与其他膜粒吸引并连接成开放膜链；稳定围成环后会闭合成可移动细胞，膜可吸收新膜粒长大，其他单元可穿过膜进出；同标记相邻细胞融合，异标记大细胞可吞噬小细胞；同谱系子细胞黏附成细胞群并分化出吸收/运动/防御分工。快捷键 %d",
 	]
 	for i in ProtoConfig.KIND_COUNT:
 		var kind_button := _make_button(ProtoConfig.KIND_NAMES[i])
@@ -942,7 +942,7 @@ func _select_tool(tool: int) -> void:
 
 
 func _select_goal_mode(mode: int) -> void:
-	var selected_mode := clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.DIVISION)
+	var selected_mode := clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.COLONY)
 	_world.set_goal_mode(selected_mode)
 	_goal_mode_option.select(selected_mode)
 	_update_goal_display()
@@ -969,7 +969,7 @@ func _update_stats() -> void:
 		_native_label.text = _t("native_gdscript")
 		_native_label.add_theme_color_override("font_color", ProtoConfig.COLOR_WARN)
 	_membrane_label.text = _tf("membrane", [_world.compartment_count, _world.enclosed_units, _world.vesicle_count])
-	_cell_label.text = _tf("cell", [_world.cell_cargo_units, _world.cell_energy_total, _world.cell_qualified_count, _world.cell_divisions])
+	_cell_label.text = _tf("cell", [_world.cell_cargo_units, _world.cell_energy_total, _world.cell_qualified_count, _world.cell_divisions, _world.cell_colony_count])
 	_signal_label.text = _tf("signal", [int(roundf(_world.average_signal() * 100.0)), _world.quorum_units])
 	_update_evolution_display()
 	_update_goal_display()
@@ -1017,10 +1017,14 @@ func _update_goal_display() -> void:
 	var is_evolution: bool = _world.goal_mode == ProtoConfig.GoalMode.EVOLUTION
 	var is_cell: bool = _world.goal_mode == ProtoConfig.GoalMode.CELL
 	var is_division: bool = _world.goal_mode == ProtoConfig.GoalMode.DIVISION
+	var is_colony: bool = _world.goal_mode == ProtoConfig.GoalMode.COLONY
 	_division_preset_button.visible = is_division
 	var random_units: int = ProtoConfig.DIVISION_PRESET_UNITS if is_division else ProtoConfig.SEED_UNIT_COUNT
 	_random_button.tooltip_text = _tf("tip.random", [random_units])
 	var division_need: int = ProtoConfig.GOAL_DIVISION_NEEDED
+	var colony_need: int = ProtoConfig.GOAL_COLONY_NEEDED
+	var colony_min_cells: int = ProtoConfig.GOAL_COLONY_MIN_CELLS
+	var colony_min_roles: int = ProtoConfig.GOAL_COLONY_MIN_ROLES
 	var cell_need: int = ProtoConfig.GOAL_CELL_NEEDED
 	var cell_shells: int = ProtoConfig.GOAL_CELL_MIN_SHELLS
 	var cell_cargo: int = ProtoConfig.GOAL_CELL_MIN_CARGO
@@ -1039,6 +1043,8 @@ func _update_goal_display() -> void:
 		_goal_progress.tooltip_text = _tf("goal.tip.cell", [cell_need, cell_shells, cell_cargo, hold])
 	elif is_division:
 		_goal_progress.tooltip_text = _tf("goal.tip.division", [division_need, hold])
+	elif is_colony:
+		_goal_progress.tooltip_text = _tf("goal.tip.colony", [colony_need, colony_min_cells, colony_min_roles, hold])
 	else:
 		_goal_progress.tooltip_text = _tf("goal.tip.petri", [needed, hold])
 	match _world.goal_state:
@@ -1054,6 +1060,8 @@ func _update_goal_display() -> void:
 					text = _tf("goal.wait.cell", [cell_need])
 				elif is_division:
 					text = _tf("goal.wait.division", [division_need])
+				elif is_colony:
+					text = _tf("goal.wait.colony", [colony_need])
 				else:
 					text = _tf("goal.wait.other", [needed])
 				color = ProtoConfig.COLOR_DIM
@@ -1069,6 +1077,8 @@ func _update_goal_display() -> void:
 					text = _tf("goal.dormant.cell", [_world.cell_qualified_count, cell_need, _world.dormant_timer, dormant])
 				elif is_division:
 					text = _tf("goal.dormant.division", [_world.cell_divisions, division_need, _world.dormant_timer, dormant])
+				elif is_colony:
+					text = _tf("goal.dormant.colony", [_world.cell_colony_qualified_count, colony_need, _world.dormant_timer, dormant])
 				else:
 					text = _tf("goal.dormant.other", [needed, _world.dormant_timer, dormant])
 				color = ProtoConfig.COLOR_WARN
@@ -1090,6 +1100,8 @@ func _update_goal_display() -> void:
 				])
 			elif is_division:
 				text = _tf("goal.active.division", [_world.cell_divisions, division_need, _world.goal_timer, hold])
+			elif is_colony:
+				text = _tf("goal.active.colony", [_world.cell_colony_qualified_count, colony_need, _world.largest_cell_colony, _world.goal_timer, hold])
 			else:
 				text = _tf("goal.active.other", [_world.active_count, needed, _world.goal_timer, hold])
 		ProtoConfig.Goal.SUCCEEDED:
@@ -1101,6 +1113,8 @@ func _update_goal_display() -> void:
 				text = _t("goal.success.cell")
 			elif is_division:
 				text = _t("goal.success.division")
+			elif is_colony:
+				text = _t("goal.success.colony")
 			else:
 				text = _t("goal.success.other")
 			color = ProtoConfig.COLOR_GOOD
@@ -1168,6 +1182,7 @@ func _refresh_inspector() -> void:
 	var qualified: String = _t("inspector.qualified") if info["qualified"] else ""
 	var marker_names: Array = ProtoConfig.CELL_MARKER_NAMES
 	var marker_name: String = str(marker_names[posmod(int(info.get("marker", 0)), marker_names.size())])
+	var role_name: String = _t("role.%d" % int(info.get("role", ProtoConfig.CELL_ROLE_ABSORBER)))
 	_inspector_title.text = _tf("inspector.title", [info["id"], info["shells"], qualified])
 	_inspector_body.text = _tf("inspector.body", [
 		info["cargo"], counts[ProtoConfig.Kind.MOTE], counts[ProtoConfig.Kind.ROD], counts[ProtoConfig.Kind.PLATE], counts[ProtoConfig.Kind.SPORE], counts[ProtoConfig.Kind.CRYSTAL],
@@ -1175,6 +1190,7 @@ func _refresh_inspector() -> void:
 		info["generation"], info["lineage_id"], info["division_cooldown"],
 		center.x, center.y, info["radius"],
 		marker_name, _world.cell_fusions, _world.cell_engulfments,
+		role_name, info["cell_colony_id"], info["cell_colony_age"],
 	])
 	_inspector_panel.visible = true
 
