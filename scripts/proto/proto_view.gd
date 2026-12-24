@@ -367,6 +367,18 @@ func _draw_vesicles(rect: Rect2) -> void:
 			var rc: Color = ProtoConfig.COLOR_CELL_ROLES[posmod(v.role, ProtoConfig.COLOR_CELL_ROLES.size())]
 			draw_circle(center_screen, maxf(3.0, 6.0 * _scale), Color(rc.r, rc.g, rc.b, 0.92))
 			draw_arc(center_screen, maxf(4.5, 9.0 * _scale), 0.0, TAU, 16, Color(rc.r, rc.g, rc.b, 0.45), maxf(1.0, 1.5 * _scale), true)
+		# v0.27: health ring around the cell centre (arc length = health fraction).
+		if v.health < 0.999 or v.health <= 0.0:
+			var health_ratio: float = clampf(v.health, 0.0, 1.0)
+			var health_col := Color(0.75, 0.95, 0.85, 0.15)
+			if health_ratio < 0.35:
+				health_col = Color(1.0, 0.42, 0.36, 0.88)
+			elif health_ratio < 0.65:
+				health_col = Color(0.95, 0.78, 0.35, 0.80)
+			else:
+				health_col = Color(0.75, 0.95, 0.85, 0.55)
+			var health_radius: float = maxf(8.0, 12.0 * _scale)
+			draw_arc(center_screen, health_radius, -PI * 0.5, -PI * 0.5 + TAU * health_ratio, 24, health_col, maxf(1.2, 2.0 * _scale), true)
 
 
 func _draw_brush_preview(hp: Vector2) -> void:

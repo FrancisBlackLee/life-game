@@ -289,8 +289,8 @@ const MOTILITY_COST_BASE := 0.75
 const MOTILITY_COST_QUADRATIC := 0.25
 
 # --- Goals -----------------------------------------------------------------
-enum GoalMode { PETRI_DISH, OASIS, EVOLUTION, CELL, DIVISION, COLONY }
-const GOAL_MODE_NAMES := ["培养皿挑战", "绿洲挑战", "演化挑战", "细胞挑战", "分裂挑战", "细胞群挑战"]
+enum GoalMode { PETRI_DISH, OASIS, EVOLUTION, CELL, DIVISION, COLONY, ECOLOGY }
+const GOAL_MODE_NAMES := ["培养皿挑战", "绿洲挑战", "演化挑战", "细胞挑战", "分裂挑战", "细胞群挑战", "生态挑战"]
 enum Goal { IN_PROGRESS, SUCCEEDED, EXTINCT, DORMANT }
 const GOAL_ACTIVE_NEEDED := 20
 const GOAL_HOLD_TIME := 5.0
@@ -311,6 +311,11 @@ const GOAL_DIVISION_NEEDED := 1
 const GOAL_COLONY_NEEDED := 1
 const GOAL_COLONY_MIN_CELLS := 2
 const GOAL_COLONY_MIN_ROLES := 2
+## v0.27 Ecology Challenge: a qualified multi-role cell colony must coexist with
+## at least one cell division and one natural cell death (material recycling).
+const GOAL_ECOLOGY_NEEDED := 1
+const GOAL_ECOLOGY_MIN_DIVISIONS := 1
+const GOAL_ECOLOGY_MIN_DEATHS := 1
 
 # --- Palette for UI --------------------------------------------------------
 const COLOR_BG := Color("0b141c")
@@ -606,4 +611,26 @@ const CELL_ROLE_MOVER_TAXIS_SCALE := 1.5
 const CELL_ROLE_PROTECTOR_DECAY_SCALE := 0.5
 const CELL_ROLE_PROTECTOR_ENGULF_RESIST := 1.25
 const COLOR_CELL_ROLES := [Color("7dd3fc"), Color("fbbf24"), Color("c084fc")]
+
+
+# --- v0.27 cell lifecycle, membrane rupture and ecological recycling ---------
+## A newly closed cell (and each daughter) starts with full health (1.0). Health
+## declines at 1 / CELL_LIFESPAN per second; at 0 the membrane ruptures.
+const CELL_LIFESPAN := 60.0
+const CELL_LIFECYCLE_DEFAULT := true
+## Protector role slows its own aging; any cell in a colony containing a
+## protector ages slower too. A well-filled cell pool also slows aging.
+const CELL_PROTECTOR_AGING_SCALE := 0.5
+const CELL_COLONY_PROTECTOR_AGING_SCALE := 0.75
+const CELL_ENERGY_RESERVE_RATIO := 0.5
+const CELL_ENERGY_RESERVE_AGING_SCALE := 0.8
+## Starving cells (pool ratio below CELL_POOL_LOW_RATIO) age faster.
+const CELL_STARVATION_AGING_SCALE := 1.5
+## Fraction of a dying cell's shared pool energy recycled into free nutrient
+## at the cell centre (energy / NUTRIENT_ENERGY_PER_CELL nutrient units).
+const CELL_DEATH_RECYCLE_FRACTION := 0.5
+## Daughter cells inherit max(parent health, this floor).
+const CELL_DAUGHTER_HEALTH_FLOOR := 0.5
+## Permeation grace given to units released by a rupturing membrane.
+const CELL_DEATH_RELEASE_GRACE := 0.8
 const CTRL_INSPECT_TOOL_TIP := "开启后左键点击细胞查看膜粒、内腔单元、能量池与年龄；再点一次关闭"

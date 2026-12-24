@@ -48,6 +48,7 @@ var _membrane_label: Label
 var _cell_label: Label
 var _signal_label: Label
 var _inspect_button: Button
+var _lifecycle_button: Button
 var _inspect_mode: bool = false
 var _selected_cell_id: int = 0
 var _max_generation_label: Label
@@ -266,7 +267,7 @@ func _build_toolbar() -> PanelContainer:
 
 	_cell_label = _make_stat_label(176)
 	_cell_label.add_theme_color_override("font_color", ProtoConfig.COLOR_ACCENT)
-	_cell_label.tooltip_text = "细胞内腔中的非膜粒单元总数、全部细胞共享能量池的总储量、达标细胞数量、累计细胞分裂次数与细胞群数量"
+	_cell_label.tooltip_text = "细胞内腔中的非膜粒单元总数、全部细胞共享能量池的总储量、达标细胞数量、累计细胞分裂次数、细胞群数量与累计细胞死亡数"
 	stats_flow.add_child(_cell_label)
 
 	_signal_label = _make_stat_label(112)
@@ -394,6 +395,13 @@ func _build_toolbar() -> PanelContainer:
 	_inspect_button.tooltip_text = ProtoConfig.CTRL_INSPECT_TOOL_TIP
 	_inspect_button.toggled.connect(_on_inspect_toggled)
 	row2.add_child(_inspect_button)
+
+	_lifecycle_button = _make_button("生命周期")
+	_lifecycle_button.toggle_mode = true
+	_lifecycle_button.button_pressed = _world.cell_lifecycle_enabled
+	_lifecycle_button.tooltip_text = "开启后细胞随时间衰老，健康度归零时膜破裂并释放全部单元，部分池能回收为局部养分；关闭后暂停自然衰老与死亡"
+	_lifecycle_button.toggled.connect(_on_lifecycle_toggled)
+	row2.add_child(_lifecycle_button)
 
 	return panel
 
@@ -903,7 +911,7 @@ func _step_once() -> void:
 
 func _randomize() -> void:
 	_set_running(false)
-	var count: int = ProtoConfig.DIVISION_PRESET_UNITS if _world.goal_mode == ProtoConfig.GoalMode.DIVISION else ProtoConfig.SEED_UNIT_COUNT
+	var count: int = ProtoConfig.DIVISION_PRESET_UNITS if _world.goal_mode == ProtoConfig.GoalMode.DIVISION or _world.goal_mode == ProtoConfig.GoalMode.ECOLOGY else ProtoConfig.SEED_UNIT_COUNT
 	_world.seed_random(_rng.randi(), count)
 	_clear_notice()
 	_refresh_view()
@@ -942,7 +950,7 @@ func _select_tool(tool: int) -> void:
 
 
 func _select_goal_mode(mode: int) -> void:
-	var selected_mode := clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.COLONY)
+	var selected_mode := clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.ECOLOGY)
 	_world.set_goal_mode(selected_mode)
 	_goal_mode_option.select(selected_mode)
 	_update_goal_display()
@@ -969,7 +977,7 @@ func _update_stats() -> void:
 		_native_label.text = _t("native_gdscript")
 		_native_label.add_theme_color_override("font_color", ProtoConfig.COLOR_WARN)
 	_membrane_label.text = _tf("membrane", [_world.compartment_count, _world.enclosed_units, _world.vesicle_count])
-	_cell_label.text = _tf("cell", [_world.cell_cargo_units, _world.cell_energy_total, _world.cell_qualified_count, _world.cell_divisions, _world.cell_colony_count])
+	_cell_label.text = _tf("cell", [_world.cell_cargo_units, _world.cell_energy_total, _world.cell_qualified_count, _world.cell_divisions, _world.cell_colony_count, _world.cell_deaths])
 	_signal_label.text = _tf("signal", [int(roundf(_world.average_signal() * 100.0)), _world.quorum_units])
 	_update_evolution_display()
 	_update_goal_display()
@@ -1018,13 +1026,17 @@ func _update_goal_display() -> void:
 	var is_cell: bool = _world.goal_mode == ProtoConfig.GoalMode.CELL
 	var is_division: bool = _world.goal_mode == ProtoConfig.GoalMode.DIVISION
 	var is_colony: bool = _world.goal_mode == ProtoConfig.GoalMode.COLONY
+	var is_ecology: bool = _world.goal_mode == ProtoConfig.GoalMode.ECOLOGY
 	_division_preset_button.visible = is_division
-	var random_units: int = ProtoConfig.DIVISION_PRESET_UNITS if is_division else ProtoConfig.SEED_UNIT_COUNT
+	var random_units: int = ProtoConfig.DIVISION_PRESET_UNITS if is_division or is_ecology else ProtoConfig.SEED_UNIT_COUNT
 	_random_button.tooltip_text = _tf("tip.random", [random_units])
 	var division_need: int = ProtoConfig.GOAL_DIVISION_NEEDED
 	var colony_need: int = ProtoConfig.GOAL_COLONY_NEEDED
 	var colony_min_cells: int = ProtoConfig.GOAL_COLONY_MIN_CELLS
 	var colony_min_roles: int = ProtoConfig.GOAL_COLONY_MIN_ROLES
+	var ecology_need: int = ProtoConfig.GOAL_ECOLOGY_NEEDED
+	var ecology_min_divisions: int = ProtoConfig.GOAL_ECOLOGY_MIN_DIVISIONS
+	var ecology_min_deaths: int = ProtoConfig.GOAL_ECOLOGY_MIN_DEATHS
 	var cell_need: int = ProtoConfig.GOAL_CELL_NEEDED
 	var cell_shells: int = ProtoConfig.GOAL_CELL_MIN_SHELLS
 	var cell_cargo: int = ProtoConfig.GOAL_CELL_MIN_CARGO
@@ -1045,6 +1057,8 @@ func _update_goal_display() -> void:
 		_goal_progress.tooltip_text = _tf("goal.tip.division", [division_need, hold])
 	elif is_colony:
 		_goal_progress.tooltip_text = _tf("goal.tip.colony", [colony_need, colony_min_cells, colony_min_roles, hold])
+	elif is_ecology:
+		_goal_progress.tooltip_text = _tf("goal.tip.ecology", [ecology_need, ecology_min_divisions, ecology_min_deaths, hold])
 	else:
 		_goal_progress.tooltip_text = _tf("goal.tip.petri", [needed, hold])
 	match _world.goal_state:
@@ -1062,6 +1076,8 @@ func _update_goal_display() -> void:
 					text = _tf("goal.wait.division", [division_need])
 				elif is_colony:
 					text = _tf("goal.wait.colony", [colony_need])
+				elif is_ecology:
+					text = _tf("goal.wait.ecology", [ecology_need, ecology_min_divisions, ecology_min_deaths])
 				else:
 					text = _tf("goal.wait.other", [needed])
 				color = ProtoConfig.COLOR_DIM
@@ -1079,6 +1095,8 @@ func _update_goal_display() -> void:
 					text = _tf("goal.dormant.division", [_world.cell_divisions, division_need, _world.dormant_timer, dormant])
 				elif is_colony:
 					text = _tf("goal.dormant.colony", [_world.cell_colony_qualified_count, colony_need, _world.dormant_timer, dormant])
+				elif is_ecology:
+					text = _tf("goal.dormant.ecology", [_world.cell_colony_qualified_count, ecology_need, _world.cell_divisions, ecology_min_divisions, _world.cell_deaths, ecology_min_deaths, _world.dormant_timer, dormant])
 				else:
 					text = _tf("goal.dormant.other", [needed, _world.dormant_timer, dormant])
 				color = ProtoConfig.COLOR_WARN
@@ -1102,6 +1120,8 @@ func _update_goal_display() -> void:
 				text = _tf("goal.active.division", [_world.cell_divisions, division_need, _world.goal_timer, hold])
 			elif is_colony:
 				text = _tf("goal.active.colony", [_world.cell_colony_qualified_count, colony_need, _world.largest_cell_colony, _world.goal_timer, hold])
+			elif is_ecology:
+				text = _tf("goal.active.ecology", [_world.cell_colony_qualified_count, ecology_need, _world.cell_divisions, ecology_min_divisions, _world.cell_deaths, ecology_min_deaths, _world.goal_timer, hold])
 			else:
 				text = _tf("goal.active.other", [_world.active_count, needed, _world.goal_timer, hold])
 		ProtoConfig.Goal.SUCCEEDED:
@@ -1115,6 +1135,8 @@ func _update_goal_display() -> void:
 				text = _t("goal.success.division")
 			elif is_colony:
 				text = _t("goal.success.colony")
+			elif is_ecology:
+				text = _t("goal.success.ecology")
 			else:
 				text = _t("goal.success.other")
 			color = ProtoConfig.COLOR_GOOD
@@ -1191,8 +1213,14 @@ func _refresh_inspector() -> void:
 		center.x, center.y, info["radius"],
 		marker_name, _world.cell_fusions, _world.cell_engulfments,
 		role_name, info["cell_colony_id"], info["cell_colony_age"],
+		float(info.get("health", 1.0)) * 100.0, float(info.get("lifespan", ProtoConfig.CELL_LIFESPAN)),
 	])
 	_inspector_panel.visible = true
+
+
+func _on_lifecycle_toggled(enabled: bool) -> void:
+	_world.cell_lifecycle_enabled = enabled
+	_refresh_view()
 
 
 func _on_limit_reached() -> void:

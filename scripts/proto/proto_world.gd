@@ -95,6 +95,7 @@ class Vesicle extends RefCounted:
 	var cell_colony_age: float = 0.0
 	var role: int = ProtoConfig.CELL_ROLE_ABSORBER
 	var role_timer: float = 0.0
+	var health: float = 1.0
 
 
 var width: float = ProtoConfig.WORLD_WIDTH
@@ -180,6 +181,11 @@ var cell_colony_count: int = 0
 var largest_cell_colony: int = 0
 var cell_colony_qualified_count: int = 0
 var cell_colony_energy_shared: float = 0.0
+## v0.27 cumulative natural cell deaths, energy recycled into nutrients, and
+## oldest living cell age.
+var cell_deaths: int = 0
+var cell_recycled_energy: float = 0.0
+var cell_max_age: float = 0.0
 
 # Environment: nutrient field on a coarse grid (values in [0, 1]).
 ## nutrient = dissolved free monomers (total). complex_nutrient = larger
@@ -212,6 +218,9 @@ var vesicles_enabled: bool = ProtoConfig.VESICLES_ENABLED_DEFAULT
 ## Disabled by legacy deterministic physics tests so they keep their original
 ## behavior; ordinary runs use it enabled.
 var cell_interactions_enabled: bool = true
+## v0.27 cell lifecycle: cells age, lose health and rupture when health hits 0.
+## Disabling freezes health (no natural cell death); legacy tests turn it off.
+var cell_lifecycle_enabled: bool = ProtoConfig.CELL_LIFECYCLE_DEFAULT
 var vesicles: Array = []
 var vesicle_count: int = 0
 var vesicled_units: int = 0
@@ -475,12 +484,15 @@ func reset_evolution_stats() -> void:
 	cell_colony_energy_shared = 0.0
 	_next_cell_colony_id = 1
 	_cell_colony_ages = {}
+	cell_deaths = 0
+	cell_recycled_energy = 0.0
+	cell_max_age = 0.0
 
 
 ## Switches the active goal mode. Resets goal state and timers but keeps
 ## units, time, step count and the nutrient field untouched.
 func set_goal_mode(mode: int) -> void:
-	goal_mode = clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.COLONY)
+	goal_mode = clampi(mode, ProtoConfig.GoalMode.PETRI_DISH, ProtoConfig.GoalMode.ECOLOGY)
 	goal_state = ProtoConfig.Goal.IN_PROGRESS
 	goal_timer = 0.0
 	dormant_timer = 0.0
@@ -528,6 +540,9 @@ func reset_vesicles() -> void:
 	cell_colony_energy_shared = 0.0
 	_next_cell_colony_id = 1
 	_cell_colony_ages = {}
+	cell_deaths = 0
+	cell_recycled_energy = 0.0
+	cell_max_age = 0.0
 	open_chain_count = 0
 	membrane_links.clear()
 	_ring_timers.clear()
@@ -964,11 +979,15 @@ func _cells_touching(va: Vesicle, vb: Vesicle, by_id: Dictionary) -> bool:
 
 
 func _absorb_merged_cell(target: Vesicle, absorbed: Vesicle, order: Array, by_id: Dictionary, engulfed: bool = false) -> void:
+	var old_shells: int = target.shell_ids.size()
+	var absorbed_shells: int = absorbed.shell_ids.size()
+	var merged_health: float = (target.health * float(old_shells) + absorbed.health * float(absorbed_shells)) / float(maxi(1, old_shells + absorbed_shells))
 	target.shell_ids = PackedInt32Array(order)
 	target.energy_pool = target.energy_pool + absorbed.energy_pool
 	target.energy_capacity = maxf(target.energy_capacity, absorbed.energy_capacity)
 	target.cargo_count = target.cargo_count + absorbed.cargo_count
 	target.age = maxf(target.age, absorbed.age)
+	target.health = clampf(merged_health, 0.0, 1.0)
 	target.colony_id = target.colony_id if target.colony_id == absorbed.colony_id else 0
 	if target.cell_colony_id != absorbed.cell_colony_id:
 		target.cell_colony_id = 0
@@ -1455,6 +1474,7 @@ func _close_lipid_ring(ordered_ids: Array, half_diag: float) -> bool:
 	v.generation = 0
 	v.division_cooldown = 0.0
 	v.marker = posmod(v.id - 1, ProtoConfig.CELL_MARKER_COUNT)
+	v.health = 1.0
 	for u in shells:
 		u.vesicle_id = v.id
 		u.energy = maxf(0.0, u.energy - ProtoConfig.MEMBRANE_CLOSE_COST_RATIO * u.capacity)
@@ -3704,6 +3724,9 @@ func step() -> void:
 	_sync_vesicle_geometry()
 	_refresh_membranes()
 	_update_cell_colonies(dt)
+	_update_cell_lifecycles(dt)
+	_sync_vesicle_geometry()
+	_refresh_membranes()
 	_update_medium_fields()
 
 	# 9. Statistics and goal tracking.
@@ -4589,6 +4612,8 @@ func cell_info(cell_id: int) -> Dictionary:
 			"marker": v.marker,
 			"cell_colony_id": v.cell_colony_id,
 			"cell_colony_age": v.cell_colony_age,
+			"health": v.health,
+			"lifespan": ProtoConfig.CELL_LIFESPAN,
 			"role": v.role,
 		}
 	return {}
@@ -4599,6 +4624,60 @@ func cell_info(cell_id: int) -> Dictionary:
 ## into a closed daughter ring of the same lipids (>= 5 shells), cargo and the
 ## shared energy pool are partitioned, and the parent is replaced by two new
 ## daughter cells with inherited lineage and incremented generation.
+## v0.27: cell aging, health loss and particle-conserving membrane rupture.
+## Dying cells release all shell/cargo units with a short permeation grace and
+## recycle part of their shared energy pool into local free nutrient.
+func _update_cell_lifecycles(dt: float) -> void:
+	if not cell_lifecycle_enabled or not cell_interactions_enabled or vesicles.is_empty():
+		return
+	var protector_colonies := {}
+	for v in vesicles:
+		if v.role == ProtoConfig.CELL_ROLE_PROTECTOR and v.cell_colony_id > 0:
+			protector_colonies[v.cell_colony_id] = true
+	var dying: Array = []
+	for v in vesicles:
+		var scale := 1.0
+		if v.role == ProtoConfig.CELL_ROLE_PROTECTOR:
+			scale *= ProtoConfig.CELL_PROTECTOR_AGING_SCALE
+		if v.cell_colony_id > 0 and protector_colonies.has(v.cell_colony_id):
+			scale *= ProtoConfig.CELL_COLONY_PROTECTOR_AGING_SCALE
+		if v.energy_capacity > 0.0001:
+			var ratio: float = v.energy_pool / v.energy_capacity
+			if ratio >= ProtoConfig.CELL_ENERGY_RESERVE_RATIO:
+				scale *= ProtoConfig.CELL_ENERGY_RESERVE_AGING_SCALE
+			elif ratio < ProtoConfig.CELL_POOL_LOW_RATIO:
+				scale *= ProtoConfig.CELL_STARVATION_AGING_SCALE
+		v.health = maxf(0.0, v.health - dt / ProtoConfig.CELL_LIFESPAN * scale)
+		if v.health <= 0.0:
+			dying.append(v)
+	if dying.is_empty():
+		return
+	var by_id := _unit_map()
+	for v in dying:
+		var cell_idx: int = cell_index_at(v.center)
+		var recycled: float = maxf(0.0, v.energy_pool) * ProtoConfig.CELL_DEATH_RECYCLE_FRACTION
+		if recycled > 0.0:
+			_add_free_uniform(cell_idx, recycled / ProtoConfig.NUTRIENT_ENERGY_PER_CELL)
+			cell_recycled_energy += recycled
+		for id in v.members:
+			var unit = by_id.get(int(id))
+			if unit == null:
+				continue
+			if unit.vesicle_id == v.id:
+				unit.vesicle_id = 0
+			unit.membrane_exit_grace = 0.0
+			unit.membrane_entry_grace = maxf(unit.membrane_entry_grace, ProtoConfig.CELL_DEATH_RELEASE_GRACE)
+		for id in v.shell_ids:
+			var shell_unit = by_id.get(int(id))
+			if shell_unit == null:
+				continue
+			if shell_unit.vesicle_id == v.id:
+				shell_unit.vesicle_id = 0
+			shell_unit.membrane_exit_grace = 0.0
+			shell_unit.membrane_entry_grace = maxf(shell_unit.membrane_entry_grace, ProtoConfig.CELL_DEATH_RELEASE_GRACE)
+		cell_deaths += 1
+		vesicles.erase(v)
+
 func _apply_cell_divisions() -> void:
 	if not vesicles_enabled or vesicles.is_empty():
 		return
@@ -4785,6 +4864,7 @@ func _split_cell(v: Vesicle, shells: Array, cargo_ids: Array, by_id: Dictionary)
 		cargo_a.erase(pick2)
 		cargo_b.append(pick2)
 	var old_id: int = v.id
+	var daughter_health: float = maxf(v.health, ProtoConfig.CELL_DAUGHTER_HEALTH_FLOOR)
 	var new_id_a: int = _next_vesicle_id
 	_next_vesicle_id += 1
 	var new_id_b: int = _next_vesicle_id
@@ -4806,6 +4886,7 @@ func _split_cell(v: Vesicle, shells: Array, cargo_ids: Array, by_id: Dictionary)
 	va.generation = gen
 	va.division_cooldown = ProtoConfig.CELL_DIVISION_COOLDOWN
 	va.marker = v.marker
+	va.health = daughter_health
 	va.role = v.role
 	va.role_timer = 0.0
 	va.cell_colony_id = v.cell_colony_id
@@ -4824,6 +4905,7 @@ func _split_cell(v: Vesicle, shells: Array, cargo_ids: Array, by_id: Dictionary)
 	vb.generation = gen
 	vb.division_cooldown = ProtoConfig.CELL_DIVISION_COOLDOWN
 	vb.marker = v.marker
+	vb.health = daughter_health
 	vb.role = v.role
 	vb.role_timer = 0.0
 	vb.cell_colony_id = v.cell_colony_id
@@ -5114,6 +5196,7 @@ func _recount() -> void:
 	cell_colony_count = 0
 	largest_cell_colony = 0
 	cell_colony_qualified_count = 0
+	cell_max_age = 0.0
 	if vesicles_enabled:
 		var colony_stats: Dictionary = {}
 		for v in vesicles:
@@ -5124,6 +5207,7 @@ func _recount() -> void:
 			largest_cell_shells = maxi(largest_cell_shells, shell_count)
 			largest_cell_cargo = maxi(largest_cell_cargo, cargo_count)
 			cell_max_generation = maxi(cell_max_generation, v.generation)
+			cell_max_age = maxf(cell_max_age, v.age)
 			if shell_count >= ProtoConfig.GOAL_CELL_MIN_SHELLS and cargo_count >= ProtoConfig.GOAL_CELL_MIN_CARGO:
 				cell_qualified_count += 1
 			if v.cell_colony_id > 0:
@@ -5190,6 +5274,8 @@ func _goal_condition_met() -> bool:
 		return cell_divisions >= ProtoConfig.GOAL_DIVISION_NEEDED
 	elif goal_mode == ProtoConfig.GoalMode.COLONY:
 		return cell_colony_qualified_count >= ProtoConfig.GOAL_COLONY_NEEDED
+	elif goal_mode == ProtoConfig.GoalMode.ECOLOGY:
+		return cell_colony_qualified_count >= ProtoConfig.GOAL_ECOLOGY_NEEDED and cell_divisions >= ProtoConfig.GOAL_ECOLOGY_MIN_DIVISIONS and cell_deaths >= ProtoConfig.GOAL_ECOLOGY_MIN_DEATHS
 	return active_count >= ProtoConfig.GOAL_ACTIVE_NEEDED
 
 
@@ -5251,6 +5337,7 @@ func snapshot() -> Array:
 		cell_divisions, cell_max_generation,
 		cell_fusions, cell_engulfments,
 		cell_colony_count, largest_cell_colony, cell_colony_qualified_count, cell_colony_energy_shared,
+		cell_deaths, cell_recycled_energy, cell_max_age,
 	])
 	return out
 
@@ -5258,7 +5345,7 @@ func snapshot() -> Array:
 func _vesicle_snapshot_state() -> Array:
 	var out: Array = []
 	for v in vesicles:
-		out.append([v.id, v.center.x, v.center.y, v.radius, v.colony_id, v.age, Array(v.members), Array(v.shell_ids), v.energy_pool, v.energy_capacity, v.cargo_count, v.lineage_id, v.parent_cell_id, v.generation, v.division_cooldown, v.marker, v.cell_colony_id, v.cell_colony_age, v.role])
+		out.append([v.id, v.center.x, v.center.y, v.radius, v.colony_id, v.age, Array(v.members), Array(v.shell_ids), v.energy_pool, v.energy_capacity, v.cargo_count, v.lineage_id, v.parent_cell_id, v.generation, v.division_cooldown, v.marker, v.cell_colony_id, v.cell_colony_age, v.role, v.health])
 	return out
 
 
